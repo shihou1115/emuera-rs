@@ -382,6 +382,8 @@ pub struct IdentifierDictionary {
     name_dic: HashMap<String, DefinedNameType>,
     builtin_methods: HashMap<String, BuiltinMethodId>,
     llm_enabled: bool,
+    /// Emuera.NET's VARI / VARS statements are on (setting.json UseScopedVariableInstruction).
+    scoped_var_instructions: bool,
     llm_exposed_vars: Vec<(String, String)>,
     macros: HashMap<String, DefineMacro>,
     user_global_vars: rustc_hash::FxHashMap<String, UserDefinedVarDef>,
@@ -417,6 +419,10 @@ impl IdentifierDictionary {
         }
 
         for &inst in BUILTIN_INSTRUCTIONS {
+            // Emuera.NET registers VARI / VARS only with UseScopedVariableInstruction.
+            if matches!(inst, "VARI" | "VARS") && !config.use_scoped_variable_instruction {
+                continue;
+            }
             name_dic
                 .entry(inst.to_string())
                 .or_insert(DefinedNameType::SystemInstruction);
@@ -435,6 +441,7 @@ impl IdentifierDictionary {
             name_dic,
             builtin_methods,
             llm_enabled: false,
+            scoped_var_instructions: config.use_scoped_variable_instruction,
             llm_exposed_vars: Vec::new(),
             macros: HashMap::new(),
             user_global_vars: Default::default(),
@@ -467,6 +474,10 @@ impl IdentifierDictionary {
 
     pub fn llm_enabled(&self) -> bool {
         self.llm_enabled
+    }
+
+    pub fn scoped_var_instructions(&self) -> bool {
+        self.scoped_var_instructions
     }
 
     pub fn add_llm_exposed_var(&mut self, table: impl Into<String>, name: impl Into<String>) {

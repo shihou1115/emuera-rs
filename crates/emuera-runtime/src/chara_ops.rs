@@ -567,7 +567,11 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
         HtmlTagSplit(hts) => {
             let src = env.with_eval_ctx(pos, |ctx| eval_str(&hts.src, ctx))?;
             if let Some(parts) = emuera_console::html::html_tag_split(&src) {
-                write_parts(env, &hts.dst, hts.count_var.as_ref(), parts)?;
+                let dst = match &hts.dst {
+                    Some(dst) => dst.clone(),
+                    None => named_var(env, "RESULTS")?,
+                };
+                write_parts(env, &dst, hts.count_var.as_ref(), parts)?;
             } else if let Some(var) = &hts.count_var {
                 Operand::resolve(env, var)?.write(env, Value::Int(-1))?;
             } else {

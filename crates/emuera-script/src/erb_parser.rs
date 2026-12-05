@@ -354,6 +354,7 @@ pub(crate) fn parse_line_borrowed<'a>(
     };
     if let Some(code) = code
         && (!code.is_llm_opt_in() || idents.llm_enabled())
+        && (!matches!(code, FunctionCode::VARI | FunctionCode::VARS) || idents.scoped_var_instructions())
     {
         let raw_arg = match sep {
             '\0' | '\n' => "",

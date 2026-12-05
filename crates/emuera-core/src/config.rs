@@ -1038,6 +1038,10 @@ pub struct Config {
     /// HTML_PRINT をその実装 (AngleSharp ベース) の挙動に合わせる。
     #[serde(default)]
     pub emuera_net_vvii: bool,
+    /// setting.json の UseScopedVariableInstruction: Emuera.NET の VARI / VARS 命令を使う (既定 false)。
+    /// 無効のときは VARI / VARS は普通の名前 (変数名・代入文) として扱う。
+    #[serde(default)]
+    pub use_scoped_variable_instruction: bool,
 
     // Fixed item set from _fixed.config
     pub fixed_items: HashSet<ConfigCode>,
@@ -1127,6 +1131,7 @@ impl Default for Config {
             drawing_param_shape_position_shift: 3,
             drawable_width: 757,
             emuera_net_vvii: false,
+            use_scoped_variable_instruction: false,
             fixed_items: HashSet::new(),
         };
         cfg.recompute_derived(false, None);

@@ -3019,7 +3019,9 @@ fn collect_arg_user_calls(arg: &InstructionArg, out: &mut Vec<String>) {
         }
         InstructionArg::HtmlTagSplit(a) => {
             collect_expr_user_calls(&a.src, out);
-            collect_var_user_calls(&a.dst, out);
+            if let Some(dst) = &a.dst {
+                collect_var_user_calls(dst, out);
+            }
             if let Some(cv) = &a.count_var {
                 collect_var_user_calls(cv, out);
             }
