@@ -8,6 +8,7 @@ import {
 } from "./renderer.mjs";
 import { InputHistory, createMacroController, resolveMacroKey } from "./macros.mjs";
 import { createSoundPlayer } from "./sound.mjs";
+import { createDomLocalizer, askLanguage, savedLanguage, saveLanguage, t } from "./i18n.mjs";
 import { showConfigDialog, showDebugDialog, showClipboardDialog, showMacroDialog, showLlmDialog, showRemoteConfirmDialog, showUpdateDialog } from "./dialogs.mjs";
 import {
   MAX_DIAGNOSTICS, LEVEL_LABEL, diagnosticsFrom, errorDiagnostic, diagnosticsSummary, diagnosticsText, formatPosition,
@@ -601,8 +602,21 @@ export function llmStatusView(st) {
 export function bootDom({ window: win = globalThis.window, invoke = detectInvoke(win), listen = detectListen(win), confirmFn } = {}) {
   const doc = win.document;
   const $ = (id) => doc.getElementById(id);
-  const confirmUi = confirmFn ?? ((m) => (win.confirm ? win.confirm(m) : true));
+  const confirmUi = confirmFn ?? ((m) => (win.confirm ? win.confirm(t(m)) : true));
   const root = doc.documentElement;
+  // Interface language: the saved choice, or on the first start a question (English / 日本語).
+  // Without storage (Node tests) there is nowhere to keep an answer: stay in Japanese.
+  const hasStorage = (() => { try { return !!win.localStorage; } catch { return false; } })();
+  const firstLanguage = hasStorage ? savedLanguage(win) : "ja";
+  const localizer = createDomLocalizer(doc, firstLanguage ?? "ja");
+  const syncMenuLanguage = (lang) => invoke?.("set_menu_language", { lang }).catch?.(() => {});
+  const setLanguage = (lang) => {
+    saveLanguage(win, lang);
+    localizer.setLanguage(lang);
+    syncMenuLanguage(lang);
+  };
+  if (firstLanguage) syncMenuLanguage(firstLanguage);
+  else askLanguage(doc).then(setLanguage);
   if (!invoke) {
     $("launcher")?.classList.remove("hidden");
     $("empty-msg") && ($("empty-msg").textContent = "Tauri バックエンドに接続できません (invoke が見つかりません)。");
@@ -1688,6 +1702,8 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   const actions = {
     open: () => openGame(),
     launcher: () => { launcherOverlay = true; render("state"); },
+    "lang-en": () => setLanguage("en"),
+    "lang-ja": () => setLanguage("ja"),
     title: () => confirmUi("タイトルへ戻りますか？") && guarded(() => ctrl.gotoTitle()),
     reload: () => confirmUi("ERBを再読込しますか？") && guarded(() => ctrl.reloadErb()),
     reboot: () => confirmUi("ゲームを再起動しますか？") && guarded(() => ctrl.rebootGame()),

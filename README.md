@@ -16,6 +16,13 @@ See [`docs/COMFYUI_GUIDE.md`](docs/COMFYUI_GUIDE.md) for the Japanese How-To gui
 - `crates/emuera-data`: `GAMEBASE.CSV`, `VariableCode` & flags, `ConstantData` (`VariableSize.CSV`, 26 `*NAME.CSV` tables, `CHARA*.CSV`), `CharacterData`, and `VariableData`.
 - `crates/emuera-cli`: CLI inspection and verification tool (`inspect`).
 
+## Interface language
+
+The app's own interface (menus, dialogs, settings, messages) is available in Japanese and English.
+The first start asks which one to use; change it later in *Settings → Language / 言語*. The game's
+text is never translated. English strings live in `apps/tauri/frontend/i18n-en.mjs`, keyed by the
+Japanese text (`{0}`, `{1}`… for values filled in at run time).
+
 ## Build & Test
 
 ```powershell
