@@ -681,11 +681,45 @@ impl Default for DebugConfig {
 /// Emuera.NET は実行ファイルの隣に `Data/erb` があれば `Data` をデータフォルダとして使う
 /// (SinEraTenseiP など)。`dir` 自体が `Data` を指している場合や通常の配置ではそのまま返す。
 pub fn resolve_game_dir(dir: &Path) -> PathBuf {
-    let data = dir.join("Data");
-    if data.join("erb").is_dir() {
+    let data = ci_join(dir, "Data");
+    if ci_join(&data, "erb").is_dir() {
         return data;
     }
     dir.to_path_buf()
+}
+
+/// `dir.join(name)`, but if that path does not exist, an entry of `dir` whose
+/// name matches `name` ignoring ASCII case. Emuera runs on Windows, where file
+/// names are case-insensitive, so games mix `CSV`/`csv`, `GameBase.csv`/`GAMEBASE.CSV`;
+/// on case-sensitive file systems (Linux) the exact name would not be found.
+pub fn ci_join(dir: &Path, name: &str) -> PathBuf {
+    let direct = dir.join(name);
+    if direct.exists() {
+        return direct;
+    }
+    std::fs::read_dir(dir)
+        .ok()
+        .and_then(|entries| {
+            entries.flatten().find(|entry| entry.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        })
+        .map_or(direct, |entry| entry.path())
+}
+
+/// `base.join(rel)` with each component resolved by [`ci_join`], so a script's
+/// `csv\\Chara0.csv` finds `CSV/CHARA0.CSV` on a case-sensitive file system.
+pub fn ci_path(base: &Path, rel: &Path) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for c in rel.components() {
+        match c {
+            std::path::Component::Normal(name) => match name.to_str() {
+                Some(name) => out = ci_join(&out, name),
+                None => out.push(name),
+            },
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 fn find_ci_file(dir: &Path, target: &str) -> Option<PathBuf> {

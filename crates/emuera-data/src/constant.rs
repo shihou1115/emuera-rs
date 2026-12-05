@@ -489,7 +489,7 @@ impl ConstantData {
         diag: &mut DiagnosticSink,
     ) -> Result<Self, EmueraError> {
         let mut data = Self::new();
-        data.load_variable_size_data(&csv_dir.join("VariableSize.CSV"), config, diag)?;
+        data.load_variable_size_data(&emuera_core::ci_join(csv_dir, "VariableSize.CSV"), config, diag)?;
 
         for i in 0..COUNT_CSV_STRING_ARRAY_1D {
             data.names[i] = vec![None; data.max_data_list[i]];
@@ -530,7 +530,7 @@ impl ConstantData {
         ];
 
         for &(filename, table, load_price) in tables {
-            data.load_data_to(&csv_dir.join(filename), table, load_price, config, diag)?;
+            data.load_data_to(&emuera_core::ci_join(csv_dir, filename), table, load_price, config, diag)?;
         }
 
         // Reverse lookup dictionaries (skipping index 10 = STR.CSV; STR uses STRNAME.CSV at index 0x15).

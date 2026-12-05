@@ -987,7 +987,7 @@ pub fn handle_emuera_asset_request(session: &mut AppSession, path: &str, now_ms:
     // EM+EE sound files: `/sound/<name>` from the game's `sound/` folder (no sub-folders or `..`).
     if let Some(name) = path.strip_prefix("/sound/") {
         let file = decode_sprite_name(name).and_then(|name| {
-            let dir = session.game_dir.as_ref()?.join("sound");
+            let dir = emuera_core::ci_join(session.game_dir.as_ref()?, "sound");
             let path = dir.join(&name);
             (!name.contains(['\\', '/']) && name != ".." && path.is_file()).then_some(path)
         });
