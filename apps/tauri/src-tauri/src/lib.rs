@@ -435,7 +435,10 @@ pub fn run() {
             let _ = app.emit(MENU_EVENT, event.id().0.clone());
         })
         .register_asynchronous_uri_scheme_protocol("emuera", |ctx, request, responder| {
-            let path = request.uri().path().to_owned();
+            let path = request
+                .uri()
+                .path_and_query()
+                .map_or_else(|| request.uri().path().to_owned(), |pq| pq.as_str().to_owned());
             let raw_path = path.split('?').next().unwrap_or_default();
             if let Some(id) = raw_path.strip_prefix("/comfy/") {
                 let valid = !id.is_empty()

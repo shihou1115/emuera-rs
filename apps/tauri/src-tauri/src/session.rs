@@ -1697,7 +1697,9 @@ impl AppSession {
         let reload = process.hot_reload_erb(baseline);
         report.set_changed_files(reload.changed_files);
         match reload.outcome {
-            HotReloadOutcome::NoChanges => {}
+            HotReloadOutcome::NoChanges => {
+                self.dirty_sources.clear();
+            }
             HotReloadOutcome::Swapped { fingerprint, swapped_functions, warnings } => {
                 report.outcome = ReloadOutcome::Differential;
                 report.set_swapped_functions(swapped_functions);
@@ -1708,6 +1710,8 @@ impl AppSession {
                 self.warnings.retain(|w| !stale.contains(&w));
                 self.warnings.extend(warnings);
                 self.source_fingerprint = Some(fingerprint);
+                self.dirty_sources.clear();
+                crate::diag_batch::clear_memo();
             }
             HotReloadOutcome::ParseError { new_warnings } => {
                 report.fallback_reason = Some(ReloadFallbackReason::ParseError);

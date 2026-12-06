@@ -747,3 +747,47 @@ fn ipc_error_from_string_is_internal() {
     assert_eq!(json["retryable"], false);
     assert!(serde_json::to_value(IpcError::from(String::new())).unwrap().get("file").is_none());
 }
+
+#[test]
+fn patch_apply_then_differential_reload_clears_dirty_sources_and_invalidates_batch_memo() {
+    use emuera_tauri::erb_reload::ReloadOutcome;
+
+    let game = game("WAIT\n@HELPER\nRETURN\n@NEXT\nCALL HELPEER\nRETURN");
+    let app_data = TempDir::new("appdata");
+    let store = PatchStore::new(&app_data.0);
+    let mut session = load(&game);
+    let initial_epoch = session.session_epoch();
+    let initial_generation = session.program_generation();
+
+    let batch_req = DiagnosticBatchRequest {
+        epoch: initial_epoch,
+        items: vec![DiagnosticBatchItem {
+            key: "pre-post-reload".into(),
+            level: "Warn".into(),
+            message: "呼び出し先関数@HELPEERが見つかりません".into(),
+            position: Some(ScriptPosition::new("test.erb", 6)),
+        }],
+    };
+    let before_batch = diag_batch::analyze_batch(&session, &batch_req).unwrap();
+    assert_eq!(before_batch.entries.len(), 1);
+    assert_eq!(before_batch.entries[0].status, BatchItemStatus::Done);
+    assert!(before_batch.entries[0].quick_fix_count >= 1);
+
+    let applied = apply(&mut session, &store, &[edit("erb/test.erb", 6, "CALL HELPEER", "CALL HELPER")]).unwrap();
+    assert_eq!(applied.source_revision, 1);
+    let mid_snapshot = session.get_session_state();
+    assert_eq!(mid_snapshot.source_revision, 1);
+    assert_eq!(mid_snapshot.dirty_sources, vec!["erb/test.erb".to_owned()]);
+
+    let reload = session.reload_erb_with(ReloadErbMode::Differential);
+    assert_eq!(reload.report.outcome, ReloadOutcome::Differential);
+    assert!(reload.snapshot.dirty_sources.is_empty());
+    assert!(session.dirty_sources().is_empty());
+    assert_eq!(session.session_epoch(), initial_epoch);
+    assert!(session.program_generation() > initial_generation);
+
+    let after_batch = diag_batch::analyze_batch(&session, &batch_req).unwrap();
+    assert_eq!(after_batch.entries.len(), 1);
+    assert_eq!(after_batch.entries[0].status, BatchItemStatus::Done);
+    assert_eq!(after_batch.entries[0].quick_fix_count, 0);
+}
