@@ -9,6 +9,7 @@
 - **Windows（このリポジトリから起動する場合）**: リポジトリ直下の **`launch.bat`** をダブルクリックして起動します。初回実行時は自動でリリースビルド（`cargo build --release -p emuera-tauri`、Rust が必要）を作成してから GUI が開きます。ゲームフォルダ（`CSV/` と `ERB/` があるフォルダ）を `launch.bat` にドラッグ＆ドロップするか、`launch.bat <game_dir>` で直接開くこともできます。デバッグモード（`--debug`）で起動する場合は `launch-debug.bat` を使ってください。
 - **Windows（ビルド済みの配布版を使う場合）**: [GitHub Releases](https://github.com/shihou1115/emuera-rs/releases) から `emuera-rs-v*-windows-x64.zip` をダウンロードして展開し、`emuera-tauri.exe` をダブルクリックしてゲームフォルダを選択します（WebView2 ランタイムが必要。Windows 10/11 では通常標準搭載）。
 - **Linux**: 必要なパッケージをインストールしたうえで `./launch.sh [game_dir]` を実行します（下の [Linux](#linux) を参照）。
+- **同梱デモを遊ぶ**: v0.1.7 以降のリリース版には LLM 連携デモバリアント **「喫茶ひだまり」** が `examples/llm-demo/` として同梱されています。ランチャーの **「デモを遊ぶ（喫茶ひだまり）」** ボタンから開けます（このリポジトリから起動する場合は `examples/llm-demo` をゲームフォルダとして開きます）。LLM 未接続でも全メニューが遊べます。詳しくは [`examples/llm-demo/README.md`](examples/llm-demo/README.md) を参照してください。
 
 ## アーキテクチャ概要
 
@@ -27,12 +28,12 @@
 - `crates/emuera-console`: ヘッドレス仮想コンソール（`VirtualConsole`）、`PRINT*` / `BAR` / `DRAWLINE` 整形、ボタン分割、`HTML_PRINT` パーサ／レイアウト、行ログ、スタイル・`StringMeasure` 抽象、`serde` シリアライズ可能な `FrontendEvent` 型。
 - `crates/emuera-runtime`: ステップ／イールド型 VM（`Process`、`SystemStateCode`）、命令・キャラ操作、デバッグコマンド、従来テキスト＆バイナリセーブ／ロード、非同期 ERB `LLM_*` 状態・記憶管理。
 - `crates/emuera-llm`: OpenAI 互換 HTTP LLM クライアント（チャット・ストリーミング・埋め込み・構造化出力）、送信ポリシー＆リクエストスケジューラ、ComfyUI ワークフロー／画像生成クライアント、Danbooru タグ／プロンプト補助。
-- `crates/emuera-cli`: ヘッドレス CLI ツール（`inspect`、`check`、`eval`、`run`、`ai-playtest`、`replay`）。
+- `crates/emuera-cli`: ヘッドレス CLI ツール（`inspect`、`check`、`eval`、`run`、`ai-playtest`、`replay`、`bench`）。
 - `apps/tauri/src-tauri`（フロントエンド: `apps/tauri/frontend`）: Tauri 2 デスクトップ GUI（WebView2/WebKitGTK HTML コンソール、ネイティブメニュー、IPC セッション管理、AI アシスト／ComfyUI 連携、ストーリーしおり用サイドカー保存、Windows 自己アップデータ）。
 
 ## 表示言語（インターフェース言語）
 
-アプリ自身の UI（メニュー・ダイアログ・設定・メッセージ）は日本語と英語に対応しています。初回起動時に使用言語を選択でき、あとから「設定 → 言語（*Settings → Language*）」で変更できます。ゲーム本編のテキストが翻訳されることはありません。英語文字列は `apps/tauri/frontend/i18n-en.mjs` に定義されており、日本語文字列をキーとしています（実行時に埋め込まれる値は `{0}`、`{1}`… のプレースホルダを使用）。
+アプリ自身の UI（メニュー・ダイアログ・設定・メッセージ）は `日本語` / `English` / `简体中文` / `繁體中文` / `한국어` の 5 言語に対応しています。初回起動時に使用言語を選択でき、あとから「設定 → 言語（*Settings → Language*）」で変更できます。ゲーム本編のテキストが翻訳されることはありません。各言語の文字列は `apps/tauri/frontend/i18n-{en,zh-cn,zh-tw,ko}.mjs` に定義されており、日本語文字列をキーとしています（実行時に埋め込まれる値は `{0}`、`{1}`… のプレースホルダを使用）。
 
 ## ビルドとテスト
 
