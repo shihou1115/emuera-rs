@@ -189,7 +189,8 @@ pub(crate) fn game_relative_path(ctx: &EvalContext<'_>, rel: &str) -> Option<Pat
     {
         return None;
     }
-    Some(exe_dir(ctx).join(rel_path))
+    // (Emuera runs on Windows: `csv\\x.csv` names `CSV/X.CSV` too)
+    Some(emuera_core::ci_path(&exe_dir(ctx), rel_path))
 }
 
 /// Emuera.exe's folder (the runtime's game folder); falls back to the context's data folder.

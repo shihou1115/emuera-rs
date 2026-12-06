@@ -28,3 +28,19 @@ Options for `inspect`:
 - `--json`: Output structured JSON report.
 - `--debug`: Enable debug mode (`debug.config`, `;#;` debug comments, debug macros/vars).
 - `--analysis`: Enable analysis mode (`MaxLog` override to 10000, full warning display).
+
+### Linux
+
+The Tauri app needs WebKitGTK and GTK development packages (Debian/Ubuntu names; see Tauri's
+[Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux) for other distributions):
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev pkg-config
+cargo test --workspace
+./launch.sh [game_dir]           # builds the release app on first run, like launch.bat
+./launch.sh --debug [game_dir]   # debug build with --debug, like launch-debug.bat
+```
+
+Game folders and files are found regardless of case (`CSV/` or `csv/`), as on Windows. For
+Japanese text in `GDRAWTEXT`, install a Japanese font (e.g. `fonts-noto-cjk` or `fonts-ipafont`).
+Self-update is Windows-only; on Linux, update from the source.

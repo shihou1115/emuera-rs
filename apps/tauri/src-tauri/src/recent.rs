@@ -79,7 +79,7 @@ pub fn views(list: &[RecentGame]) -> Vec<RecentGameView> {
 
 pub fn is_game_dir(dir: &Path) -> bool {
     let dir = emuera_core::resolve_game_dir(dir);
-    dir.join("csv").is_dir() && dir.join("erb").is_dir()
+    emuera_core::ci_join(&dir, "csv").is_dir() && emuera_core::ci_join(&dir, "erb").is_dir()
 }
 
 /// Accepts a dropped path and returns the game folder it belongs to: the folder itself,

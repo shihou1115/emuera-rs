@@ -1568,9 +1568,9 @@ mod tests {
 
     #[test]
     fn variant_folder_name_sanitizes_and_falls_back() {
-        assert_eq!(variant_folder_name(Some(Path::new(r"C:\games\喫茶ひだまり")), "Emuera"), "喫茶ひだまり");
-        assert_eq!(variant_folder_name(Some(Path::new(r"C:\games\a:b*c?d")), "Title"), "a_b_c_d");
-        assert_eq!(variant_folder_name(Some(Path::new(r"C:\games\CON")), "Title"), "_CON");
+        assert_eq!(variant_folder_name(Some(Path::new("games").join("喫茶ひだまり").as_path()), "Emuera"), "喫茶ひだまり");
+        assert_eq!(variant_folder_name(Some(Path::new("games").join("a:b*c?d").as_path()), "Title"), "a_b_c_d");
+        assert_eq!(variant_folder_name(Some(Path::new("games").join("CON").as_path()), "Title"), "_CON");
         assert_eq!(variant_folder_name(None, "My Variant"), "My Variant");
         assert_eq!(variant_folder_name(None, "Emuera"), "_default");
         assert_eq!(variant_folder_name(None, "..."), "_default");

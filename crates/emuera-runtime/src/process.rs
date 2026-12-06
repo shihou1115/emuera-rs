@@ -69,8 +69,8 @@ impl RuntimeGame {
         let resolved_dir = emuera_core::resolve_game_dir(exe_dir);
         let data_layout = resolved_dir.as_path() != exe_dir;
         let exe_dir = resolved_dir.as_path();
-        let csv_dir = exe_dir.join("csv");
-        let erb_dir = exe_dir.join("erb");
+        let csv_dir = emuera_core::ci_join(&exe_dir, "csv");
+        let erb_dir = emuera_core::ci_join(&exe_dir, "erb");
         if !csv_dir.is_dir() {
             return Err(EmueraError::exe(format!("csv folder not found: {}", csv_dir.display())));
         }
@@ -88,11 +88,11 @@ impl RuntimeGame {
 
         let mut replace = ReplaceConfig::default();
         if config.use_replace_file && !analysis_mode {
-            replace.load_from_file(&csv_dir.join("_Replace.csv"), config.use_language, &mut diag)?;
+            replace.load_from_file(&emuera_core::ci_join(&csv_dir, "_Replace.csv"), config.use_language, &mut diag)?;
         }
 
         let rename = if config.use_rename_file {
-            RenameMap::load_from_file(&csv_dir.join("_Rename.csv"), config.use_language)?
+            RenameMap::load_from_file(&emuera_core::ci_join(&csv_dir, "_Rename.csv"), config.use_language)?
         } else {
             RenameMap::default()
         };
@@ -105,7 +105,7 @@ impl RuntimeGame {
         config.use_scoped_variable_instruction = setting.use_scoped_variable_instruction;
         let mut contents = ContentStore::default();
         contents.load_contents(exe_dir, &config, &mut diag)?;
-        let game_base = GameBase::load_from_csv(&csv_dir.join("GAMEBASE.CSV"), &config, &mut diag)?;
+        let game_base = GameBase::load_from_csv(&emuera_core::ci_join(&csv_dir, "GAMEBASE.CSV"), &config, &mut diag)?;
         let mut constant = ConstantData::load_data(&csv_dir, &config, &mut diag)?;
         let mut var_data = VariableData::new(game_base, &constant, &replace);
         let mut idents = IdentifierDictionary::new(&config, &constant);
@@ -1050,7 +1050,7 @@ impl RuntimeMethodInvoker<'_> {
             GCreateFromFile { id, path } => {
                 let id = graphics_id(id)?;
                 if graphics_size(contents, id).is_some() { return Ok(0) }
-                let Ok(image) = load_image_from_path(self.game_dir.join("resources").join(path)) else { return Ok(0) };
+                let Ok(image) = load_image_from_path(emuera_core::ci_join(&self.game_dir, "resources").join(path)) else { return Ok(0) };
                 if image_size(i64::from(image.width())).is_err() || image_size(i64::from(image.height())).is_err() {
                     return Ok(0);
                 }
