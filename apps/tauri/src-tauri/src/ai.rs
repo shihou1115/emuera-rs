@@ -20,6 +20,7 @@ use emuera_runtime::{AsyncLlmKind, AsyncLlmRequest, AsyncLlmResponse, AsyncLlmSt
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::diag_patch::{PatchEdit, VerifiedEdit, edits_snippet};
 use crate::ui_error::{
     UiErrorDetail, UiMessage, WarningGroup, WarningInput, classify_comfy_error_detail, classify_llm_error,
     context_truncated_message, explanation_language, group_warnings, llm_warning_message,
@@ -130,12 +131,92 @@ pub struct WarningSummary {
     pub groups: Vec<WarningGroup>,
 }
 
+/// Where the fix for a diagnostic belongs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixLocation {
+    #[default]
+    Script,
+    Config,
+    /// An emuera-rs incompatibility: the game script may be correct (never comes with edits).
+    Engine,
+    Ignorable,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    #[default]
+    Low,
+    Medium,
+    High,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiagnosticExplanation {
     pub summary: String,
     pub root_cause: String,
+    /// Derived from `edits` (as a zero-context diff) when there are edits.
+    #[serde(default)]
     pub patch_snippet: String,
     pub cautions: Vec<String>,
+    #[serde(default, deserialize_with = "lenient_enum")]
+    pub fix_location: FixLocation,
+    #[serde(default, deserialize_with = "lenient_enum")]
+    pub confidence: Confidence,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub edits: Vec<PatchEdit>,
+    /// `edits` checked against the files by the backend after inference (not part of the schema).
+    #[serde(default)]
+    pub verified_edits: Vec<VerifiedEdit>,
+    /// Unified diff of the matched / relocated `verified_edits` (filled with them).
+    #[serde(default)]
+    pub unified_diff: String,
+}
+
+impl DiagnosticExplanation {
+    /// Enforces the answer's rules after parsing: no edits for engine / ignorable answers, and
+    /// `patch_snippet` derived from the edits when there are some.
+    pub fn normalize(&mut self) {
+        if matches!(self.fix_location, FixLocation::Engine | FixLocation::Ignorable) {
+            self.edits.clear();
+        }
+        self.edits.retain(|edit| !edit.file.trim().is_empty() && !edit.original.trim().is_empty());
+        if !self.edits.is_empty() {
+            self.patch_snippet = edits_snippet(&self.edits);
+        }
+        // Filled by the backend only.
+        self.verified_edits.clear();
+        self.unified_diff.clear();
+    }
+}
+
+/// A snake_case enum that falls back to its default when missing, `null`, unknown or differently cased
+/// (models in JSON-mode fallback are not bound by the schema).
+fn lenient_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::de::DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(serde_json::Value::String(text)) =>
+            serde_json::from_value(serde_json::Value::String(text.trim().to_ascii_lowercase())).unwrap_or_default(),
+        _ => T::default(),
+    })
+}
+
+/// A list whose malformed entries (or a non-list value) are dropped instead of failing the answer.
+fn lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(serde_json::Value::Array(items)) => items.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect(),
+        _ => Vec::new(),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1300,23 +1381,15 @@ impl AiHub {
             |client, mut request, cancel| async move {
                 request.response_format = Some(ResponseFormat::JsonSchema {
                     name: "diagnostic_explanation".into(),
-                    schema: json!({
-                        "type": "object",
-                        "properties": {
-                            "summary": { "type": "string" },
-                            "root_cause": { "type": "string" },
-                            "patch_snippet": { "type": "string" },
-                            "cautions": { "type": "array", "items": { "type": "string" } }
-                        },
-                        "required": ["summary", "root_cause", "patch_snippet", "cautions"],
-                        "additionalProperties": false
-                    }),
+                    schema: diagnostic_schema(),
                     strict: true,
                 });
                 let mut warnings = Vec::new();
                 let result = client.chat_json_collecting_warnings(request, |_| Ok(()), Some(&cancel), &mut warnings).await
                     .map_err(|error| InferError::with_warnings(error, warnings))?;
-                Ok(Inference { data: result.value, model: result.model, raw: result.raw,
+                let mut data: DiagnosticExplanation = result.value;
+                data.normalize();
+                Ok(Inference { data, model: result.model, raw: result.raw,
                     validated: result.validated_json.to_string(), fallback_reason: None, warnings: result.warnings })
             }).await
     }
@@ -1781,7 +1854,51 @@ impl AiHub {
 /// System instruction of `explain_diagnostic` for the requested UI language.
 pub(crate) fn diagnostic_instruction(ui_lang: Option<&str>) -> String {
     let (_, language) = explanation_language(ui_lang);
-    format!("Explain the ERB diagnostic in {language}. Return only JSON with string fields summary, root_cause, patch_snippet and a string array cautions.")
+    format!(concat!(
+        "Explain the ERB diagnostic in {language}. The game runs on emuera-rs, a Rust port of the Emuera engine, ",
+        "so a diagnostic may also come from an engine incompatibility while the game script is correct. ",
+        "Return only JSON with: summary and root_cause (strings in {language}); ",
+        "fix_location: \"script\", \"config\", \"engine\" (an emuera-rs incompatibility; describe the engine-side issue in root_cause) ",
+        "or \"ignorable\" (harmless; say why); confidence: \"low\", \"medium\" or \"high\"; ",
+        "edits: an array of {{file, line_start, line_end, original, replacement}} where file is the game-relative path shown in the context, ",
+        "line_start and line_end are the 1-based inclusive lines of original, original is copied verbatim from the given source lines ",
+        "(without the leading \"N: \" line numbers) and replacement is the text that replaces those lines; ",
+        "make each edit the smallest change that fixes the problem, one edit per location; ",
+        "return an empty edits array when unsure, when the source lines are not given, or when fix_location is engine or ignorable; ",
+        "patch_snippet: the fixed code as a short snippet (empty when there are no edits); ",
+        "cautions: an array of strings in {language}."), language = language)
+}
+
+/// Strict JSON schema of `explain_diagnostic` (`verified_edits` / `unified_diff` are filled by the backend).
+pub(crate) fn diagnostic_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "summary": { "type": "string" },
+            "root_cause": { "type": "string" },
+            "fix_location": { "type": "string", "enum": ["script", "config", "engine", "ignorable"] },
+            "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+            "edits": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "file": { "type": "string" },
+                        "line_start": { "type": "integer", "minimum": 1 },
+                        "line_end": { "type": "integer", "minimum": 1 },
+                        "original": { "type": "string" },
+                        "replacement": { "type": "string" }
+                    },
+                    "required": ["file", "line_start", "line_end", "original", "replacement"],
+                    "additionalProperties": false
+                }
+            },
+            "patch_snippet": { "type": "string" },
+            "cautions": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["summary", "root_cause", "fix_location", "confidence", "edits", "patch_snippet", "cautions"],
+        "additionalProperties": false
+    })
 }
 
 fn bounded_embedding_context<'a>(
@@ -2085,6 +2202,54 @@ mod tests {
         assert!(diagnostic_instruction(Some("en")).contains("in English"));
         assert!(diagnostic_instruction(Some("zh-TW")).contains("in Traditional Chinese"));
         assert!(diagnostic_instruction(Some("ko")).contains("in Korean"));
+        let instruction = diagnostic_instruction(Some("en"));
+        assert!(instruction.contains("{file, line_start, line_end, original, replacement}"), "{instruction}");
+        assert!(instruction.contains("emuera-rs") && instruction.contains("verbatim"));
+    }
+
+    #[test]
+    fn diagnostic_schema_is_strict_and_lists_every_model_field() {
+        let schema = diagnostic_schema();
+        let required: Vec<_> = schema["required"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let properties = schema["properties"].as_object().unwrap();
+        assert_eq!(required.len(), properties.len());
+        assert!(required.iter().all(|name| properties.contains_key(*name)));
+        assert!(!properties.contains_key("verified_edits") && !properties.contains_key("unified_diff"));
+        assert_eq!(schema["properties"]["edits"]["items"]["additionalProperties"], json!(false));
+        assert_eq!(schema["properties"]["fix_location"]["enum"], json!(["script", "config", "engine", "ignorable"]));
+    }
+
+    #[test]
+    fn diagnostic_explanation_tolerates_missing_or_odd_new_fields() {
+        // The pre-1-B shape (json-mode fallback models may still answer like this).
+        let old: DiagnosticExplanation = serde_json::from_value(json!({
+            "summary": "s", "root_cause": "r", "patch_snippet": "PRINTL x", "cautions": [],
+        })).unwrap();
+        assert_eq!((old.fix_location, old.confidence), (FixLocation::Script, Confidence::Low));
+        assert!(old.edits.is_empty() && old.verified_edits.is_empty() && old.unified_diff.is_empty());
+        assert_eq!(old.patch_snippet, "PRINTL x");
+
+        let mut odd: DiagnosticExplanation = serde_json::from_value(json!({
+            "summary": "s", "root_cause": "r", "cautions": [], "fix_location": "Engine", "confidence": "very",
+            "edits": [{"file": "ERB/A.ERB", "line_start": 3, "line_end": 3, "original": "X", "replacement": "Y"}, "bogus"],
+            "verified_edits": [], "unified_diff": "forged",
+        })).unwrap();
+        assert_eq!((odd.fix_location, odd.confidence, odd.edits.len()), (FixLocation::Engine, Confidence::Low, 1));
+        odd.normalize();
+        assert!(odd.edits.is_empty(), "engine answers never carry edits");
+        assert!(odd.unified_diff.is_empty(), "backend-only fields are cleared");
+
+        let mut script: DiagnosticExplanation = serde_json::from_value(json!({
+            "summary": "s", "root_cause": "r", "patch_snippet": "free text", "cautions": [], "fix_location": "script",
+            "confidence": "high", "edits": [{"file": "ERB/A.ERB", "line_start": 3, "line_end": 3, "original": "X", "replacement": "Y"}],
+            "extra": null, "edits_extra": 1,
+        })).unwrap();
+        script.normalize();
+        assert_eq!(script.confidence, Confidence::High);
+        assert_eq!(script.patch_snippet, "--- a/ERB/A.ERB\n+++ b/ERB/A.ERB\n@@ -3,1 +3,1 @@\n-X\n+Y\n");
+        let serialized = serde_json::to_value(&script).unwrap();
+        assert_eq!(serialized["fix_location"], json!("script"));
+        assert_eq!(serialized["edits"][0]["line_start"], json!(3));
     }
 
     #[test]

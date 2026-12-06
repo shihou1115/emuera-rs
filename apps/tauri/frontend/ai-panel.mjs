@@ -3,6 +3,7 @@
 import { showRemoteConfirmDialog, showLlmDialog } from "./dialogs.mjs";
 import { renderCircuitBanner, renderErrorBanner, renderWarningBadges } from "./dialogs-llm.mjs";
 import { currentLanguage } from "./i18n.mjs";
+import { renderExplanation, renderQuickFixes } from "./diag-explain.mjs";
 import { isLoopbackUrl, isUnsafeForAiAuto, nextRequestId, callWithRemoteConfirm } from "./ui.mjs";
 
 function canSendAutoSubtitle(config) {
@@ -105,6 +106,7 @@ export function createAiPanel({
   const tabButtons = [...drawer.querySelectorAll("[data-ai-tab]")];
   const aiRequests = new Map();
   const diagnosticControls = new WeakMap();
+  const diagnosticRelated = new WeakMap();
   let selectedText = "";
   let chipText = "";
   let activeTab = "term";
@@ -450,7 +452,12 @@ export function createAiPanel({
     onData: (data) => { ++bookmarkRead; renderBookmarks(data); },
   }));
 
-  function diagnosticAiControls(d) {
+  /**
+   * AI explanation + static-analysis controls of one diagnostic. `related` are the other diagnostics of
+   * its same-cause group (`relatedDiagnostics`); they are explained in the same request.
+   */
+  function diagnosticAiControls(d, related = []) {
+    diagnosticRelated.set(d, Array.isArray(related) ? related : []);
     if (diagnosticControls.has(d)) return diagnosticControls.get(d);
     const make = (tag, text) => {
       const element = doc.createElement(tag);
@@ -469,7 +476,29 @@ export function createAiPanel({
     cancel.disabled = copy.disabled = card.hidden = true;
     card.className = "ai-diag-result";
     card.append(make("summary", "AI 解析 (推定)"), result, feedback, copy);
-    controls.append(explain, cancel, card);
+    // Static analysis (no LLM): loaded the first time it is expanded.
+    const analysis = make("details", "");
+    const analysisBody = make("div", "");
+    analysis.className = "diag-analysis";
+    analysis.append(make("summary", "静的解析とクイック修正"), analysisBody);
+    let analysisLoaded = false;
+    analysis.addEventListener("toggle", () => guarded(async () => {
+      if (!analysis.open || analysisLoaded) return;
+      analysisLoaded = true;
+      analysisBody.replaceChildren(make("p", "解析中…"));
+      let data = null;
+      try {
+        data = await invoke("analyze_diagnostic", { level: d.level, message: d.message, position: d.position ?? null });
+      } catch {
+        analysisBody.replaceChildren(make("p", "静的解析を利用できません"));
+        return;
+      }
+      analysisBody.replaceChildren(...renderQuickFixes(doc, data, (text) => guarded(async () => {
+        await win.navigator.clipboard.writeText(text);
+        toast("置換後のテキストをコピーしました", 3000);
+      })));
+    }));
+    controls.append(explain, cancel, card, analysis);
     controls.addEventListener("mousedown", keepInputFocus);
     let patch = "";
     explain.addEventListener("click", async () => {
@@ -477,21 +506,17 @@ export function createAiPanel({
       cancel.disabled = card.hidden = false;
       card.open = true;
       result.replaceChildren();
+      const related = diagnosticRelated.get(d) ?? [];
       await runAi(d, "explain_diagnostic", "explain_diagnostic", {
         level: d.level, message: d.message, position: d.position ?? null, ui_lang: currentLanguage(),
+        ...(related.length ? { related } : {}),
       }, {
         output: feedback,
         onData: (data) => {
           feedback.textContent = "";
-          patch = data.patch_snippet ?? "";
-          const snippet = make("pre", patch);
-          snippet.className = "ai-result";
-          result.append(
-            make("p", "概要 " + (data.summary ?? "")),
-            make("p", "原因 " + (data.root_cause ?? "")),
-            snippet,
-            make("p", "注意点 " + (Array.isArray(data.cautions) ? data.cautions.join(" / ") : (data.cautions ?? ""))),
-          );
+          const rendered = renderExplanation(doc, data, { preClass: "ai-result" });
+          patch = rendered.patch;
+          result.append(...rendered.nodes);
           copy.disabled = !patch;
         },
       });

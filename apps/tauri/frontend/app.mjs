@@ -23,6 +23,7 @@ import {
   canAutoSubtitle, llmStatusView, renderSemanticHits, createAiPanel,
 } from "./ai-panel.mjs";
 import { createComfyPanel } from "./comfy-panel.mjs";
+import { groupDiagnostics, relatedDiagnostics } from "./diag-explain.mjs";
 import { initDemoLauncher } from "./launcher-demo.mjs";
 
 export {
@@ -484,7 +485,10 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     diagBadge.title = `警告・エラー ${sum.count} 件（Ctrl+Shift+W）`;
     $("diag-title").textContent = `警告・エラー（${sum.count}）`;
     const ul = $("diag-list");
-    ul.replaceChildren(...[...list].reverse().map((d) => {
+    // Same-cause diagnostics (same message, or same file + same message kind) share one row and one AI request.
+    const groups = groupDiagnostics(list).sort((a, b) => b.last - a.last);
+    ul.replaceChildren(...groups.map((group) => {
+      const d = group.primary;
       const li = doc.createElement("li");
       li.className = `diag-item lvl-${d.level.toLowerCase()}`;
       const lvl = doc.createElement("span"); lvl.className = "diag-lvl"; lvl.textContent = LEVEL_LABEL[d.level] ?? d.level;
@@ -495,7 +499,21 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       const label = doc.createElement("strong");
       label.textContent = "元警告 (確定情報)";
       body.prepend(label);
-      body.append(msg, aiPanel.diagnosticAiControls(d));
+      body.append(msg);
+      if (group.items.length > 1) {
+        const others = doc.createElement("details"); others.className = "diag-related";
+        const summary = doc.createElement("summary"); summary.textContent = `同じ原因と思われる警告 ${group.items.length - 1} 件`;
+        const items = doc.createElement("ul");
+        items.append(...group.items.filter((item) => item !== d).slice(0, 50).map((item) => {
+          const row = doc.createElement("li");
+          const at = formatPosition(item.position);
+          row.textContent = at ? `${at} ${item.message}` : item.message;
+          return row;
+        }));
+        others.append(summary, items);
+        body.append(others);
+      }
+      body.append(aiPanel.diagnosticAiControls(d, relatedDiagnostics(group)));
       li.append(lvl, body);
       return li;
     }));
