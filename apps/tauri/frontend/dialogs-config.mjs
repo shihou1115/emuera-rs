@@ -1,6 +1,7 @@
 // dialogs-config.mjs — Game configuration schema, headless model, and ConfigDialog UI.
 
 import { el, openModal, tabs } from "./dialogs-modal.mjs";
+import { ipcErrorText } from "./diag-explain.mjs";
 
 const ENUMS = {
   text_drawing_mode: ["Graphics", "TextRenderer", "WinApi"],
@@ -253,9 +254,109 @@ export function createConfigModel(invoke) {
   return model;
 }
 
+/**
+ * External editor presets (v0.1.8 E). Templates follow editor_open.rs: token 0 is the program (no
+ * placeholder), `"…"` groups one argument, and `{file}` `{line}` `{column}` `{dir}` are substituted
+ * inside already-split arguments. `code` / `cursor` resolve to `.cmd` launchers, so the literal parts
+ * avoid batch metacharacters (`"` only groups, it is not passed on).
+ */
+export const EDITOR_PRESETS = [
+  { id: "os", label: "OS 既定 (空欄)", template: "" },
+  { id: "vscode", label: "VS Code", template: 'code -g "{file}:{line}:{column}"' },
+  { id: "cursor", label: "Cursor", template: 'cursor -g "{file}:{line}:{column}"' },
+  { id: "sakura", label: "サクラエディタ", template: 'sakura -Y={line} -X={column} "{file}"' },
+];
+export const EDITOR_PLACEHOLDERS = ["{file}", "{line}", "{column}", "{dir}"];
+
+/**
+ * Headless model for `get_editor_settings` / `save_editor_settings`. A backend without these commands
+ * (or one that rejects) leaves `available` false instead of throwing, so the config dialog still opens.
+ */
+export function createEditorSettingsModel(invoke) {
+  const model = {
+    available: false,
+    template: "",
+    saved: "",
+    error: "",
+    async load() {
+      try {
+        const settings = await invoke("get_editor_settings", {});
+        model.saved = model.template = String(settings?.command_template ?? "");
+        model.available = true;
+        model.error = "";
+      } catch (error) {
+        model.available = false;
+        model.error = ipcErrorText(error) || "外部エディタ設定を読み込めませんでした";
+      }
+      return model;
+    },
+    get dirty() { return model.template.trim() !== model.saved.trim(); },
+    /** Saves the template (empty = OS default). Resolves to true, or false with `error` set. */
+    async save(template = model.template) {
+      const text = String(template ?? "").trim();
+      model.template = text;
+      try {
+        const settings = await invoke("save_editor_settings", { settings: { command_template: text || null } });
+        model.saved = model.template = String(settings?.command_template ?? text);
+        model.error = "";
+        return true;
+      } catch (error) {
+        model.error = ipcErrorText(error) || "外部エディタ設定を保存できませんでした";
+        return false;
+      }
+    },
+  };
+  return model;
+}
+
+/** The 外部エディタ tab of the config dialog. Returns `{ root, input, status, model }`. */
+export function editorSettingsSection(doc, editor) {
+  const id = "cfg-editor-template";
+  const input = el(doc, "input", {
+    type: "text", id, class: "cfg-editor-template", autocomplete: "off", spellcheck: "false",
+    placeholder: 'code -g "{file}:{line}:{column}"', "aria-label": "コマンドテンプレート",
+  });
+  input.value = editor.template;
+  const status = el(doc, "p", { class: "cfg-editor-status", role: "status" });
+  const setStatus = (text, error = false) => {
+    status.textContent = text;
+    status.classList.toggle("error", error);
+    input.classList.toggle("invalid", error);
+  };
+  if (!editor.available) setStatus(editor.error, true);
+  input.addEventListener("input", () => { editor.template = input.value; setStatus(""); });
+  const presets = el(doc, "div", { class: "cfg-editor-presets" }, ...EDITOR_PRESETS.map((preset) => {
+    const button = el(doc, "button", { type: "button", class: "ghost", text: preset.label, title: preset.template || "OS の既定のアプリで開く" });
+    button.dataset.preset = preset.id;
+    button.addEventListener("click", () => { input.value = editor.template = preset.template; setStatus(""); input.focus?.(); });
+    return button;
+  }));
+  const save = el(doc, "button", { type: "button", id: "cfg-editor-save", class: "primary", text: "エディタ設定を保存" });
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      const ok = await editor.save(input.value);
+      input.value = editor.template;
+      setStatus(ok ? "エディタ設定を保存しました" : editor.error, !ok);
+    } finally { save.disabled = false; }
+  });
+  const reset = el(doc, "button", { type: "button", id: "cfg-editor-reset", text: "元に戻す" });
+  reset.addEventListener("click", () => { input.value = editor.template = editor.saved; setStatus(""); });
+  const root = el(doc, "div", { class: "cfg-editor" },
+    el(doc, "p", { class: "cfg-desc", text: "警告・エラーの file:line をクリックしたときに開くエディタのコマンドです。空欄なら OS の既定のアプリで開きます（行番号へは移動しません）。" }),
+    el(doc, "label", { for: id, class: "cfg-label", text: "コマンドテンプレート" }),
+    input,
+    presets,
+    el(doc, "p", { class: "cfg-editor-hint", text: `使えるプレースホルダ: ${EDITOR_PLACEHOLDERS.join(" ")}` }),
+    status,
+    el(doc, "div", { class: "cfg-editor-actions" }, save, reset));
+  return { root, input, status, model: editor };
+}
+
 export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUpdate }) {
   const model = createConfigModel(invoke);
   await model.load();
+  const editor = await createEditorSettingsModel(invoke).load();
   const m = openModal(doc, "コンフィグ", { wide: true });
   m.box.classList.add("config-modal");
   const inputs = new Map();
@@ -321,6 +422,8 @@ export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUp
     for (const f of tab.fields) content.appendChild(buildRow(f));
     return { title: tab.title, content };
   });
+  const editorUi = editorSettingsSection(doc, editor);
+  defs.push({ title: "外部エディタ", content: editorUi.root });
 
   const search = el(doc, "input", {
     type: "search", class: "cfg-search", id: "cfg-search", autocomplete: "off", spellcheck: "false",
@@ -340,6 +443,9 @@ export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUp
       rows.get(f.key).row.hidden = !on;
       if (on) hits++;
     }
+    const editorHit = /エディタ|editor|template|テンプレート/i.test(q);
+    editorUi.root.hidden = searching && !editorHit;
+    if (editorHit) hits++;
     empty.hidden = !searching || hits > 0;
   };
   search.addEventListener("input", applyFilter);
@@ -385,5 +491,5 @@ export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUp
     el(doc, "button", { type: "button", id: "cfg-save-reboot", class: "primary", text: "保存して再起動", onclick: () => act(true) }),
   );
   search.focus?.();
-  return { model, modal: m, inputs };
+  return { model, modal: m, inputs, editor: editorUi };
 }

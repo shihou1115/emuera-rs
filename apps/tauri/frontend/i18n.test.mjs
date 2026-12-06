@@ -418,3 +418,126 @@ test("the localizer round-trips ja -> en -> zh-CN -> zh-TW -> ko -> ja", () => {
   assert.equal(currentLanguage(), "ja");
   assert.deepEqual([label.nodeValue, button.getAttribute("title"), status.nodeValue], seen.ja);
 });
+
+// ---- v0.1.8 Wave 2 / Wave 3 (Track E): every new UI string, warning, error and notice in all 4 dictionaries.
+
+const KANA = /[\u3040-\u30ff]/;
+const HAN = /[\u3400-\u4dbf\u4e00-\u9fff]/;
+const HANGUL = /[\uac00-\ud7af]/;
+// Simplified-only characters that must never appear in Traditional Chinese text.
+const SIMPLIFIED_ONLY = /[这个们为设时发开关载检档错误显动执编辑应删处历记录销读写换码无选项输闭链级数据机帮复变网页务线连对组样实际区间过还进远运么认证讯说请让]/;
+
+function realize(template) {
+  return template.replace(/\{(\d)\}/g, (_, n) => ["ERB/TEST.ERB", "12", "34"][Number(n)] ?? "X");
+}
+
+function expectTranslated(ja, label = ja) {
+  const realized = realize(ja);
+  for (const [lang, dict] of Object.entries(TRANSLATIONS)) {
+    const out = translateWith(compileDictionary(dict), realized);
+    // A word spelled the same in Chinese (e.g. "不一致") may stay identical, but only as an explicit entry.
+    assert.ok(out !== realized || Object.hasOwn(dict, realized), `${lang}: untranslated ${label}`);
+    assert.ok(!KANA.test(out.replace(/[・ー]/g, "")), `${lang}: kana left in ${label} => ${out}`);
+    if (lang === "en") assert.ok(!HAN.test(out), `en: CJK left in ${label} => ${out}`);
+    if (lang === "ko") assert.ok(!HAN.test(out), `ko: Han characters in ${label} => ${out}`);
+  }
+}
+
+/** Japanese string literals of a Rust source (tests excluded); `format!` placeholders become {0}, {1}… */
+function rustMessages(file) {
+  const src = readFileSync(new URL(file, import.meta.url), "utf8").split("#[cfg(test)]")[0];
+  const out = new Set();
+  for (const line of src.split(/\r?\n/)) {
+    if (/^\s*\/\//.test(line) || line.includes("'\"'")) continue;
+    for (const m of line.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+      if (!KANA.test(m[1]) && !HAN.test(m[1])) continue;
+      const isFormat = line.slice(0, m.index).includes("format!(");
+      let i = 0;
+      const text = isFormat ? m[1].replace(/\{\{|\}\}|\{[^{}]*\}/g, (t) => (t === "{{" ? "{" : t === "}}" ? "}" : `{${i++}}`)) : m[1];
+      out.add(text.replace(/\\"/g, "\""));
+    }
+  }
+  return [...out];
+}
+
+test("v0.1.8 backend IpcError messages (patch, editor, batch analysis) are translated everywhere", () => {
+  const messages = ["patch_apply.rs", "editor_open.rs", "diag_batch.rs"]
+    .flatMap((f) => rustMessages(`../src-tauri/src/${f}`));
+  assert.ok(messages.length >= 40, `found ${messages.length} messages`);
+  for (const ja of messages) expectTranslated(ja);
+  // A message whose value is itself a translatable reason is translated inside out.
+  const en = compileDictionary(EN);
+  assert.equal(translateWith(en, "このパスは使用できません（絶対パス）: C:/x.erb"), "This path cannot be used (absolute path): C:/x.erb");
+  assert.equal(translateWith(en, "エディタのコマンド設定が不正です: 不明なプレースホルダ {foo}"), "The editor command setting is invalid: unknown placeholder {foo}");
+  assert.equal(translateWith(compileDictionary(KO), "修正の数が不正です（1〜64 件）"), "수정 개수가 올바르지 않습니다 (1~64개)");
+});
+
+test("v0.1.8 differential reload notices are translated for every outcome and reason", async () => {
+  const { erbReloadMessage } = await import("./session-controller.mjs");
+  const reasons = ["erh_changed", "csv_changed", "config_changed", "file_set_changed", "declaration_changed",
+    "chara_data_changed", "signature_changed", "private_dim_changed", "active_frame", "not_running", "internal"];
+  const reports = [
+    { outcome: "differential", swapped_functions: ["A", "B"] },
+    { outcome: "no_changes" },
+    { outcome: "no_changes", fallback_reason: "parse_error" },
+    { outcome: "full_reboot", fallback_reason: "requested" },
+    ...reasons.map((fallback_reason) => ({ outcome: "full_reboot", fallback_reason, blocking_functions: ["SHOP", "EVENTTURNEND"] })),
+  ];
+  for (const report of reports) {
+    const message = erbReloadMessage(report);
+    expectTranslated(message, `${report.outcome}/${report.fallback_reason ?? "-"}`);
+  }
+  const tw = compileDictionary(ZH_TW);
+  assert.equal(translateWith(tw, erbReloadMessage({ outcome: "full_reboot", fallback_reason: "active_frame", blocking_functions: ["SHOP"] })),
+    "無法增量重新載入，已重新啟動：正在執行的函式已變更：SHOP");
+  assert.equal(translateWith(compileDictionary(EN), erbReloadMessage({ outcome: "differential", swapped_functions: ["A", "B", "C"] })),
+    "Reloaded the changed ERB (3 functions updated)");
+});
+
+test("v0.1.8 diagnostic patch, history, search and editor-setting labels are translated everywhere", async () => {
+  const diag = await import("./diag-explain.mjs");
+  const history = await import("./dialogs-patch-history.mjs");
+  const config = await import("./dialogs-config.mjs");
+  const ui = await import("./ui.mjs");
+  const labels = [
+    ...Object.values(diag.EDIT_STATUS_LABELS),
+    ...Object.values(history.PATCH_STATE_LABELS),
+    ...Object.values(history.PATCH_ORIGIN_LABELS),
+    ...config.EDITOR_PRESETS.map((p) => p.label).filter((label) => KANA.test(label) || HAN.test(label)),
+    history.NO_GAME_TEXT,
+    ui.SEARCH_REGEX_INVALID,
+    ui.searchCountText(0, 3),
+    ui.searchCountText(-1, 0),
+    "パッチ適用履歴", "直近を元に戻す", "適用履歴はありません。", "元に戻しています…", "（ラベルなし）", "2 か所",
+    "外部エディタ", "コマンドテンプレート", "エディタ設定を保存", "エディタ設定を保存しました",
+    `使えるプレースホルダ: ${config.EDITOR_PLACEHOLDERS.join(" ")}`,
+    "クイック修正ありのみ", "クイック修正 3 件", "ファイルに適用しました（2 ファイル）", "適用できない修正 1 件を除外しました",
+    "行番号へのジャンプにはエディタ設定が必要です", "ゲームに反映するには ERB を再読込してください",
+  ];
+  for (const ja of labels) expectTranslated(ja);
+  assert.equal(translateWith(compileDictionary(EN), ui.searchCountText(1, 7)), "2 / 7");
+  assert.equal(translateWith(compileDictionary(ZH_CN), ui.searchCountText(1, 7)), "2 / 7 条");
+  assert.equal(translateWith(compileDictionary(KO), ui.searchCountText(1, 7)), "2 / 7건");
+});
+
+test("Traditional Chinese has no Simplified-only characters and Korean has no Han or kana", () => {
+  for (const [ja, value] of Object.entries(ZH_TW)) {
+    assert.ok(!SIMPLIFIED_ONLY.test(value), `zh-TW: simplified character in ${ja} => ${value}`);
+    assert.ok(!KANA.test(value.replace(/[・ー]/g, "")), `zh-TW: kana in ${ja} => ${value}`);
+  }
+  for (const [ja, value] of Object.entries(KO)) {
+    assert.ok(!KANA.test(value.replace(/[・ー]/g, "")), `ko: kana in ${ja} => ${value}`);
+    if (HAN.test(value)) assert.ok(!HANGUL.test(value) && value === ja, `ko: Han characters in ${ja} => ${value}`);
+  }
+});
+
+test("dictionary placeholders are numeric only ({0}, {1}…), never named", () => {
+  for (const [lang, dict] of Object.entries(TRANSLATIONS)) {
+    for (const [ja, value] of Object.entries(dict)) {
+      for (const text of [ja, value]) {
+        const named = text.replace(/\{\{[^{}]*\}\}/g, "").match(/\{[a-z_]+\}/gi)?.filter((m) => !["{file}", "{line}", "{column}", "{dir}"].includes(m));
+        assert.ok(!named?.length, `${lang}: named placeholder ${named} in ${ja}`);
+      }
+    }
+  }
+});

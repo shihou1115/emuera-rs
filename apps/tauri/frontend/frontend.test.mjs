@@ -1308,7 +1308,7 @@ test("Ctrl+F exact search and semantic search with fallback and hit navigation",
   const input = $("search-input");
   input.value = "森";
   await input.dispatch("input");
-  assert.equal($("search-count").textContent, "1 / 1");
+  assert.equal($("search-count").textContent, "1 / 1 件");
   assert.ok(first.classList.contains("search-current"));
   assert.ok(!second.classList.contains("search-hit"));
   assert.ok(!calls.some(([cmd]) => cmd === "semantic_search_log"));
