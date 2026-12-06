@@ -824,3 +824,32 @@ export const EN = {
   "LLM メモリ ({0}) を読み込めませんでした: {1}": "Could not read the LLM memory ({0}): {1}",
   "LLM メモリ ({0}) が壊れているため空の状態で開始しました（次回セーブで上書きされます）: {1}": "The LLM memory ({0}) is corrupt, so it started empty (the next save overwrites it): {1}",
 };
+
+// English for strings whose zh-CN / zh-TW / ko translations are still pending. i18n.mjs merges this
+// into EN at run time; once the other dictionaries have these keys, move the entries into EN above
+// (the key-parity test in i18n.test.mjs covers EN only).
+export const EN_PENDING = {
+  // ---- diag-explain.mjs: AI diagnostic explanation with verified edits, quick fixes, grouping
+  "スクリプトを修正": "Fix the script",
+  "設定を修正": "Fix the settings",
+  "エンジン側の問題": "Engine-side issue",
+  "無視してよい": "Safe to ignore",
+  "低": "low",
+  "中": "medium",
+  "高": "high",
+  "照合済み": "Verified",
+  "位置を補正": "Position corrected",
+  "不一致": "Mismatch",
+  "読めません": "Unreadable",
+  "AI の指定: {0} 行目": "AI said: line {0}",
+  "emuera-rs（エンジン）側の非互換による可能性が高く、スクリプトの修正は不要かもしれません。":
+    "This is likely an incompatibility in emuera-rs (the engine), so the script may not need fixing.",
+  "修正案": "Proposed edits",
+  "静的解析とクイック修正": "Static analysis and quick fixes",
+  "解析中…": "Analyzing…",
+  "クイック修正はありません": "No quick fixes",
+  "静的解析を利用できません": "Static analysis is not available",
+  "置換後をコピー": "Copy replacement",
+  "置換後のテキストをコピーしました": "Replacement text copied",
+  "同じ原因と思われる警告 {0} 件": "{0} more warnings that look like the same cause",
+};

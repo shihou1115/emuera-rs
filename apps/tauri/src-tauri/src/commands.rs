@@ -720,19 +720,56 @@ pub async fn summarize_warnings(items: Vec<crate::ui_error::WarningInput>) -> Se
 pub async fn explain_diagnostic(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
     level: String, message: String, position: Option<ScriptPosition>, allow_remote: Option<bool>, confirm_token: Option<String>,
-    ui_lang: Option<String>,
+    ui_lang: Option<String>, related: Option<Vec<crate::diag_patch::RelatedDiagnostic>>,
 ) -> SessionResult<AiCallOutcome<DiagnosticExplanation>> {
-    let snapshot = host.call(move |session| Ok(session.snapshot_diagnostic_context(position.as_ref(), 8)))?;
+    let (snapshot, context) = host.call(move |session| {
+        Ok(diagnostic_context(session, &level, &message, position.as_ref(), related.as_deref().unwrap_or_default()))
+    })?;
     let config = get_llm_config(app).await?;
-    let context = format!("Game: {}\n{level}: {message}\nFile: {}\n{}",
-        snapshot.title, snapshot.resolved_file.as_deref().unwrap_or_default(), snapshot.source_excerpt);
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
     sync_player_names(&host, &hub);
     let outcome = hub.explain_diagnostic(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
         config: &config, id: &request_id, feature: "explain_diagnostic", epoch: snapshot.epoch,
         allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref(), context: &context, redact: &[path.as_ref()],
     }, ui_lang.as_deref()).await;
-    reconcile_ai_outcome(&host, outcome)
+    let mut outcome = reconcile_ai_outcome(&host, outcome)?;
+    if let Some(data) = outcome.data.as_mut().filter(|data| !data.edits.is_empty()) {
+        let edits = data.edits.clone();
+        let (verified, diff) = host.call(move |session| {
+            Ok(crate::diag_patch::verify_with_diff(&edits, |file| session.read_game_source_file(file)))
+        })?;
+        data.verified_edits = verified;
+        data.unified_diff = diff;
+    }
+    Ok(outcome)
+}
+
+/// The `explain_diagnostic` context: the diagnostic, the offline analysis (function excerpt,
+/// identifiers, …), the ±8 source lines when the analysis has no function excerpt, and up to
+/// [`crate::diag_patch::MAX_RELATED`] related diagnostics with their source lines.
+fn diagnostic_context(
+    session: &AppSession, level: &str, message: &str, position: Option<&ScriptPosition>,
+    related: &[crate::diag_patch::RelatedDiagnostic],
+) -> (DiagnosticContextSnapshot, String) {
+    use crate::diag_patch::{DiagnosticPrompt, RelatedSource, compose_diagnostic_context, select_related};
+    let snapshot = session.snapshot_diagnostic_context(position, 8);
+    let analysis = session.analyze_diagnostic(level, message, position);
+    let (kept, related_omitted) = select_related(message, position, related);
+    let related: Vec<RelatedSource> = kept.into_iter().map(|item| {
+        let line = session.snapshot_diagnostic_context(item.position.as_ref(), 0);
+        RelatedSource {
+            message: item.message.clone(),
+            file: line.resolved_file.or_else(|| item.position.as_ref().map(|pos| pos.filename.to_string())),
+            line: item.position.as_ref().and_then(|pos| usize::try_from(pos.line_no).ok()).filter(|line| *line > 0),
+            source_line: line.source_excerpt,
+        }
+    }).collect();
+    let context = compose_diagnostic_context(&DiagnosticPrompt {
+        title: &snapshot.title, level, message, file: snapshot.resolved_file.as_deref().or(analysis.resolved_file.as_deref()), excerpt: &snapshot.source_excerpt,
+        analysis: &analysis.format_for_llm(), has_function_excerpt: analysis.function.is_some(),
+        related: &related, related_omitted,
+    });
+    (snapshot, context)
 }
 
 /// Outcome of a background request skipped because the circuit breaker is open.

@@ -4,6 +4,7 @@ import { nextRequestId } from "./ui.mjs";
 import { MAX_GROUP, MAX_FKEY } from "./macros.mjs";
 import { el, openModal, tabs, aiPrompt } from "./dialogs-modal.mjs";
 import { currentLanguage } from "./i18n.mjs";
+import { MAX_RELATED, parsePosition, renderExplanation } from "./diag-explain.mjs";
 import { filterTraces, redactSecrets, renderWarningBadges, tracesToText, uiMessageText } from "./dialogs-llm.mjs";
 
 const TRACE_FILTERS = [["all", "すべて"], ["error", "エラーのみ"], ["warning", "警告のみ"]];
@@ -221,21 +222,21 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard
   const summaryStatus = el(doc, "p", { class: "warning-summary-status", role: "status" });
   const explainGroup = (group, out) => guard(async () => {
     out.replaceChildren(el(doc, "p", { text: "AI 解説を取得中…" }));
-    const result = await requestAi("explain_diagnostic",
-      { level: group.level, message: group.sample, position: null, ui_lang: language() });
+    // The group's positions ("file:line") become the primary position and the related diagnostics.
+    const positions = (group.positions ?? []).map(parsePosition).filter(Boolean);
+    const related = positions.slice(1, MAX_RELATED + 1).map((position) => ({ message: group.sample, position }));
+    const result = await requestAi("explain_diagnostic", {
+      level: group.level, message: group.sample, position: positions[0] ?? null, ui_lang: language(),
+      ...(related.length ? { related } : {}),
+    });
     if (!result?.ok) {
       out.replaceChildren(el(doc, "p", { text: result?.error_detail ? uiMessageText(result.error_detail.message) : (result?.error ?? "AI 解説に失敗しました") }));
       return;
     }
-    const data = result.data ?? {};
-    const patch = data.patch_snippet ?? "";
+    const { nodes, patch } = renderExplanation(doc, result.data, { preClass: "logbox" });
     const copy = el(doc, "button", { type: "button", text: "パッチをコピー", disabled: !patch,
       onclick: guard(async () => { await copyText(patch); summaryStatus.textContent = "パッチをコピーしました"; }) });
-    out.replaceChildren(el(doc, "p", { text: "概要 " + (data.summary ?? "") }),
-      el(doc, "p", { text: "原因 " + (data.root_cause ?? "") }),
-      el(doc, "pre", { class: "logbox", text: patch }),
-      el(doc, "p", { text: "注意点 " + (Array.isArray(data.cautions) ? data.cautions.join(" / ") : (data.cautions ?? "")) }),
-      copy);
+    out.replaceChildren(...nodes, copy);
   });
   const readSummary = guard(async () => {
     const summary = await invoke("get_llm_warning_summary", {});
