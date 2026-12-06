@@ -680,7 +680,14 @@ export const EN = {
   "検索中…": "Searching…",
   "キャラクタータグが見つかりません。読み方やローマ字（例: yakumo ran）でも試せます。":
     "No character tag found. Try the reading or romaji too (e.g. yakumo ran).",
-  "{0}（{1}件）{2}": "{0} ({1} posts){2}",
+  "{0}（投稿 {1} 件）{2}": "{0} ({1} posts){2}",
+  "{0} — 相手": "{0} — target",
+  "{0} — 同室": "{0} — in the room",
+  "{0} — 助手": "{0} — assistant",
+  "リアルタイム字幕 ON": "Live subtitles ON",
+  // Default macro group names (Emuera's macro file), shown in the group list.
+  "マクログループ{0}に設定": "Macro group {0}",
+  "{0}: マクログループ{1}に設定": "{0}: Macro group {1}",
   "英訳: {0}（作品: {1}）": "Translation: {0} (work: {1})",
   "英訳: {0}": "Translation: {0}",
   "英訳できませんでした（原作のないキャラかもしれません）": "Could not translate (it may be an original character)",
