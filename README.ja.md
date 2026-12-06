@@ -7,7 +7,7 @@
 ## クイックスタート（起動方法）
 
 - **Windows（このリポジトリから起動する場合）**: リポジトリ直下の **`launch.bat`** をダブルクリックして起動します。初回実行時は自動でリリースビルド（`cargo build --release -p emuera-tauri`、Rust が必要）を作成してから GUI が開きます。ゲームフォルダ（`CSV/` と `ERB/` があるフォルダ）を `launch.bat` にドラッグ＆ドロップするか、`launch.bat <game_dir>` で直接開くこともできます。デバッグモード（`--debug`）で起動する場合は `launch-debug.bat` を使ってください。
-- **Windows（ビルド済みの配布版を使う場合）**: [GitHub Releases](https://github.com/shihou1115/emuera-rs/releases) から `emuera-rs-v*-windows-x64.zip` をダウンロードして展開し、`emuera-tauri.exe` をダブルクリックしてゲームフォルダを選択します（WebView2 ランタイムが必要。Windows 10/11 では通常標準搭載）。
+- **Windows（ビルド済みの配布版を使う場合）**: [GitHub Releases](https://github.com/shihou1115/emuera-rs/releases) から `emuera-rs-v*-windows-x64.zip` をダウンロードして展開し、`emuera-rs.exe` をダブルクリックしてゲームフォルダを選択します（WebView2 ランタイムが必要。Windows 10/11 では通常標準搭載）。
 - **Linux**: 必要なパッケージをインストールしたうえで `./launch.sh [game_dir]` を実行します（下の [Linux](#linux) を参照）。
 - **同梱デモを遊ぶ**: v0.1.7 以降のリリース版には LLM 連携デモバリアント **「喫茶ひだまり」** が `examples/llm-demo/` として同梱されています。ランチャーの **「デモを遊ぶ（喫茶ひだまり）」** ボタンから開けます（このリポジトリから起動する場合は `examples/llm-demo` をゲームフォルダとして開きます）。LLM 未接続でも通常の会話・メニューが遊べます（場面挿絵 `[112]` は ComfyUI 無効時に設定案内と基本プロンプト例を表示）。詳しくは [`examples/llm-demo/README.md`](examples/llm-demo/README.md) を参照してください。
 

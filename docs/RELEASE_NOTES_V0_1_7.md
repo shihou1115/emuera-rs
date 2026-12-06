@@ -11,18 +11,21 @@
 - 連続失敗時のサーキットブレーカーを追加し、LLM 設定の保存でリセット
 - エラーの種類に応じたワンクリック復旧ボタン（再試行・LLM 設定・ComfyUI 設定・モデル一覧の再取得・オフラインへ切替）、警告バッジとグループ化した警告サマリー、API キー等を伏せてコピーできる絞り込み可能な AI 診断トレースビューアを追加
 - `<sav>.llm_mem.json` の読み込み・解析・保存の失敗を警告として通知、ComfyUI エラーの分類を追加
+- ERB 警告・エラーのオフライン静的解析とクイック修正候補（未定義識別子・関数名の編集距離候補、`FINDELEMENT` の配列型ヒント、未閉鎖 `%...%` / `{...}` 書式文字列の解析等）、同一原因と思われる警告のグループ化、構造化パッチ出力の検証に対応
+- AI 解説・診断において応答が最大トークン数で打ち切られた場合の修復リトライ改善とトークン上限の引き上げを実施
 
 ### 同梱デモ『喫茶ひだまり』（`examples/llm-demo`）の刷新
 - キャラクター別の見た目タグ（`CSTR:画像性別/画像外見/画像服装`）を `#LLM_EXPOSE` で公開し、`[112]` 場面挿絵で直近の会話と関係性を踏まえたプロンプトを生成（蓮は `1boy`、灯・詩織は `1girl`）
 - `HTML_PRINT_ISLAND` のステータス帯、`<div>` の顔ぶれカード（`TOOLTIP_CUSTOM` / `TOOLTIP_FORMAT` のツールチップ付き）、`[121]`〜`[123]` による相手の直接選択を追加
 - `[109]` の AI 診断（`LLM_READY()` / `LLM_IMAGE_READY()` / `LLM_LAST_ERROR()`）と、LLM 未接続時の定型返答・固定タグへのフォールバックおよび ComfyUI 無効時の設定案内・基本プロンプト例表示を整備、README に英語のクイックガイドを追加
-- ランチャーに「デモを遊ぶ（喫茶ひだまり）」ボタンを追加し、リリース版にデモを同梱
+- ランチャーに「デモを遊ぶ（喫茶ひだまり）」ボタンを追加し、リリース版にデモを同梱（`examples/llm-demo/CSV/_default.config` でウィンドウ幅を調整）
 
 ### EM+EE 互換性の仕上げ
 - `QUIT_AND_RESTART` / `FORCE_QUIT_AND_RESTART` などの再起動時に、再生中の BGM / SE を停止
 - `TOOLTIP_IMG` / `TOOLTIP_FORMAT` をツールチップ表示に反映（画像・改行・揃え指定）
 - `GSETPEN` 設定時の `GDRAWTEXT` 縁取り描画に対応（グリフを膨張させた近似のため、GDI+ とはアンチエイリアスが異なります）
 - `HTML_STRINGLEN` / `HTML_STRINGLINES` / `HTML_SUBSTRING` の幅計算で、太字等のスタイル差・`<img>`・`<shape>`・ボタンを考慮
+- 全角文字の表示幅を 2 セル幅として計測するよう修正し、罫線・整形出力のレイアウトを改善
 
 ### 性能・メモリ・開発基盤
 - CLI に計測用の `bench` サブコマンド（ロード・実行時間とメモリ使用量、`--json` 対応）を追加
@@ -32,8 +35,11 @@
 - `v*` タグからビルド・パッケージ・SHA-256 チェックサム付きドラフトリリースを作成するリリースワークフローを追加
 
 ### 同梱物
-- `emuera-tauri.exe` — GUI 本体（WebView2 ランタイムが必要）
+- `emuera-rs.exe` — GUI 本体（WebView2 ランタイムが必要。v0.1.7 より `emuera-tauri.exe` から改名）
 - `emuera-cli.exe` — コマンドライン版（検査・ヘッドレス実行・ベンチマーク）
 - `README.md` / `README.ja.md` / `LICENSE` / `LLM_GUIDE.md` / `COMFYUI_GUIDE.md`
 - `examples/llm-demo/` — 同梱デモ『喫茶ひだまり』
-- Linux 版（`emuera-rs-v0.1.7-linux-x64.tar.gz`）も同じ構成で添付しています
+- Linux 版（`emuera-rs-v0.1.7-linux-x64.tar.gz`）も同じく GUI 本体を `emuera-rs`、CLI 版を `emuera-cli` として同梱しています
+
+> **v0.1.6 以前からアップデートする場合のご注意**
+> v0.1.7 で実行ファイル名を `emuera-tauri.exe` から `emuera-rs.exe` へ変更したため、v0.1.6 以前のアプリ内自動アップデータは `emuera-tauri.exe` を探して失敗します。v0.1.7 への更新は一度だけ GitHub Releases から手動でダウンロードしてください（v0.1.7 以降の自動アップデータは `emuera-rs.exe` と従来の `emuera-tauri.exe` の両方に対応しています）。

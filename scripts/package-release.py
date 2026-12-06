@@ -53,7 +53,14 @@ ARCHIVE_LINK_REWRITES = (
     ("docs/LLM_GUIDE.md", "LLM_GUIDE.md"),
     ("docs/COMFYUI_GUIDE.md", "COMFYUI_GUIDE.md"),
 )
-BINARIES = ("emuera-tauri", "emuera-cli")
+# Cargo build output stem -> packaged binary stem.
+BINARIES = (
+    ("emuera-tauri", "emuera-rs"),
+    ("emuera-cli", "emuera-cli"),
+)
+PACKAGED_ROOT_BINARIES = frozenset(
+    f"{dest}{ext}" for _, dest in BINARIES for ext in ("", ".exe")
+)
 PLATFORMS = {
     "windows": {"suffix": "windows-x64", "exe": ".exe", "archive": ".zip"},
     "linux": {"suffix": "linux-x64", "exe": "", "archive": ".tar.gz"},
@@ -147,11 +154,11 @@ def demo_files(repo: Path) -> list[tuple[Path, str]]:
 def collect(repo: Path, bin_dir: Path, platform: str) -> list[tuple[Path, str]]:
     exe = PLATFORMS[platform]["exe"]
     files: list[tuple[Path, str]] = []
-    for name in BINARIES:
-        src = bin_dir / f"{name}{exe}"
+    for src_name, dest_name in BINARIES:
+        src = bin_dir / f"{src_name}{exe}"
         if not src.is_file():
             fail(f"missing binary: {src}")
-        files.append((src, f"{name}{exe}"))
+        files.append((src, f"{dest_name}{exe}"))
     for rel, dest in ROOT_DOCS:
         src = repo / rel
         if not src.is_file():
@@ -176,7 +183,7 @@ def stage(files: list[tuple[Path, str]], stage_dir: Path) -> None:
             for old, new in ARCHIVE_LINK_REWRITES:
                 text = text.replace(old, new)
             dst.write_text(text, encoding="utf-8", newline="\n")
-        if Path(rel).name in BINARIES:
+        if rel in PACKAGED_ROOT_BINARIES:
             dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
@@ -216,7 +223,8 @@ def write_tar(stage_dir: Path, rels: list[str], archive: Path) -> None:
     def clean(info: tarfile.TarInfo) -> tarfile.TarInfo:
         info.uid = info.gid = 0
         info.uname = info.gname = ""
-        if info.isdir() or Path(info.name).name in BINARIES:
+        rel = info.name[len(top) + 1 :] if info.name.startswith(f"{top}/") else ""
+        if info.isdir() or rel in PACKAGED_ROOT_BINARIES:
             info.mode = 0o755
         else:
             info.mode = 0o644
