@@ -539,4 +539,32 @@ mod tests {
         assert_eq!(lines[1].buttons[0].point_x, 30);
         assert_eq!(lines[2].buttons[0].point_x, 0);
     }
+
+    #[test]
+    fn wave_dash_u301c_separates_adjacent_buttons_without_overlap() {
+        let cfg = ConsoleConfig {
+            font_size: 18,
+            drawable_width: 1080,
+            window_x: 1080,
+            ..ConsoleConfig::default()
+        };
+        let style = StringStyle::from_config(&cfg);
+        let measure = MonospaceStringMeasure::default();
+        let mut buffer = PrintStringBuffer::new(cfg.clone());
+        buffer.append_text("[121]\u{301C}[123] 顔ぶれカード", style, true, 1);
+        let raw = buffer.flush_single_line(&measure, true);
+        let wrapped = buttons_to_display_lines(
+            raw[0].buttons.clone().into_iter().map(Some).collect(),
+            &measure,
+            &cfg,
+            false,
+            false,
+        );
+        let btns = &wrapped[0].buttons;
+        // `〜` joins the first button; measured as 2 cells, the next button starts where it ends
+        // (as 1 cell it was 54 px wide and the next button overlapped it).
+        assert_eq!(btns.len(), 2);
+        assert_eq!((btns[0].to_plain_text(), btns[0].point_x, btns[0].width), ("[121]\u{301C}".into(), 0, 63));
+        assert_eq!((btns[1].to_plain_text(), btns[1].point_x), ("[123] 顔ぶれカード".into(), 63));
+    }
 }

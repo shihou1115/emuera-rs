@@ -489,7 +489,8 @@ INPUT
 SELECTCASE 選択
 	CASE 0
 		IF !LLM_READY()
-			PRINTL LLM 接続が無効です（オフラインでも全メニューは遊べます）。GUI「設定 → LLM 接続設定」から接続先とモデルを設定して有効化してください。
+			PRINTL LLM 接続が無効です（オフラインでも通常の会話・メニューは遊べます）。
+			PRINTL GUI「設定 → LLM 接続設定」から接続先とモデルを設定して有効化してください。
 			CALL キャラ台詞(TARGET, CSTR:TARGET:オフライン返答1, CSTR:TARGET:気分)
 		ELSE
 			PRINTFORML %CALLNAME:TARGET%に接続テスト挨拶を依頼します……

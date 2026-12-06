@@ -38,7 +38,7 @@ DEMO_REL = Path("examples") / "llm-demo"
 DEMO_ROOT_FILES = ("README.md", "mock_playtest.json")
 # Demo subfolders and the file extensions (lower case) allowed in each.
 DEMO_DIRS = {
-    "CSV": (".csv",),
+    "CSV": (".csv", ".config"),  # .config: _default.config (the demo's window width)
     "ERB": (".erb", ".erh", ".erd"),
 }
 # Root documents: (source relative to repo root, name in the package).

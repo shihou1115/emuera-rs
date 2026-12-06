@@ -73,7 +73,7 @@ DRAWLINE
 PRINTL [100] 話す相手を変える　　　　…… 灯・蓮・詩織（CSV から複数キャラを切替）
 PRINTL [101] 話しかける（自由入力）　…… スレッド履歴＋LLM_JSON＋記憶＋パラメーター連動
 PRINTL [102] 話題をふる　　　　　　　…… CSV 固有話題＋LLM_STREAM（キャラ別会話スレッド）
-PRINTL [103] 行動・差し入れをする　…… 行動によるパラメーター変動と状態連動の反応
+PRINTL [103] 行動・差し入れをする　　…… 行動によるパラメーター変動と状態連動の反応
 PRINTL [104] みんなの掛け合い　　　　…… 複数キャラ会話（RELATION 相性＋キャラクター間の応答）
 PRINTL [105] 思い出話をする　　　　　…… キャラ別 / 店全体の LLM_MEM_SEARCH ＋ LLM_CHAT
 PRINTL [106] キャラ設定・プロンプト　…… LLM_CHARA_PROFILE ＋ 状態ガイド確認 ＋ 心の声
@@ -81,7 +81,7 @@ PRINTL [107] パラメーター調整（デモ）…… 状態プリセット切
 PRINTL [108] 店を出る（一日を終える）…… LLM_STREAM で日記生成・翌日へ（体力気力回復）
 PRINTL [109] AI 接続状態・解説　　　 …… LLM_READY() テスト ＋ ゲーム内 5 章実装チュートリアル
 PRINTL [110] セーブ　　[111] ロード　（長期記憶・会話スレッドもセーブに連動保存されます）
-PRINTL [112] 場面の挿絵を描く　　　…… 人物別の見た目タグ（1boy / 1girl）＋ LLM_CHAT ＋ LLM_IMAGE（ComfyUI）
+PRINTL [112] 場面の挿絵を描く　　　　…… 人物別の見た目タグ（1boy / 1girl）＋ LLM_CHAT ＋ LLM_IMAGE（ComfyUI）
 PRINTL [121]〜[123] 顔ぶれカードで話す相手を直接選ぶ（クリックでも入力でも可）
 
 @USERSHOP
@@ -143,7 +143,7 @@ ELSE
 	AI色 = #C8C8C8
 	AI語 = オフライン（定型応答）
 ENDIF
-帯 '= @"<div width='640px' height='24px' color='#2B2118' bcolor='#A07840' border='1px' radius='4px' padding='3px'>"
+帯 '= @"<div width='1040px' height='24px' color='#2B2118' bcolor='#A07840' border='1px' radius='4px' padding='3px'>"
 帯 += @"<font color='#FFD9A0'>☕ 喫茶ひだまり ｜ {DAY}日目 ｜ 相手：%LLM_ESCAPE_HTML(CALLNAME:TARGET)%</font>"
 帯 += @" <font color='%AI色%'>｜ %AI語%</font></div>"
 HTML_PRINT_ISLAND 帯
@@ -154,7 +154,7 @@ HTML_PRINT_ISLAND 帯
 ;---------------------------------------------------------------------
 @顔ぶれカード表示
 #DIMS 行
-行 '= "<div width='640px' height='28px' color='#241C14' bcolor='#6E5430' border='1px' radius='4px' padding='3px'>"
+行 '= "<div width='1040px' height='28px' color='#241C14' bcolor='#6E5430' border='1px' radius='4px' padding='3px'>"
 FOR LOCAL, 1, CHARANUM
 	行 += @"<button value='{120 + LOCAL}' title='%ツールチップ文(LOCAL)%'>\@ LOCAL == TARGET ? ★ # 　 \@%LLM_ESCAPE_HTML(CALLNAME:LOCAL)%（好感 {CFLAG:LOCAL:好感度}）</button> "
 NEXT
