@@ -1,9 +1,15 @@
 //! OpenAI-compatible HTTP LLM client and configuration store.
 
 mod client;
+mod comfy_prompt;
 mod comfyui;
 mod config;
+mod danbooru;
 
+pub use danbooru::{
+    DANBOORU_BASE_URL, DANBOORU_DICT_FILE_NAME, DanbooruAppearance, DanbooruCandidate, DanbooruClient, DanbooruDict,
+    DanbooruTranslation, NAME_TRANSLATION_INSTRUCTION, exact_candidate, kana_to_romaji, normalize_tag, title_copyright, translated_candidate, select_appearance_tags, tag_to_prompt,
+};
 pub use client::{
     ChatMessage, ChatRequest, ChatResponse, ChatRole, ChatUsage, ConnectionTestResult, LlmClient,
     LlmError, ModelInfo,
@@ -13,6 +19,10 @@ pub use comfyui::{
     ComfyLoaderMode, ComfyModelCatalog, ComfyPresetSuggestion, ComfyProgress, ComfyUiClient,
     ComfyUiConfig, MAX_COMFY_IMAGE_BYTES, build_workflow_prompt, compose_prompts,
     evaluate_comfyui_send_policy, needs_external_components, resolve_seed, suggest_comfy_preset,
+};
+pub use comfy_prompt::{
+    APPEARANCE_DRAFT_INSTRUCTION, AppearanceBook, PromptStyle, active_model_name, clean_appearance_tags,
+    detect_prompt_style, ensure_appearance, resolve_prompt_style, scene_prompt_instruction,
 };
 pub use config::{LLM_CONFIG_FILE_NAME, LlmConfig, ReasoningEffort, load_config, save_config};
 

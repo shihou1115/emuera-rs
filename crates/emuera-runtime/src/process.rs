@@ -69,8 +69,8 @@ impl RuntimeGame {
         let resolved_dir = emuera_core::resolve_game_dir(exe_dir);
         let data_layout = resolved_dir.as_path() != exe_dir;
         let exe_dir = resolved_dir.as_path();
-        let csv_dir = emuera_core::ci_join(&exe_dir, "csv");
-        let erb_dir = emuera_core::ci_join(&exe_dir, "erb");
+        let csv_dir = emuera_core::ci_join(exe_dir, "csv");
+        let erb_dir = emuera_core::ci_join(exe_dir, "erb");
         if !csv_dir.is_dir() {
             return Err(EmueraError::exe(format!("csv folder not found: {}", csv_dir.display())));
         }
@@ -1050,7 +1050,7 @@ impl RuntimeMethodInvoker<'_> {
             GCreateFromFile { id, path } => {
                 let id = graphics_id(id)?;
                 if graphics_size(contents, id).is_some() { return Ok(0) }
-                let Ok(image) = load_image_from_path(emuera_core::ci_join(&self.game_dir, "resources").join(path)) else { return Ok(0) };
+                let Ok(image) = load_image_from_path(emuera_core::ci_join(self.game_dir, "resources").join(path)) else { return Ok(0) };
                 if image_size(i64::from(image.width())).is_err() || image_size(i64::from(image.height())).is_err() {
                     return Ok(0);
                 }

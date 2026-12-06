@@ -103,6 +103,89 @@ pub struct ScenePromptResult {
     pub summary_ja: String,
     pub model: String,
     pub elapsed_ms: u64,
+    /// The prompt style used (`tags` / `mixed` / `natural`).
+    #[serde(default)]
+    pub prompt_style: String,
+}
+
+/// A character the 挿絵 tab can give fixed appearance tags to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneCharacterAppearance {
+    pub name: String,
+    pub callname: String,
+    pub role: String,
+    /// Tags from the game's own CSTR (画像タグ etc.); used when `user_tags` is empty.
+    pub game_tags: String,
+    /// Tags the player saved for this variant.
+    pub user_tags: String,
+    /// The Danbooru character tag chosen for this name: `None` not looked up, `Some("")` no match.
+    #[serde(default)]
+    pub danbooru_tag: Option<String>,
+    /// Appearance tags from the local Danbooru dictionary; used when `user_tags` is empty.
+    #[serde(default)]
+    pub danbooru_tags: String,
+}
+
+/// Result of one LLM name-translation batch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DanbooruTranslateResult {
+    /// The names of this batch with their translations, in request order.
+    pub translated: Vec<DanbooruNameTranslation>,
+    /// Names still waiting for translation (bulk mode); call again until 0.
+    pub remaining: usize,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DanbooruNameTranslation {
+    pub name: String,
+    pub translation: emuera_llm::DanbooruTranslation,
+    /// Search queries derived from the translation, most specific first.
+    pub queries: Vec<String>,
+}
+
+/// Result of picking a Danbooru character for a game name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DanbooruPick {
+    pub name: String,
+    pub tag: String,
+    pub post_count: i64,
+    /// `character tag, appearance tags…` ready for a prompt.
+    pub tags: String,
+    /// True when the appearance came from the local dictionary (no request was made).
+    pub cached: bool,
+}
+
+/// Progress of the bulk Danbooru prefetch (`danbooru-progress` event).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DanbooruPrefetchProgress {
+    pub done: usize,
+    pub total: usize,
+    pub current: String,
+    pub resolved: usize,
+    pub skipped: usize,
+    pub unresolved: usize,
+    pub errors: usize,
+    pub finished: bool,
+    pub cancelled: bool,
+    #[serde(default)]
+    pub last_error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneCharactersResult {
+    pub variant: String,
+    /// The prompt style the next scene prompt will use (`tags` / `mixed` / `natural`).
+    pub prompt_style: String,
+    pub prompt_style_label: String,
+    pub characters: Vec<SceneCharacterAppearance>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppearanceDraft {
+    pub tags: String,
+    pub note_ja: String,
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -465,6 +548,12 @@ pub struct AiHub {
     pub(crate) subtitles: Mutex<SubtitleMemory>,
     comfy_images: Mutex<ComfyImageStore>,
     comfy_temp_dirs: Mutex<(Option<PathBuf>, Option<PathBuf>)>,
+    /// `<app data>/comfy_appearance`: per-variant character appearance tags.
+    appearance_dir: Mutex<Option<PathBuf>>,
+    /// Serialises read-modify-write of the Danbooru dictionary.
+    danbooru_lock: Mutex<()>,
+    /// Cancel flag of the running bulk Danbooru prefetch, if one runs.
+    danbooru_prefetch: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 /// Placeholder sent instead of the player's name when `mask_sensitive` is on.
@@ -681,6 +770,86 @@ impl AiHub {
         *self.comfy_temp_dirs.lock().unwrap_or_else(|e| e.into_inner()) = (primary, fallback);
     }
 
+    pub fn set_appearance_dir(&self, dir: Option<PathBuf>) {
+        *self.appearance_dir.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+    }
+
+    fn appearance_path(&self, variant: &str) -> Option<PathBuf> {
+        let dir = self.appearance_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        Some(emuera_llm::AppearanceBook::file_path(&dir, variant))
+    }
+
+    /// The saved appearance tags for `variant`; unreadable or missing files read as empty.
+    pub fn appearance_book(&self, variant: &str) -> emuera_llm::AppearanceBook {
+        self.appearance_path(variant)
+            .and_then(|path| emuera_llm::AppearanceBook::load(&path).ok())
+            .unwrap_or_default()
+    }
+
+    /// Saves one character's tags (empty removes them) and returns the cleaned tags.
+    pub fn save_appearance(&self, variant: &str, name: &str, tags: &str) -> Result<String, String> {
+        let path = self.appearance_path(variant).ok_or("外見タグの保存先が設定されていません。")?;
+        let mut book = emuera_llm::AppearanceBook::load(&path)
+            .map_err(|e| format!("外見タグのファイルを読み込めません ({}): {e}", path.display()))?;
+        book.set(name, tags);
+        book.save(&path).map_err(|e| format!("外見タグを保存できません ({}): {e}", path.display()))?;
+        Ok(book.get(name).unwrap_or_default().to_owned())
+    }
+
+    fn danbooru_path(&self) -> Option<PathBuf> {
+        let dir = self.appearance_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        Some(emuera_llm::DanbooruDict::file_path(&dir))
+    }
+
+    /// The local Danbooru dictionary; unreadable or missing files read as empty.
+    pub fn danbooru_dict(&self) -> emuera_llm::DanbooruDict {
+        let _guard = self.danbooru_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.danbooru_path()
+            .and_then(|path| emuera_llm::DanbooruDict::load(&path).ok())
+            .unwrap_or_default()
+    }
+
+    /// Loads, changes and saves the Danbooru dictionary under one lock.
+    pub fn update_danbooru_dict<T>(&self, change: impl FnOnce(&mut emuera_llm::DanbooruDict) -> T) -> Result<T, String> {
+        let _guard = self.danbooru_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let path = self.danbooru_path().ok_or("Danbooru 辞書の保存先が設定されていません。")?;
+        let mut dict = emuera_llm::DanbooruDict::load(&path)
+            .map_err(|e| format!("Danbooru 辞書を読み込めません ({}): {e}", path.display()))?;
+        let out = change(&mut dict);
+        dict.save(&path).map_err(|e| format!("Danbooru 辞書を保存できません ({}): {e}", path.display()))?;
+        Ok(out)
+    }
+
+    /// Marks a bulk prefetch as running and returns its cancel flag; `None` if one already runs.
+    pub fn begin_danbooru_prefetch(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        let mut slot = self.danbooru_prefetch.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return None;
+        }
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *slot = Some(flag.clone());
+        Some(flag)
+    }
+
+    pub fn end_danbooru_prefetch(&self) {
+        *self.danbooru_prefetch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub fn danbooru_prefetch_running(&self) -> bool {
+        self.danbooru_prefetch.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// Asks the running bulk prefetch to stop; false when none runs.
+    pub fn cancel_danbooru_prefetch(&self) -> bool {
+        match &*self.danbooru_prefetch.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(flag) => {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn save_temp_comfy_image(
         &self,
         variant: &str,
@@ -753,7 +922,7 @@ impl AiHub {
         let mut outcome = AiCallOutcome::empty(spec.epoch);
         let profile_name = match spec.feature {
             "explain_diagnostic" | "suggest_debug_watches" | "filter_choices"
-            | "draft_key_macro" | "generate_scene_prompt" => "structured_json",
+            | "draft_key_macro" | "generate_scene_prompt" | "draft_character_appearance" | "danbooru_translate_names" => "structured_json",
             // 原因分析は長い推論が要るため詳細デバッグ用。未設定なら structured_json を使う。
             "analyze_debug_trace" if spec.config.profile_override("deep_debug").is_some() => "deep_debug",
             "analyze_debug_trace" => "structured_json",
@@ -1569,7 +1738,9 @@ mod tests {
     #[test]
     fn variant_folder_name_sanitizes_and_falls_back() {
         assert_eq!(variant_folder_name(Some(Path::new("games").join("喫茶ひだまり").as_path()), "Emuera"), "喫茶ひだまり");
-        assert_eq!(variant_folder_name(Some(Path::new("games").join("a:b*c?d").as_path()), "Title"), "a_b_c_d");
+        // Joined as text: `Path::join("a:b*c?d")` reads `a:` as a drive on Windows and replaces the path.
+        let invalid = format!("games{}a:b*c?d", std::path::MAIN_SEPARATOR);
+        assert_eq!(variant_folder_name(Some(Path::new(&invalid)), "Title"), "a_b_c_d");
         assert_eq!(variant_folder_name(Some(Path::new("games").join("CON").as_path()), "Title"), "_CON");
         assert_eq!(variant_folder_name(None, "My Variant"), "My Variant");
         assert_eq!(variant_folder_name(None, "Emuera"), "_default");

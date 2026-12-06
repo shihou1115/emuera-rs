@@ -105,10 +105,17 @@
     </section>
     <section id="ai-image" class="ai-pane" hidden>
       <div class="ai-image-controls">
+        <details id="ai-image-chars" class="ai-image-chars">
+          <summary>キャラ外見タグ（同じ見た目で描くための固定タグ）</summary>
+          <div class="ai-image-chars-head">
+            <span id="ai-image-chars-info" class="ai-image-chars-info"></span>
+            <button id="ai-image-chars-reload" type="button">場面のキャラを読み込む</button>
+          </div>
+          <div id="ai-image-chars-list" class="ai-image-chars-list"></div>
+        </details>
         <div class="ai-prompt">
           <input id="ai-image-hint" type="text" placeholder="場面の補足（任意・日本語可）" aria-label="場面の補足">
-          <button id="ai-image-auto" type="button" class="primary">画面から自動生成</button>
-          <button id="ai-image-draft" type="button">プロンプト作成</button>
+          <button id="ai-image-draft" type="button" class="primary">プロンプト作成</button>
         </div>
         <textarea id="ai-image-prompt" class="ai-image-textarea" rows="3" placeholder="英語プロンプト（例: 1girl, cozy cafe, warm sunlight）" aria-label="画像プロンプト"></textarea>
         <textarea id="ai-image-negative" class="ai-image-textarea" rows="2" placeholder="ネガティブプロンプト（空欄時は設定の既定値）" aria-label="ネガティブプロンプト"></textarea>

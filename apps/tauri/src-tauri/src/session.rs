@@ -1077,7 +1077,20 @@ pub struct CharaBriefSnapshot {
     pub name: String,
     pub callname: String,
     pub attributes: Vec<String>,
+    /// `player` (MASTER), `target` (TARGET), `companion` (other TARGET:1.. entries),
+    /// `assistant` (ASSI), or `other` (filler, not known to be in the scene).
+    #[serde(default)]
+    pub role: String,
+    /// Non-zero TALENT names only (the visual-trait candidates among `attributes`).
+    #[serde(default)]
+    pub talents: Vec<String>,
+    /// The game's own image tags: a CSTR named 画像タグ / 外見タグ / IMAGE_TAGS / APPEARANCE.
+    #[serde(default)]
+    pub image_tags: String,
 }
+
+/// CSTR names a game can define to give a character fixed image-generation tags.
+pub const IMAGE_TAG_CSTR_NAMES: [&str; 5] = ["画像タグ", "外見タグ", "外見", "IMAGE_TAGS", "APPEARANCE"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisibleButtonSnapshot {
@@ -1093,6 +1106,12 @@ pub struct PlayerContextSnapshot {
     pub game_dir: Option<PathBuf>,
     pub title: String,
     pub plain_tail: String,
+    /// The newest story lines only: menus of buttons, separators, gauges and blank lines removed.
+    #[serde(default)]
+    pub scene_tail: String,
+    /// The newest line that lists bracketed items (e.g. `[冠] [単] [袴]`), often worn clothing.
+    #[serde(default)]
+    pub outfit_hint: String,
     pub total_lines: usize,
     pub characters: Vec<CharaBriefSnapshot>,
     pub buttons: Vec<VisibleButtonSnapshot>,
@@ -1134,12 +1153,170 @@ pub struct DryRunExprResult {
     pub value_or_error: String,
 }
 
+const SCENE_MAX_LINES: usize = 24;
+const SCENE_MAX_CHARS: usize = 2400;
+/// How far back (logical lines) to look for story text and an outfit line.
+const SCENE_SCAN_LINES: usize = 400;
+
+/// One logical console line split into all text and the part outside buttons.
+struct SceneLine {
+    text: String,
+    plain: String,
+    has_button: bool,
+}
+
+/// Story text and outfit hint from the newest display lines (see `PlayerContextSnapshot`).
+fn scene_text(display: &[DisplayLine]) -> (String, String) {
+    let mut lines: Vec<SceneLine> = Vec::new();
+    let mut current: Option<SceneLine> = None;
+    for line in display.iter().rev() {
+        let mut part = SceneLine { text: String::new(), plain: String::new(), has_button: false };
+        for button in &line.buttons {
+            let text = button.to_plain_text();
+            if button.is_button { part.has_button = true; } else { part.plain.push_str(&text); }
+            part.text.push_str(&text);
+        }
+        // Walking backwards: continuations come before the logical line that starts them.
+        let merged = match current.take() {
+            Some(rest) => SceneLine {
+                text: part.text + &rest.text, plain: part.plain + &rest.plain, has_button: part.has_button || rest.has_button,
+            },
+            None => part,
+        };
+        if line.is_logical_line {
+            lines.push(merged);
+            if lines.len() >= SCENE_SCAN_LINES { break; }
+        } else {
+            current = Some(merged);
+        }
+    }
+    lines.reverse();
+    scene_text_from(&lines)
+}
+
+fn scene_text_from(lines: &[SceneLine]) -> (String, String) {
+    let mut picked: Vec<String> = Vec::new();
+    let mut chars = 0;
+    let mut outfit = String::new();
+    for line in lines.iter().rev() {
+        let text = strip_html_tags(&line.text);
+        let text = text.trim();
+        if outfit.is_empty() && !line.has_button && is_outfit_line(text) {
+            outfit = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            continue;
+        }
+        if picked.len() >= SCENE_MAX_LINES || chars >= SCENE_MAX_CHARS || !is_story_line(text, line) {
+            continue;
+        }
+        chars += text.chars().count();
+        picked.push(text.to_owned());
+    }
+    picked.reverse();
+    (picked.join("\n"), outfit)
+}
+
+fn strip_html_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether a line carries story text rather than UI: not blank, not a rule line, not a gauge,
+/// and not a menu whose text is all buttons (`搾乳[ 6]  胸愛撫[ 8]`, `[0] NEW GAME`).
+fn is_story_line(text: &str, line: &SceneLine) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let meaningful = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    if meaningful(text) == 0 {
+        return false; // ----- / ===== / 　
+    }
+    const GAUGE: [char; 12] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█', '▋', '▌', '■', '□'];
+    if text.chars().filter(|c| GAUGE.contains(c)).count() >= 4 {
+        return false;
+    }
+    if line.has_button && meaningful(&strip_html_tags(&line.plain)) < 4 {
+        return false;
+    }
+    // Button lists printed as plain text (`調教終了[999]`, `搾乳[  6]  胸愛撫[ 8]`): numbered
+    // brackets with no sentence punctuation around them.
+    let (rest, numbered) = strip_numbered_brackets(text);
+    !(numbered > 0 && !rest.chars().any(|c| "。、！？…「」『』!?".contains(c)))
+}
+
+/// Removes `[ 12]` / `[-1]` style button numbers; returns the rest and how many were removed.
+fn strip_numbered_brackets(text: &str) -> (String, usize) {
+    let mut rest = String::with_capacity(text.len());
+    let mut count = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '[' && let Some(len) = text[i + 1..].find(']') {
+            let inner = text[i + 1..i + 1 + len].trim();
+            let inner = inner.strip_prefix('-').unwrap_or(inner);
+            if !inner.is_empty() && inner.chars().all(|d| d.is_ascii_digit()) {
+                count += 1;
+                while chars.peek().is_some_and(|&(j, _)| j <= i + 1 + len) { chars.next(); }
+                continue;
+            }
+        }
+        rest.push(c);
+    }
+    (rest, count)
+}
+
+/// `[冠] [単] [袴]`: two or more bracketed non-numeric items and nothing else.
+fn is_outfit_line(text: &str) -> bool {
+    let items: Vec<&str> = text.split_whitespace().collect();
+    items.len() >= 2 && items.iter().all(|item| {
+        let inner = item.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+            .or_else(|| item.strip_prefix('［').and_then(|s| s.strip_suffix('］')));
+        inner.is_some_and(|s| !s.is_empty() && !s.trim().chars().all(|c| c.is_ascii_digit() || c == ' '))
+    })
+}
+
 fn logical_lines(log: &str) -> Vec<&str> {
     if log.is_empty() { Vec::new() } else { log.split('\n').collect() }
 }
 
 fn active_character(index: i64, count: usize) -> Option<usize> {
     usize::try_from(index).ok().filter(|&index| index < count)
+}
+
+/// Characters for the AI context with their scene role, main subject first: TARGET, the rest
+/// of the TARGET list (eraTW-style games keep everyone in the room in TARGET:1..), ASSI, MASTER.
+/// A TARGET equal to MASTER means "no target". Up to 6 role-bearing characters; when fewer than
+/// 4, the lowest-numbered characters fill in as `other` so non-training games still get names.
+fn scene_roles(vars: &emuera_data::VariableData) -> Vec<(usize, &'static str)> {
+    let count = vars.characters.len();
+    let master = active_character(vars.master(), count);
+    let targets = &vars.data_integer_array[VariableCode::TARGET.slot_index()];
+    let mut out: Vec<(usize, &'static str)> = Vec::new();
+    let push = |out: &mut Vec<(usize, &'static str)>, index: Option<usize>, role| {
+        if let Some(index) = index && !out.iter().any(|(i, _)| *i == index) && out.len() < 6 {
+            out.push((index, role));
+        }
+    };
+    let main = active_character(vars.target(), count).filter(|&t| Some(t) != master);
+    push(&mut out, main, "target");
+    for &t in targets.iter().skip(1).take_while(|&&t| t > 0) {
+        let index = active_character(t, count).filter(|&t| Some(t) != master);
+        push(&mut out, index, if main.is_some() { "companion" } else { "target" });
+    }
+    push(&mut out, active_character(vars.assi(), count).filter(|&a| Some(a) != master), "assistant");
+    push(&mut out, master, "player");
+    for index in 0..count.min(4) {
+        if out.len() >= 4 { break; }
+        push(&mut out, Some(index), "other");
+    }
+    out
 }
 
 pub fn validate_readonly_debug_expr(expr: &str) -> Result<(), String> {
@@ -1209,6 +1386,24 @@ impl AppSession {
         (self.session_epoch, self.game_dir.clone(), self.window_title())
     }
 
+    pub fn is_loaded(&self) -> bool {
+        self.process.is_some()
+    }
+
+    /// Names in the loaded game's character CSVs (chara*.csv), in file order, without the player
+    /// template (No 0) and duplicates. Empty when no game is loaded.
+    pub fn character_template_names(&self) -> Vec<String> {
+        let Some(process) = &self.process else { return Vec::new() };
+        let mut names: Vec<String> = Vec::new();
+        for template in &process.game().constant.character_templates {
+            let Some(name) = template.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else { continue };
+            if template.no != 0 && !names.iter().any(|n| n == name) {
+                names.push(name.to_owned());
+            }
+        }
+        names
+    }
+
     fn advance_epoch(&mut self) {
         self.session_epoch = self.session_epoch.saturating_add(1);
     }
@@ -1267,19 +1462,18 @@ impl AppSession {
         }
         let mut characters = Vec::new();
         let mut buttons = Vec::new();
+        let (mut scene_tail, mut outfit_hint) = (String::new(), String::new());
         if let Some(process) = &self.process {
+            (scene_tail, outfit_hint) = scene_text(process.console().display_lines());
             let game = process.game();
             let vars = &game.var_data;
-            let mut indices = Vec::new();
-            for index in [vars.master(), vars.target(), vars.assi()].into_iter()
-                .filter_map(|i| active_character(i, vars.characters.len()))
-                .chain(0..vars.characters.len().min(4))
-            {
-                if !indices.contains(&index) { indices.push(index); }
-            }
-            for index in indices.into_iter().take(4) {
+            let image_tag_slots: Vec<usize> = game.constant.csv_name_list(CsvNameTable::Cstr).iter().enumerate()
+                .filter(|(_, name)| name.as_deref().is_some_and(|n| IMAGE_TAG_CSTR_NAMES.iter().any(|k| n.eq_ignore_ascii_case(k))))
+                .map(|(i, _)| i).collect();
+            for (index, role) in scene_roles(vars) {
                 let chara = &vars.characters[index];
                 let mut attributes = Vec::new();
+                let mut talents = Vec::new();
                 for (code, table) in [
                     (VariableCode::TALENT, CsvNameTable::Talent), (VariableCode::ABL, CsvNameTable::Abl),
                     (VariableCode::MARK, CsvNameTable::Mark), (VariableCode::BASE, CsvNameTable::Base),
@@ -1287,11 +1481,17 @@ impl AppSession {
                     for (value, name) in chara.data_integer_array[code.slot_index()].iter().zip(game.constant.csv_name_list(table)) {
                         if *value != 0 && let Some(name) = name {
                             attributes.push(name.clone());
+                            if code == VariableCode::TALENT { talents.push(name.clone()); }
                         }
                     }
                 }
+                let cstr = chara.data_string_array.get(VariableCode::CSTR.slot_index());
+                let image_tags = image_tag_slots.iter()
+                    .filter_map(|&slot| cstr.and_then(|v| v.get(slot)).and_then(|s| s.as_deref()))
+                    .map(str::trim).find(|s| !s.is_empty()).unwrap_or_default().to_owned();
                 characters.push(CharaBriefSnapshot {
                     name: chara.name().into(), callname: chara.callname().into(), attributes,
+                    role: role.into(), talents, image_tags,
                 });
             }
             let display = process.console().display_lines();
@@ -1306,7 +1506,7 @@ impl AppSession {
         }
         PlayerContextSnapshot {
             loaded: self.process.is_some(), game_dir: self.game_dir.clone(), title: self.window_title(),
-            plain_tail, total_lines: lines.len(), characters, buttons, pending_input: self.pending(), epoch: self.session_epoch,
+            plain_tail, scene_tail, outfit_hint, total_lines: lines.len(), characters, buttons, pending_input: self.pending(), epoch: self.session_epoch,
         }
     }
 
@@ -1405,5 +1605,62 @@ impl AppSession {
         }
         SearchLogSnapshot { loaded: self.process.is_some(), game_dir: self.game_dir.clone(),
             title: self.window_title(), chunks, epoch: self.session_epoch }
+    }
+}
+
+#[cfg(test)]
+mod scene_text_tests {
+    use super::*;
+
+    fn line(text: &str, button: Option<&str>) -> SceneLine {
+        SceneLine {
+            text: format!("{text}{}", button.unwrap_or("")),
+            plain: text.to_owned(),
+            has_button: button.is_some(),
+        }
+    }
+
+    #[test]
+    fn keeps_story_and_drops_menus_rules_gauges() {
+        let lines = [
+            line(" [冠] [単] [袴] [肌小袖] [足袋]", None),
+            line("体力 ▅▅▅▅▅▅▅▅▅▅ (24950/25000)", None),
+            line("------------------------------", None),
+            line("", Some("                搾乳[  6]            乳首責め[  7]")),
+            line("            調教終了[999]", None),
+            line("歌唱トレーニング", None),
+            line("あなたはタマモに歌の練習をさせた", None),
+            line("<img src='A807_101_1'>", None),
+            line("「それでも聞きたいって、知りませんからね！」", None),
+            line("　", None),
+        ];
+        let (scene, outfit) = scene_text_from(&lines);
+        assert_eq!(scene, "歌唱トレーニング\nあなたはタマモに歌の練習をさせた\n「それでも聞きたいって、知りませんからね！」");
+        assert_eq!(outfit, "[冠] [単] [袴] [肌小袖] [足袋]");
+    }
+
+    #[test]
+    fn numbered_brackets_mark_menus_but_not_dialogue() {
+        assert_eq!(strip_numbered_brackets("歌の練習[ -1] 調教終了[999]"), ("歌の練習 調教終了".to_owned(), 2));
+        assert!(!is_story_line("調教終了[999]", &line("調教終了[999]", None)));
+        assert!(is_story_line("「はい、旦那様」[0]", &line("「はい、旦那様」[0]", None)));
+        assert!(is_story_line("[冠] は外さないでください。", &line("[冠] は外さないでください。", None)));
+    }
+
+    #[test]
+    fn outfit_lines_need_two_non_numeric_items() {
+        assert!(is_outfit_line("[冠] [単]"));
+        assert!(is_outfit_line("［制服］ ［靴下］"));
+        assert!(!is_outfit_line("[冠]"));
+        assert!(!is_outfit_line("[0] [1]"));
+        assert!(!is_outfit_line("[冠] 単"));
+    }
+
+    #[test]
+    fn caps_line_count() {
+        let lines: Vec<_> = (0..40).map(|i| line(&format!("行{i}"), None)).collect();
+        let (scene, _) = scene_text_from(&lines);
+        assert_eq!(scene.lines().count(), SCENE_MAX_LINES);
+        assert!(scene.ends_with("行39"));
     }
 }

@@ -905,6 +905,301 @@ WAIT"#);
         assert!(!game.0.join("ai_sidecars").exists());
     }
 
+    #[tokio::test]
+    async fn scene_prompt_uses_scene_roles_appearance_book_and_model_prompt_style() {
+        use emuera_llm::ComfyUiConfig;
+        use emuera_tauri::commands::{
+            generate_scene_prompt_with_config, save_character_appearance_with, scene_characters_with_config,
+        };
+        let game = fixture(concat!(
+            "ADDCHARA 0\nADDCHARA 1\nADDCHARA 2\nADDCHARA 3\n",
+            "TARGET = 1\nTARGET:1 = 1\nTARGET:2 = 2\n",
+            "PRINTL [冠] [袴]\nPRINTL ------------------\nPRINTL 藍が台所で料理をしている\nWAIT",
+        ));
+        game.write("erb/llm.erh", "#LLM_ENABLE\n");
+        game.write("csv/CSTR.CSV", "10,画像タグ\n");
+        game.write("csv/TALENT.CSV", "1,狐\n2,猫\n");
+        game.write("csv/chara0.csv", "番号,0\n名前,あなた\n呼び名,あなた\n");
+        game.write("csv/chara1.csv", "番号,1\n名前,八雲藍\n呼び名,藍\n素質,狐\n");
+        game.write("csv/chara2.csv", "番号,2\n名前,橙\n呼び名,橙\n素質,猫\nCSTR,画像タグ,cat ears\n");
+        game.write("csv/chara3.csv", "番号,3\n名前,博麗霊夢\n呼び名,霊夢\n");
+        let host = SessionHost::new(StartupArgs::default());
+        let dir = game.0.clone();
+        assert_loaded(&host.call(move |session| {
+            session.set_llm_enabled(true);
+            Ok(session.load_game(dir, None, false))
+        }).unwrap());
+
+        let book_dir = TempDir::new();
+        let hub = AiHub::default();
+        hub.set_appearance_dir(Some(book_dir.0.clone()));
+        let saved = save_character_appearance_with(&host, &hub, "八雲藍", " yakumo ran ,fox ears, nine tails ").unwrap();
+        assert_eq!(saved, "yakumo ran, fox ears, nine tails");
+
+        let comfy = ComfyUiConfig { checkpoint: "waiIllustriousSDXL.safetensors".into(), ..ComfyUiConfig::default() };
+        let listed = scene_characters_with_config(&host, &hub, &comfy).unwrap();
+        assert_eq!(listed.prompt_style, "tags");
+        let names: Vec<_> = listed.characters.iter().map(|c| (c.name.as_str(), c.role.as_str())).collect();
+        assert_eq!(names, [("八雲藍", "target"), ("橙", "companion")]);
+        assert_eq!(listed.characters[0].user_tags, "yakumo ran, fox ears, nine tails");
+        assert_eq!(listed.characters[1].game_tags, "cat ears");
+
+        let (listener, mut config) = mock().await;
+        config.comfyui = comfy;
+        let server = tokio::spawn(async move {
+            let (socket, request) = receive(&listener).await;
+            let system = request["messages"][0]["content"].as_str().unwrap().to_owned();
+            let context = request["messages"][1]["content"].as_str().unwrap().to_owned();
+            let answer = json!({"prompt": "1girl, solo, cooking, kitchen", "negative": "", "summary_ja": "台所で料理"});
+            reply(socket, "application/json", &json!({"model": "mock",
+                "choices": [{"message": {"content": answer.to_string()}}]}).to_string()).await;
+            (system, context)
+        });
+        let result = generate_scene_prompt_with_config(&host, &hub, async { Ok(config) }, "scene".into(), None,
+            RemoteApproval::default()).await.unwrap();
+        let (system, context) = server.await.unwrap();
+        assert!(system.contains("Danbooru tags") && system.contains("`player` is the protagonist"), "{system}");
+        assert!(context.contains(r#""prompt_style":"tags""#), "{context}");
+        assert!(context.contains(r#""role":"target""#) && context.contains(r#""role":"companion""#), "{context}");
+        assert!(context.contains("yakumo ran, fox ears, nine tails") && context.contains("cat ears"), "{context}");
+        assert!(context.contains(r#""traits":["狐"]"#), "{context}");
+        assert!(context.contains(r#""outfit_hint":"[冠] [袴]""#), "{context}");
+        assert!(!context.contains("------"), "rule lines are not story text: {context}");
+        assert!(!context.contains("博麗霊夢"), "filler characters must not reach the scene prompt: {context}");
+        let data = result.data.expect("scene prompt");
+        assert_eq!(data.prompt, "1girl, solo, yakumo ran, fox ears, nine tails, cooking, kitchen");
+        assert_eq!(data.prompt_style, "tags");
+    }
+
+    /// Minimal Danbooru: answers GETs by path, counting requests.
+    async fn danbooru_mock() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let Ok(byte) = socket.read_u8().await else { break };
+                    head.push(byte);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let path = percent_decode(head.split_whitespace().nth(1).unwrap_or_default());
+                let body = if path.starts_with("/autocomplete.json") && path.contains("八雲藍") {
+                    json!([{"type":"tag-word","label":"yakumo ran","value":"yakumo_ran","category":4,"post_count":23410,"antecedent":"八雲藍"}])
+                } else if path.starts_with("/autocomplete.json") && path.contains("博麗霊夢") {
+                    json!([{"label":"hakurei reimu","value":"hakurei_reimu","category":4,"post_count":90000,"antecedent":"博麗霊夢"}])
+                } else if path.starts_with("/autocomplete.json") {
+                    json!([{"label":"orange (fruit)","value":"orange_(fruit)","category":0,"post_count":5000}])
+                } else if path.contains("query=yakumo_ran") {
+                    json!({"query":"yakumo_ran","post_count":23410,"related_tags":[
+                        {"tag":{"name":"blonde_hair","category":0},"frequency":0.9},
+                        {"tag":{"name":"fox_tail","category":0},"frequency":0.85},
+                        {"tag":{"name":"smile","category":0},"frequency":0.5}]})
+                } else if path.contains("query=hakurei_reimu") {
+                    json!({"query":"hakurei_reimu","post_count":90000,"related_tags":[
+                        {"tag":{"name":"hair_tubes","category":0},"frequency":0.8}]})
+                } else if path.contains("query=chen") {
+                    json!({"query":"chen","post_count":21003,"related_tags":[
+                        {"tag":{"name":"cat_ears","category":0},"frequency":0.9}]})
+                } else {
+                    json!([])
+                };
+                let body = body.to_string();
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (base, hits, server)
+    }
+
+    fn percent_decode(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() && let Ok(byte) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+                out.push(byte);
+                i += 3;
+            } else {
+                out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+                i += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[tokio::test]
+    async fn danbooru_prefetch_maps_exact_names_and_feeds_the_scene_prompt() {
+        use emuera_llm::{ComfyUiConfig, DanbooruClient};
+        use emuera_tauri::commands::{
+            danbooru_dict_summary_with, danbooru_pick_with, danbooru_prefetch_with, generate_scene_prompt_with_config,
+            save_character_appearance_with, scene_characters_with_config,
+        };
+        let game = fixture("ADDCHARA 0\nADDCHARA 1\nADDCHARA 2\nTARGET = 1\nTARGET:1 = 2\nPRINTL 藍と橙が縁側にいる\nWAIT");
+        game.write("erb/llm.erh", "#LLM_ENABLE\n");
+        game.write("csv/chara0.csv", "番号,0\n名前,あなた\n");
+        game.write("csv/chara1.csv", "番号,1\n名前,八雲藍\n呼び名,藍\n");
+        game.write("csv/chara2.csv", "番号,2\n名前,橙\n呼び名,橙\n");
+        game.write("csv/chara3.csv", "番号,3\n名前,博麗霊夢\n");
+        let host = SessionHost::new(StartupArgs::default());
+        let dir = game.0.clone();
+        assert_loaded(&host.call(move |session| {
+            session.set_llm_enabled(true);
+            Ok(session.load_game(dir, None, false))
+        }).unwrap());
+        let dict_dir = TempDir::new();
+        let hub = AiHub::default();
+        hub.set_appearance_dir(Some(dict_dir.0.clone()));
+        let (base, hits, server) = danbooru_mock().await;
+        let client = DanbooruClient::with_base_url(&base).unwrap();
+
+        let mut events = Vec::new();
+        let done = danbooru_prefetch_with(&host, &hub, &client, false, Duration::ZERO, |p| events.push(p.clone())).await.unwrap();
+        assert_eq!((done.total, done.resolved, done.unresolved, done.skipped, done.errors), (3, 2, 1, 0, 0), "{done:?}");
+        assert!(done.finished && !done.cancelled);
+        assert_eq!(events.first().unwrap().done, 0);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 5, "two lookups per match, one per miss");
+        let summary = danbooru_dict_summary_with(&host, &hub).unwrap();
+        assert_eq!((summary.names, summary.resolved, summary.unresolved, summary.cached_characters), (3, 2, 1, 2));
+        assert!(!summary.running);
+
+        // A second run asks nothing: every name is in the dictionary.
+        let again = danbooru_prefetch_with(&host, &hub, &client, false, Duration::ZERO, |_| {}).await.unwrap();
+        assert_eq!((again.skipped, again.resolved), (3, 0));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 5);
+
+        let comfy = ComfyUiConfig { checkpoint: "waiIllustriousSDXL.safetensors".into(), ..ComfyUiConfig::default() };
+        let listed = scene_characters_with_config(&host, &hub, &comfy).unwrap();
+        assert_eq!(listed.characters[0].danbooru_tag.as_deref(), Some("yakumo_ran"));
+        assert_eq!(listed.characters[0].danbooru_tags, "yakumo ran, blonde hair, fox tail");
+        assert_eq!(listed.characters[1].danbooru_tag.as_deref(), Some(""), "橙 had no exact match");
+
+        // Picking by hand records the mapping; picking a cached character asks nothing.
+        let pick = danbooru_pick_with(&host, &hub, &client, "橙", "chen", false).await.unwrap();
+        assert_eq!((pick.tags.as_str(), pick.cached), ("chen, cat ears", false));
+        let pick = danbooru_pick_with(&host, &hub, &client, "橙", "chen", false).await.unwrap();
+        assert!(pick.cached);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 6);
+
+        // Saved tags still win over the dictionary.
+        save_character_appearance_with(&host, &hub, "橙", "chen, green hat").unwrap();
+        let (listener, mut config) = mock().await;
+        config.comfyui = comfy;
+        let llm = tokio::spawn(async move {
+            let (socket, request) = receive(&listener).await;
+            let context = request["messages"][1]["content"].as_str().unwrap().to_owned();
+            let answer = json!({"prompt": "2girls, porch", "negative": "", "summary_ja": "縁側"});
+            reply(socket, "application/json", &json!({"model": "mock",
+                "choices": [{"message": {"content": answer.to_string()}}]}).to_string()).await;
+            context
+        });
+        let result = generate_scene_prompt_with_config(&host, &hub, async { Ok(config) }, "scene".into(), None,
+            RemoteApproval::default()).await.unwrap();
+        let context = llm.await.unwrap();
+        assert!(context.contains("yakumo ran, blonde hair, fox tail") && context.contains("chen, green hat"), "{context}");
+        assert!(!context.contains("cat ears"), "{context}");
+        assert_eq!(result.data.expect("scene prompt").prompt, "2girls, yakumo ran, blonde hair, fox tail, porch");
+        server.abort();
+    }
+
+    /// Danbooru mock answering the first route whose key the decoded path contains.
+    async fn danbooru_routes(routes: Vec<(&'static str, Value)>) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let Ok(byte) = socket.read_u8().await else { break };
+                    head.push(byte);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let path = percent_decode(head.split_whitespace().nth(1).unwrap_or_default());
+                let body = routes.iter().find(|(key, _)| path.contains(key)).map_or(json!([]), |(_, body)| body.clone()).to_string();
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (base, server)
+    }
+
+    #[tokio::test]
+    async fn danbooru_llm_translation_resolves_names_the_japanese_search_cannot() {
+        use emuera_llm::DanbooruClient;
+        use emuera_tauri::commands::{danbooru_dict_summary_with, danbooru_prefetch_with, danbooru_translate_names_with_config};
+        let game = fixture("ADDCHARA 0\nADDCHARA 1\nWAIT");
+        game.write("erb/llm.erh", "#LLM_ENABLE\n");
+        game.write("csv/chara0.csv", "番号,0\n名前,あなた\n");
+        game.write("csv/chara1.csv", "番号,1\n名前,ピクシー\n");
+        game.write("csv/chara2.csv", "番号,2\n名前,ジャックフロスト\n");
+        game.write("csv/chara3.csv", "番号,3\n名前,鈴木一郎\n");
+        let host = SessionHost::new(StartupArgs::default());
+        let dir = game.0.clone();
+        assert_loaded(&host.call(move |session| {
+            session.set_llm_enabled(true);
+            Ok(session.load_game(dir, None, false))
+        }).unwrap());
+        let dict_dir = TempDir::new();
+        let hub = AiHub::default();
+        hub.set_appearance_dir(Some(dict_dir.0.clone()));
+
+        let (listener, config) = mock().await;
+        let llm = tokio::spawn(async move {
+            let (socket, request) = receive(&listener).await;
+            let context = request["messages"][1]["content"].as_str().unwrap().to_owned();
+            let answer = json!({"work": "megami_tensei", "characters": [
+                {"name": "ピクシー", "romaji": "ピクシー", "english": "", "tags": [], "copyright": ""},
+                {"name": "ジャックフロスト", "romaji": "jack_frost", "english": "Jack Frost", "tags": [], "copyright": "megami_tensei"},
+                {"name": "鈴木一郎", "romaji": "suzuki_ichirou", "english": "Ichiro Suzuki", "tags": ["suzuki_ichirou"], "copyright": ""},
+                {"name": "誰か", "romaji": "x", "english": "", "tags": [], "copyright": ""},
+            ]});
+            reply(socket, "application/json", &json!({"model": "mock",
+                "choices": [{"message": {"content": answer.to_string()}}]}).to_string()).await;
+            context
+        });
+        let outcome = danbooru_translate_names_with_config(&host, &hub, async { Ok(config) }, "tr".into(), None, false,
+            RemoteApproval::default()).await.unwrap();
+        let context = llm.await.unwrap();
+        assert!(context.contains("ピクシー") && context.contains("鈴木一郎") && !context.contains("あなた"), "{context}");
+        let data = outcome.data.expect("translated");
+        assert_eq!(data.remaining, 0);
+        let names: Vec<_> = data.translated.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["ピクシー", "ジャックフロスト", "鈴木一郎"], "names not asked for are ignored");
+        assert_eq!(data.translated[0].translation.romaji, "pikushi", "a Japanese echo is replaced by our kana reading");
+        assert_eq!(data.translated[0].translation.work, "megami_tensei");
+        assert_eq!(data.translated[1].queries, ["jack_frost", "frost_jack"]);
+        assert_eq!(danbooru_dict_summary_with(&host, &hub).unwrap().translated, 3);
+
+        let (base, server) = danbooru_routes(vec![
+            ("search[query]=ピクシー", json!([
+                {"label":"clefable","value":"clefable","category":4,"post_count":565,"antecedent":"ピクシー"},
+                {"label":"pixie (megami tensei)","value":"pixie_(megami_tensei)","category":4,"post_count":325,"antecedent":"ピクシー"}])),
+            ("search[query]=jack_frost", json!([
+                {"label":"jack frost (megami tensei)","value":"jack_frost_(megami_tensei)","category":4,"post_count":1061},
+                {"label":"jack frost (rise of the guardians)","value":"jack_frost_(rise_of_the_guardians)","category":4,"post_count":75}])),
+            ("search[query]=suzuki_ichirou", json!([
+                {"label":"suzuki ichirou","value":"suzuki_ichirou","category":4,"post_count":40}])),
+            ("query=pixie_(megami_tensei)", json!({"query":"pixie_(megami_tensei)","post_count":325,"related_tags":[
+                {"tag":{"name":"fairy_wings","category":0},"frequency":0.9}]})),
+            ("query=jack_frost_(megami_tensei)", json!({"query":"jack_frost_(megami_tensei)","post_count":1061,"related_tags":[
+                {"tag":{"name":"blue_headwear","category":0},"frequency":0.8}]})),
+        ]).await;
+        let client = DanbooruClient::with_base_url(&base).unwrap();
+        let done = danbooru_prefetch_with(&host, &hub, &client, false, Duration::ZERO, |_| {}).await.unwrap();
+        assert_eq!((done.resolved, done.unresolved, done.errors), (2, 1, 0), "{done:?}");
+        let dict = hub.danbooru_dict();
+        let variant = dict.variants.keys().next().unwrap().clone();
+        assert_eq!(dict.mapping(&variant, "ピクシー"), Some("pixie_(megami_tensei)"), "the game's work settles the shared name");
+        assert_eq!(dict.mapping(&variant, "ジャックフロスト"), Some("jack_frost_(megami_tensei)"));
+        assert_eq!(dict.mapping(&variant, "鈴木一郎"), Some(""), "a guessed tag for an original character is not trusted");
+        server.abort();
+    }
+
     async fn structured_reply(listener: TcpListener, feature: &str, data: Value) {
         let (socket, request) = receive(&listener).await;
         let schema = &request["response_format"]["json_schema"];
