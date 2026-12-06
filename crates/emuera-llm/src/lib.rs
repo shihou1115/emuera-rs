@@ -12,7 +12,7 @@ pub use danbooru::{
 };
 pub use client::{
     ChatMessage, ChatRequest, ChatResponse, ChatRole, ChatUsage, ConnectionTestResult, LlmClient,
-    LlmError, ModelInfo,
+    LlmError, LlmErrorKind, ModelInfo,
 };
 pub use comfyui::{
     ComfyConnectionTestResult, ComfyGenerateRequest, ComfyGeneratedImage, ComfyLatentType,
