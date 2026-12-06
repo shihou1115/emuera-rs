@@ -984,7 +984,10 @@ pub struct AssetResponse {
 }
 
 pub fn handle_emuera_asset_request(session: &mut AppSession, path: &str, now_ms: u64) -> AssetResponse {
-    let path = path.split('?').next().unwrap_or_default();
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let mut versions = query.split('&').filter_map(|field| field.strip_prefix("v="));
+    let current = versions.next().and_then(|v| v.parse::<u64>().ok()) == Some(session.current_asset_version())
+        && versions.next().is_none();
     // EM+EE sound files: `/sound/<name>` from the game's `sound/` folder (no sub-folders or `..`).
     if let Some(name) = path.strip_prefix("/sound/") {
         let file = decode_sprite_name(name).and_then(|name| {
@@ -1008,14 +1011,15 @@ pub fn handle_emuera_asset_request(session: &mut AppSession, path: &str, now_ms:
     let png = session.process_mut().and_then(|process| {
         if let Some(name) = path.strip_prefix("/sprite/") {
             let name = decode_sprite_name(name)?;
-            process.contents_mut().render_sprite_png(&name, now_ms)
+            process.contents_mut().render_sprite_asset(&name, now_ms)
         } else {
             let id = path.strip_prefix("/graphics/")?.parse().ok()?;
-            process.contents().render_graphics_png(id)
+            Some((process.contents().render_graphics_png(id)?, "image/png", false))
         }
     });
     match png {
-        Some(body) => AssetResponse { status: 200, content_type: "image/png", cache_control: "no-store", body },
+        Some((body, content_type, is_static)) => AssetResponse { status: 200, content_type,
+            cache_control: if current && is_static { "private, max-age=31536000, immutable" } else { "no-store" }, body },
         None => AssetResponse { status: 404, content_type: "text/plain", cache_control: "no-store", body: b"Not Found".to_vec() },
     }
 }

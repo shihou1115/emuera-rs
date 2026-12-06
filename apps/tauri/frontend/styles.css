@@ -476,3 +476,6 @@ table.watch th, table.watch td { border: 1px solid var(--line); padding: 4px 6px
 .language-picker-body { line-height: 1.7; color: var(--text-2); font-size: 13px; }
 .language-picker-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); justify-content: stretch; }
 .language-picker-choices > button { width: 100%; padding: 6px 10px; font-size: 14px; white-space: nowrap; }
+
+/* v0.1.8 A */
+.line-chunk-virtual { overflow-anchor: none; }
