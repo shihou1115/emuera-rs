@@ -1,6 +1,7 @@
 use std::{path::PathBuf, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, mpsc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
 use emuera_core::{Config, ScriptPosition};
 use crate::ai::*;
+use crate::diag_analysis::DiagnosticAnalysis;
 use crate::sidecar::{self, SlotBookmark, StoryBookmarks};
 use emuera_llm::{
     ComfyConnectionTestResult, ComfyGenerateRequest, ComfyLoaderMode, ComfyModelCatalog,
@@ -713,6 +714,13 @@ pub async fn get_llm_warning_summary(host: State<'_, SessionHost>, hub: State<'_
 #[tauri::command(rename_all = "snake_case")]
 pub async fn summarize_warnings(items: Vec<crate::ui_error::WarningInput>) -> SessionResult<WarningSummary> {
     Ok(WarningSummary { total: items.len(), groups: crate::ui_error::group_warnings(&items) })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn analyze_diagnostic(
+    host: State<'_, SessionHost>, level: String, message: String, position: Option<ScriptPosition>,
+) -> SessionResult<DiagnosticAnalysis> {
+    host.call(move |session| Ok(session.analyze_diagnostic(&level, &message, position.as_ref())))
 }
 
 #[tauri::command(rename_all = "snake_case")]
