@@ -87,14 +87,14 @@ impl EraSaveFileType {
 
 pub fn resolve_sav_dir(base_dir: &Path, config: &Config) -> PathBuf {
     if config.use_save_folder {
-        emuera_core::ci_join(&base_dir, "sav")
+        emuera_core::ci_join(base_dir, "sav")
     } else {
         base_dir.to_path_buf()
     }
 }
 
 pub fn resolve_dat_dir(base_dir: &Path) -> PathBuf {
-    emuera_core::ci_join(&base_dir, "dat")
+    emuera_core::ci_join(base_dir, "dat")
 }
 
 fn file_err(message: impl Into<String>) -> EmueraError {

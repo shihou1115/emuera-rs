@@ -94,8 +94,8 @@ fn load_game(
     exe_dir: &Path,
     analysis_mode: bool,
 ) -> Result<LoadedGame, Box<dyn std::error::Error>> {
-    let csv_dir = emuera_core::ci_join(&exe_dir, "csv");
-    let erb_dir = emuera_core::ci_join(&exe_dir, "erb");
+    let csv_dir = emuera_core::ci_join(exe_dir, "csv");
+    let erb_dir = emuera_core::ci_join(exe_dir, "erb");
     if !csv_dir.is_dir() {
         return Err(format!("csv folder not found: {}", csv_dir.display()).into());
     }
