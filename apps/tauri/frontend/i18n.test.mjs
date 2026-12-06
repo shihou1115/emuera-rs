@@ -59,13 +59,15 @@ function miniDom() {
     appendChild(kid) { kid.parentElement = this; this.childNodes.push(kid); return kid; }
   }
   class Element extends Node {
-    constructor(tag, doc, id) { super(1, doc); this.tag = tag; this.id = id ?? ""; this.attrs = new Map(); }
+    constructor(tag, doc, id) { super(1, doc); this.tag = tag; this.tagName = tag.toUpperCase(); this.id = id ?? ""; this.attrs = new Map(); }
     hasAttribute(a) { return this.attrs.has(a); }
     getAttribute(a) { return this.attrs.get(a) ?? null; }
     setAttribute(a, v) { this.attrs.set(a, String(v)); }
     closest(selector) {
-      const ids = selector.split(",").map((s) => s.trim()).filter((s) => s.startsWith("#")).map((s) => s.slice(1));
-      for (let n = this; n; n = n.parentElement) if (ids.includes(n.id)) return n;
+      const parts = selector.split(",").map((s) => s.trim());
+      const ids = parts.filter((s) => s.startsWith("#")).map((s) => s.slice(1));
+      const tags = parts.filter((s) => /^[a-z]+$/.test(s));
+      for (let n = this; n; n = n.parentElement) if (ids.includes(n.id) || tags.includes(n.tag)) return n;
       return null;
     }
   }
@@ -94,4 +96,14 @@ test("the localizer translates the app, leaves the game alone, and switches back
   assert.equal(label.nodeValue, "閉じる");
   assert.equal(button.getAttribute("title"), "閉じる (Esc)");
   assert.equal(doc.documentElement.lang, "ja");
+});
+
+test("a textarea's placeholder is translated but what the player typed is not", () => {
+  const { doc, el, text } = miniDom();
+  const area = doc.body.appendChild(el("textarea"));
+  area.setAttribute("placeholder", "任意のシステムプロンプト");
+  const typed = area.appendChild(text("閉じる"));
+  createDomLocalizer(doc, "en");
+  assert.equal(area.getAttribute("placeholder"), "Optional system prompt");
+  assert.equal(typed.nodeValue, "閉じる");
 });

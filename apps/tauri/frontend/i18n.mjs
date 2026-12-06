@@ -11,7 +11,9 @@ export const LANGUAGES = ["ja", "en"];
 const DICTS = { en: EN };
 const ATTRS = ["title", "placeholder", "aria-label"];
 /** Game output and anything marked data-no-i18n stay as they are. */
-const SKIP = "#console-viewport, #stage, [data-no-i18n], script, style, textarea";
+const SKIP = "#console-viewport, #stage, [data-no-i18n], script, style";
+/** Text inside these is the player's own (a textarea's content); their attributes are still translated. */
+const SKIP_TEXT = `${SKIP}, textarea`;
 
 /** Compiles a dictionary: exact strings in a Map, `{n}` templates as anchored patterns. */
 export function compileDictionary(dict) {
@@ -98,7 +100,7 @@ export function createDomLocalizer(doc, lang = "ja") {
 
   const skipped = (node) => {
     const elNode = node.nodeType === 1 ? node : node.parentElement;
-    return !elNode || !!elNode.closest?.(SKIP);
+    return !elNode || !!elNode.closest?.(node.nodeType === 1 ? SKIP : SKIP_TEXT);
   };
   const record = (node, key, value) => {
     const o = originals.get(node) ?? {};
@@ -134,6 +136,7 @@ export function createDomLocalizer(doc, lang = "ja") {
     if (root.nodeType === 1) {
       if (skipped(root)) return;
       for (const a of ATTRS) translateAttr(root, a);
+      if (root.tagName === "TEXTAREA") return;
     }
     for (const kid of Array.from(root.childNodes)) walk(kid);
   }

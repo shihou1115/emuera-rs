@@ -1314,7 +1314,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
         button.type = "button";
         button.className = "ai-image-danbooru-candidate";
         const matched = c.matched_name ? ` ← ${c.matched_name}` : "";
-        button.textContent = `${c.label}（${c.post_count}件）${matched}`;
+        button.textContent = `${c.label}（投稿 ${c.post_count} 件）${matched}`;
         button.addEventListener("click", () => pick(c.tag));
         return button;
       }));

@@ -1597,7 +1597,7 @@ test("image tab Danbooru search picks a character tag, fills tags, and can be un
   await go.click();
   await flush();
   assert.equal(results.children.length, 2);
-  assert.match(results.children[0].textContent, /yakumo ran（23410件） ← 八雲藍/);
+  assert.match(results.children[0].textContent, /yakumo ran（投稿 23410 件） ← 八雲藍/);
   await results.children[0].click();
   await flush();
   assert.ok(calls.some(([cmd, args]) => cmd === "danbooru_pick" && args.name === "八雲藍" && args.tag === "yakumo_ran"));
