@@ -312,6 +312,71 @@ test("AI panel pauses on an open circuit and resumes via reset_llm_circuit", asy
   assert.ok(!drawer.textContent.includes("続けて失敗"));
 });
 
+const circuitOpenOutcome = { ok: false, circuit_paused: true, error: "一時停止",
+  error_detail: { kind: "server_error", retryable: true, recovery: "retry",
+    message: { code: "llm.circuit.paused", params: ["3"], fallback_ja: "リアルタイム字幕を一時停止しました" } } };
+
+test("saving LLM settings resets an open circuit breaker and clears its banner", async () => {
+  const { $, panel, calls } = aiPanelHarness((cmd) => {
+    if (cmd === "translate_text") return circuitOpenOutcome;
+    if (cmd === "reset_llm_circuit") return { paused: false, consecutive_failures: 0, threshold: 3 };
+    return {};
+  });
+  await panel.runAi("subtitle", "translate_text", "translate", { since_line: 0 }, { output: $("ai-subtitle-result"), automatic: true });
+  const drawer = $("ai-drawer");
+  assert.deepEqual(panel.llmPauseState(), { circuitPaused: true, offline: false, failures: 3 });
+  assert.match(drawer.textContent, /3 回続けて失敗/);
+  panel.showErrorBanner({ ok: false, error: "timed out", error_detail: timeoutDetail }, () => {});
+  assert.equal(drawer.querySelectorAll(".llm-error-banner").length, 1);
+
+  await panel.onLlmConfigSaved({ enabled: true, model: "new-model" });
+  assert.ok(calls.some(([cmd]) => cmd === "reset_llm_circuit"), "backend circuit is reset");
+  assert.deepEqual(panel.llmPauseState(), { circuitPaused: false, offline: false, failures: 0 });
+  assert.ok(!drawer.textContent.includes("続けて失敗"), "circuit banner is gone");
+  assert.equal(drawer.querySelectorAll(".llm-error-banner").length, 0, "error banner is cleared");
+});
+
+test("saving LLM settings tolerates a missing or failing reset_llm_circuit handler", async () => {
+  const { $, panel } = aiPanelHarness((cmd) => {
+    if (cmd === "translate_text") return circuitOpenOutcome;
+    if (cmd === "reset_llm_circuit") throw new Error("unknown command reset_llm_circuit");
+    return {};
+  });
+  await panel.runAi("subtitle", "translate_text", "translate", { since_line: 0 }, { output: $("ai-subtitle-result"), automatic: true });
+  await assert.doesNotReject(panel.onLlmConfigSaved({ enabled: true }));
+  assert.deepEqual(panel.llmPauseState(), { circuitPaused: false, offline: false, failures: 0 });
+  assert.ok(!$("ai-drawer").textContent.includes("続けて失敗"));
+});
+
+test("stale in-flight failures from before saving LLM settings do not re-open the circuit", async () => {
+  let resolveStale;
+  const stalePromise = new Promise((resolve) => { resolveStale = resolve; });
+  const { $, panel } = aiPanelHarness((cmd) => (cmd === "translate_text" ? stalePromise : {}));
+  const pending = panel.runAi("subtitle", "translate_text", "translate", { since_line: 0 }, {
+    output: $("ai-subtitle-result"), automatic: true,
+  });
+  await panel.onLlmConfigSaved({ enabled: true, model: "new-model" });
+  resolveStale(circuitOpenOutcome);
+  await pending;
+  assert.deepEqual(panel.llmPauseState(), { circuitPaused: false, offline: false, failures: 0 });
+  assert.ok(!$("ai-drawer").textContent.includes("続けて失敗"));
+  assert.equal($("ai-drawer").querySelectorAll(".llm-error-banner").length, 0);
+});
+
+test("saving LLM settings keeps the manual offline switch", async () => {
+  const { $, panel } = aiPanelHarness((cmd) => cmd === "explain_term"
+    ? { ok: false, error: "refused", error_detail: { kind: "connection_refused", retryable: true, recovery: "switch_offline",
+      message: { code: "llm.error.connection_refused", fallback_ja: "サーバーに接続できませんでした" } } }
+    : {});
+  await panel.runAi("term", "explain_term", "explain_term", {}, { output: $("ai-term-result") });
+  const drawer = $("ai-drawer");
+  await button(drawer, "一時オフライン").click();
+  await panel.onLlmConfigSaved({ enabled: true });
+  assert.equal(panel.llmPauseState().offline, true);
+  assert.match(drawer.textContent, /一時オフライン中/);
+  assert.ok(!drawer.textContent.includes("サーバーに接続できませんでした"));
+});
+
 test("AI panel offline switch stops automatic requests until resumed", async () => {
   const { $, panel } = aiPanelHarness((cmd) => cmd === "explain_term"
     ? { ok: false, error: "refused", error_detail: { kind: "connection_refused", retryable: true, recovery: "switch_offline",

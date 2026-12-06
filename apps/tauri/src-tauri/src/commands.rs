@@ -500,6 +500,9 @@ pub async fn save_llm_config(app: AppHandle, host: State<'_, SessionHost>, confi
         session.set_comfyui_enabled(comfy_enabled);
         Ok(())
     })?;
+    if let Some(hub) = app.try_state::<AiHub>() {
+        hub.reset_circuit();
+    }
     Ok(config)
 }
 

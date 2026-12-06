@@ -104,6 +104,25 @@ pub fn counts_toward_circuit(kind: LlmErrorKind) -> bool {
         | LlmErrorKind::ServerError | LlmErrorKind::Http)
 }
 
+fn update_circuit_status(status: &mut LlmCircuitStatus, result: Result<(), &UiErrorDetail>) {
+    status.threshold = CIRCUIT_FAILURE_THRESHOLD;
+    match result {
+        Ok(()) => {
+            status.consecutive_failures = 0;
+            status.paused = false;
+            status.last_error = None;
+        }
+        Err(detail) if counts_toward_circuit(detail.kind) => {
+            status.consecutive_failures = status.consecutive_failures.saturating_add(1);
+            status.last_error = Some(detail.clone());
+            if status.consecutive_failures >= CIRCUIT_FAILURE_THRESHOLD {
+                status.paused = true;
+            }
+        }
+        Err(_) => {}
+    }
+}
+
 /// Grouped LLM warnings for the debug window.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WarningSummary {
@@ -600,9 +619,15 @@ pub struct AiHub {
     danbooru_lock: Mutex<()>,
     /// Cancel flag of the running bulk Danbooru prefetch, if one runs.
     danbooru_prefetch: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
-    circuit: Mutex<LlmCircuitStatus>,
+    circuit: Mutex<CircuitState>,
     /// Recent `.llm_mem.json` warnings taken from the game process (newest last).
     runtime_warnings: Mutex<VecDeque<UiMessage>>,
+}
+
+#[derive(Default)]
+struct CircuitState {
+    status: LlmCircuitStatus,
+    generation: u64,
 }
 
 const MAX_TRACES: usize = 50;
@@ -702,6 +727,25 @@ struct Inference<T> {
     validated: String,
     fallback_reason: Option<String>,
     warnings: Vec<LlmWarning>,
+}
+
+/// A failed inference together with the warnings raised before it failed (for example a
+/// `response_format` fallback whose retried call failed too), so traces and outcomes keep them.
+struct InferError {
+    error: LlmError,
+    warnings: Vec<LlmWarning>,
+}
+
+impl InferError {
+    fn with_warnings(error: LlmError, warnings: Vec<LlmWarning>) -> Self {
+        Self { error, warnings }
+    }
+}
+
+impl From<LlmError> for InferError {
+    fn from(error: LlmError) -> Self {
+        Self { error, warnings: Vec::new() }
+    }
 }
 
 /// Masks secrets in a structured error detail (parameters and fallback text).
@@ -990,40 +1034,40 @@ impl AiHub {
     }
 
     pub fn circuit_status(&self) -> LlmCircuitStatus {
-        self.circuit.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.circuit.lock().unwrap_or_else(|e| e.into_inner()).status.clone()
     }
 
     pub fn circuit_paused(&self) -> bool {
-        self.circuit.lock().unwrap_or_else(|e| e.into_inner()).paused
+        self.circuit.lock().unwrap_or_else(|e| e.into_inner()).status.paused
     }
 
-    /// Closes the breaker so background requests resume.
+    pub fn circuit_generation(&self) -> u64 {
+        self.circuit.lock().unwrap_or_else(|e| e.into_inner()).generation
+    }
+
+    /// Closes the consecutive-failure circuit breaker so background requests resume, advancing its
+    /// generation so stale in-flight outcomes started before reset cannot re-open it.
     pub fn reset_circuit(&self) -> LlmCircuitStatus {
         let mut circuit = self.circuit.lock().unwrap_or_else(|e| e.into_inner());
-        *circuit = LlmCircuitStatus { threshold: CIRCUIT_FAILURE_THRESHOLD, ..LlmCircuitStatus::default() };
-        circuit.clone()
+        circuit.generation = circuit.generation.wrapping_add(1);
+        circuit.status = LlmCircuitStatus { threshold: CIRCUIT_FAILURE_THRESHOLD, ..LlmCircuitStatus::default() };
+        circuit.status.clone()
     }
 
     /// Records the result of an LLM request: a success closes the breaker, a transient/offline
     /// failure counts toward it, other failures (bad config, schema errors, …) leave it as is.
     pub fn record_circuit(&self, result: Result<(), &UiErrorDetail>) {
         let mut circuit = self.circuit.lock().unwrap_or_else(|e| e.into_inner());
-        circuit.threshold = CIRCUIT_FAILURE_THRESHOLD;
-        match result {
-            Ok(()) => {
-                circuit.consecutive_failures = 0;
-                circuit.paused = false;
-                circuit.last_error = None;
-            }
-            Err(detail) if counts_toward_circuit(detail.kind) => {
-                circuit.consecutive_failures = circuit.consecutive_failures.saturating_add(1);
-                circuit.last_error = Some(detail.clone());
-                if circuit.consecutive_failures >= CIRCUIT_FAILURE_THRESHOLD {
-                    circuit.paused = true;
-                }
-            }
-            Err(_) => {}
+        update_circuit_status(&mut circuit.status, result);
+    }
+
+    /// Like [`Self::record_circuit`], ignoring outcomes whose request began before a circuit reset.
+    pub fn record_circuit_for_generation(&self, expected_generation: u64, result: Result<(), &UiErrorDetail>) {
+        let mut circuit = self.circuit.lock().unwrap_or_else(|e| e.into_inner());
+        if circuit.generation != expected_generation {
+            return;
         }
+        update_circuit_status(&mut circuit.status, result);
     }
 
     /// Keeps `.llm_mem.json` warnings taken from the game process for the warning summary.
@@ -1058,7 +1102,7 @@ impl AiHub {
     async fn infer<T, F, Fut>(&self, spec: &AiRequest<'_>, instruction: &str, run: F) -> AiCallOutcome<T>
     where
         F: FnOnce(LlmClient, ChatRequest, CancelToken) -> Fut,
-        Fut: Future<Output = Result<Inference<T>, LlmError>>,
+        Fut: Future<Output = Result<Inference<T>, InferError>>,
     {
         let mut outcome = AiCallOutcome::empty(spec.epoch);
         let profile_name = match spec.feature {
@@ -1099,13 +1143,20 @@ impl AiHub {
         let Some((cancel, _registered)) = self.register(spec.id) else {
             return outcome.fail(DUPLICATE_REQUEST);
         };
+        let circuit_gen = self.circuit_generation();
         let started = Instant::now();
         let result = async {
             let _permit = self.scheduler.acquire(config.is_loopback(), spec.priority, Some(&cancel), spec.preemptible).await?;
             let client = LlmClient::new(config.clone())?.with_remote_confirmation();
             let request = ChatRequest::new(vec![ChatMessage::system(system), ChatMessage::user(bounded_context)]);
             let result = run(client, request, cancel.clone()).await;
-            if cancel.error() == Some(LlmError::Cancelled) { return Err(LlmError::Cancelled); }
+            if cancel.error() == Some(LlmError::Cancelled) {
+                let warnings = match result {
+                    Ok(inference) => inference.warnings,
+                    Err(err) => err.warnings,
+                };
+                return Err(InferError::with_warnings(LlmError::Cancelled, warnings));
+            }
             result
         }.await;
         let mut trace = LlmTraceEntry {
@@ -1130,22 +1181,28 @@ impl AiHub {
                 outcome.warnings.extend(result.warnings.iter().map(|w| redact_message(llm_warning_message(w), &redact)));
                 outcome.ok = true;
                 outcome.data = Some(result.data);
-                self.record_circuit(Ok(()));
+                self.record_circuit_for_generation(circuit_gen, Ok(()));
             }
-            Err(LlmError::Cancelled) => {
-                outcome.cancelled = true;
-                trace.error = Some(LlmError::Cancelled.to_string());
-            }
-            Err(LlmError::PolicyBlocked(_)) => {
-                outcome.blocked_remote = true;
-            }
-            Err(error) => {
-                let detail = redact_detail(classify_llm_error(&error), &redact);
-                self.record_circuit(Err(&detail));
-                trace.error = Some(masked(&error.to_string()));
-                trace.error_detail = Some(detail.clone());
-                outcome.error.clone_from(&trace.error);
-                outcome.error_detail = Some(detail);
+            Err(InferError { error, warnings }) => {
+                // Warnings raised before the failure (e.g. a response_format fallback) stay visible.
+                outcome.warnings.extend(warnings.iter().map(|w| redact_message(llm_warning_message(w), &redact)));
+                match error {
+                    LlmError::Cancelled => {
+                        outcome.cancelled = true;
+                        trace.error = Some(LlmError::Cancelled.to_string());
+                    }
+                    LlmError::PolicyBlocked(_) => {
+                        outcome.blocked_remote = true;
+                    }
+                    error => {
+                        let detail = redact_detail(classify_llm_error(&error), &redact);
+                        self.record_circuit_for_generation(circuit_gen, Err(&detail));
+                        trace.error = Some(masked(&error.to_string()));
+                        trace.error_detail = Some(detail.clone());
+                        outcome.error.clone_from(&trace.error);
+                        outcome.error_detail = Some(detail);
+                    }
+                }
             }
         }
         outcome.circuit_paused = self.circuit_paused();
@@ -1165,9 +1222,7 @@ impl AiHub {
             let started = Instant::now();
             let mut warnings = Vec::new();
             let result = async {
-                let reply = client.chat_with_warnings(request, Some(&cancel)).await?;
-                warnings = reply.warnings;
-                let response = reply.response;
+                let response = client.chat_collecting_warnings(request, Some(&cancel), &mut warnings).await?;
                 let value = emuera_llm::parse_json_lenient(&response.content).map_err(LlmError::Parse)?;
                 if !matches_schema(&value, &schema) {
                     return Err(LlmError::ValidationFailed("Response does not match schema".into()));
@@ -1178,10 +1233,10 @@ impl AiHub {
                 Ok((data, model, raw)) => (data, model, raw, None),
                 Err(error @ (LlmError::Http(_) | LlmError::Api { .. } | LlmError::Parse(_)
                     | LlmError::ValidationFailed(_) | LlmError::EmptyContent { .. })) => {
-                    let Some(data) = fallback() else { return Err(error) };
+                    let Some(data) = fallback() else { return Err(InferError::with_warnings(error, warnings)) };
                     (data, String::new(), String::new(), Some(error.to_string()))
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(InferError::with_warnings(error, warnings)),
             };
             if let Some(object) = data.as_object_mut() {
                 object.insert("model".into(), json!(model));
@@ -1224,7 +1279,7 @@ impl AiHub {
                 Err(error @ (LlmError::Api { status: 400 | 404 | 405 | 501, .. } | LlmError::Parse(_) | LlmError::Preempted)) =>
                     (chunks.iter().map(|chunk| emuera_llm::keyword_ngram_score(query, &chunk.text)).collect(),
                      "keyword_ngram", String::new(), Some(error.to_string())),
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             };
             let mut ranked: Vec<_> = chunks.iter().zip(scores).collect();
             ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.line_index.cmp(&b.0.line_index)));
@@ -1258,7 +1313,9 @@ impl AiHub {
                     }),
                     strict: true,
                 });
-                let result = client.chat_json(request, |_| Ok(()), Some(&cancel)).await?;
+                let mut warnings = Vec::new();
+                let result = client.chat_json_collecting_warnings(request, |_| Ok(()), Some(&cancel), &mut warnings).await
+                    .map_err(|error| InferError::with_warnings(error, warnings))?;
                 Ok(Inference { data: result.value, model: result.model, raw: result.raw,
                     validated: result.validated_json.to_string(), fallback_reason: None, warnings: result.warnings })
             }).await
@@ -1274,12 +1331,13 @@ impl AiHub {
         let event = &event;
         let emit = &emit;
         let result = self.infer(spec, instruction, |client, request, cancel| async move {
-            let reply = client.chat_stream_with_warnings(request, Some(&cancel), |chunk| {
+            let mut warnings = Vec::new();
+            let streamed = client.chat_stream_collecting_warnings(request, Some(&cancel), &mut warnings, |chunk| {
                 emit(event(chunk.delta_content, chunk.delta_reasoning, false, None));
-            }).await?;
-            let result = reply.response;
+            }).await;
+            let result = streamed.map_err(|error| InferError::with_warnings(error, std::mem::take(&mut warnings)))?;
             Ok(Inference {
-                warnings: reply.warnings,
+                warnings,
                 fallback_reason: None, raw: result.content.clone(), validated: result.content.clone(), model: result.model.clone(),
                 data: TextAiResult { text: result.content, reasoning: result.reasoning_content,
                     model: result.model, elapsed_ms: result.elapsed_ms },
@@ -1865,6 +1923,61 @@ mod tests {
         assert_eq!(outcome.error.as_deref(), Some(DUPLICATE_REQUEST));
     }
 
+    /// Serves one canned HTTP response per connection, in order.
+    async fn spawn_canned_llm(responses: Vec<(&'static str, &'static str)>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for (status, body) in responses {
+                let Ok((mut stream, _)) = listener.accept().await else { return };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 { break; }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf);
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end].lines()
+                            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                            .unwrap_or(0);
+                        if buf.len() >= end + 4 + length { break; }
+                    }
+                }
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    #[tokio::test]
+    async fn response_format_fallback_warning_is_kept_when_the_fallback_call_fails() {
+        let base_url = spawn_canned_llm(vec![
+            ("400 Bad Request", r#"{"error":{"message":"'response_format.type' must be 'text'"}}"#),
+            ("401 Unauthorized", r#"{"error":{"message":"bad key"}}"#),
+        ]).await;
+        let hub = AiHub::default();
+        let config = LlmConfig { enabled: true, base_url, model: "m".into(), ..LlmConfig::default() };
+        let request = AiRequest {
+            config: &config, feature: "draft_key_macro", id: "fallback-fails", epoch: 0, allow_remote: false,
+            confirm_token: None, context: "text", redact: &[], priority: LlmPriority::High, preemptible: false,
+        };
+        let outcome = hub.structured(&request, "draft", json!({"type": "object"}), || None).await;
+        assert!(!outcome.ok);
+        assert_eq!(outcome.error_detail.as_ref().map(|d| d.kind), Some(emuera_llm::LlmErrorKind::Unauthorized));
+        let codes = |warnings: &[UiMessage]| warnings.iter().map(|w| w.code.clone()).collect::<Vec<_>>();
+        assert_eq!(codes(&outcome.warnings), ["llm.warning.response_format_fallback"]);
+        let trace = hub.traces().pop().expect("a trace is recorded");
+        assert_eq!(codes(&trace.warnings), ["llm.warning.response_format_fallback"]);
+        assert!(trace.error.is_some());
+    }
+
     struct TempCleanup(PathBuf);
 
     impl Drop for TempCleanup {
@@ -2001,5 +2114,51 @@ mod tests {
         assert_eq!(summary.groups.len(), 3);
         assert!(summary.groups.iter().any(|g| g.source == "llm_memory" && g.count == 2));
         assert!(summary.groups.iter().any(|g| g.level == "Error" && g.count == MAX_TRACES));
+    }
+
+    #[test]
+    fn stale_circuit_generation_is_ignored_after_reset() {
+        let hub = AiHub::default();
+        let stale_gen = hub.circuit_generation();
+        hub.record_circuit_for_generation(stale_gen, Err(&detail(LlmErrorKind::Timeout)));
+        assert_eq!(hub.circuit_status().consecutive_failures, 1);
+
+        let reset = hub.reset_circuit();
+        assert_eq!(reset.consecutive_failures, 0);
+        let active_gen = hub.circuit_generation();
+        assert_ne!(active_gen, stale_gen);
+
+        for _ in 0..CIRCUIT_FAILURE_THRESHOLD {
+            hub.record_circuit_for_generation(stale_gen, Err(&detail(LlmErrorKind::ServerError)));
+        }
+        assert_eq!(hub.circuit_status().consecutive_failures, 0, "stale failures must not affect reset circuit");
+        assert!(!hub.circuit_paused());
+
+        hub.record_circuit_for_generation(active_gen, Err(&detail(LlmErrorKind::ServerError)));
+        assert_eq!(hub.circuit_status().consecutive_failures, 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_infer_preserves_warnings_in_outcome_and_trace() {
+        let hub = AiHub::default();
+        let config = LlmConfig { enabled: true, ..LlmConfig::default() };
+        let request = AiRequest {
+            config: &config, feature: "draft_key_macro", id: "cancelled-fallback", epoch: 0, allow_remote: false,
+            confirm_token: None, context: "text", redact: &[], priority: LlmPriority::High, preemptible: false,
+        };
+        let outcome = hub.infer(&request, "draft", |_client, _req, cancel| async move {
+            cancel.cancel();
+            let warnings = vec![LlmWarning::new(
+                emuera_llm::LlmWarningKind::ResponseFormatFallback,
+                "fallback before cancel",
+            )];
+            Err::<Inference<serde_json::Value>, _>(InferError::with_warnings(LlmError::Http("aborted".into()), warnings))
+        }).await;
+        assert!(outcome.cancelled);
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(outcome.warnings[0].code, "llm.warning.response_format_fallback");
+        let trace = hub.traces().pop().expect("cancelled trace is recorded");
+        assert_eq!(trace.warnings.len(), 1);
+        assert_eq!(trace.warnings[0].code, "llm.warning.response_format_fallback");
     }
 }

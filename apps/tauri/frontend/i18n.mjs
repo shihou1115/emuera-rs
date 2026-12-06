@@ -6,9 +6,12 @@
 // to Japanese or another language needs no reload. The game's output (the console and the stage)
 // is never touched, nor are form values the player types.
 import { EN } from "./i18n-en.mjs";
+import { KO } from "./i18n-ko.mjs";
+import { ZH_CN } from "./i18n-zh-cn.mjs";
+import { ZH_TW } from "./i18n-zh-tw.mjs";
 
 export const LANG_STORAGE_KEY = "emuera-rs.ui-language";
-export const LANGUAGES = ["ja", "en"];
+export const LANGUAGES = ["ja", "en", "zh-CN", "zh-TW", "ko"];
 export const ALL_LANGUAGES = ["ja", "en", "zh-CN", "zh-TW", "ko"];
 export const LANGUAGE_LABELS = {
   ja: "日本語",
@@ -17,7 +20,16 @@ export const LANGUAGE_LABELS = {
   "zh-TW": "繁體中文",
   ko: "한국어",
 };
-const DICTS = { en: EN };
+/** First-start picker: shown before any language is chosen, so it speaks every language at once. */
+export const LANGUAGE_PICKER_TITLE = "言語 / Language / 语言 / 語言 / 언어";
+export const LANGUAGE_PICKER_PROMPT = [
+  "表示言語を選んでください。あとから「設定 → 言語」で変更できます。",
+  "Choose the interface language. You can change it later in Settings → Language.",
+  "请选择界面语言。之后可在“设置 → 语言”中更改。",
+  "請選擇介面語言。之後可在「設定 → 語言」中變更。",
+  "인터페이스 언어를 선택하세요. 나중에 \"설정 → 언어\"에서 변경할 수 있습니다.",
+];
+const DICTS = { en: EN, "zh-CN": ZH_CN, "zh-TW": ZH_TW, ko: KO };
 const MENU_ACTION_LANGS = {
   "lang-ja": "ja",
   "lang-en": "en",
@@ -252,8 +264,8 @@ export function createDomLocalizer(doc, lang = "ja") {
 }
 
 /**
- * First start: asks which language to use (English / 日本語), saves the answer and resolves with it.
- * The suggested language (from the system) is focused, so Enter picks it.
+ * First start: asks which language to use (日本語 / English / 简体中文 / 繁體中文 / 한국어), saves the
+ * answer and resolves with it. The suggested language (from the system) is focused, so Enter picks it.
  */
 export function askLanguage(doc) {
   const win = doc.defaultView;
@@ -266,17 +278,16 @@ export function askLanguage(doc) {
     box.className = "modal language-picker";
     box.setAttribute("role", "dialog");
     box.setAttribute("aria-modal", "true");
-    box.setAttribute("aria-label", "Language / 言語");
+    box.setAttribute("aria-label", LANGUAGE_PICKER_TITLE);
     const head = doc.createElement("div");
     head.className = "modal-head";
-    head.textContent = "Language / 言語";
+    head.textContent = LANGUAGE_PICKER_TITLE;
     const body = doc.createElement("div");
-    body.className = "modal-body";
-    body.textContent = "Choose the interface language. You can change it later in Settings → Language.\n"
-      + "表示言語を選んでください。あとから「設定 → 言語」で変更できます。";
+    body.className = "modal-body language-picker-body";
+    body.textContent = LANGUAGE_PICKER_PROMPT.join("\n");
     body.style.whiteSpace = "pre-line";
     const foot = doc.createElement("div");
-    foot.className = "modal-foot";
+    foot.className = "modal-foot language-picker-choices";
     const choose = (lang) => {
       saveLanguage(win, lang);
       overlay.remove();
@@ -288,6 +299,8 @@ export function askLanguage(doc) {
       b.type = "button";
       b.textContent = LANGUAGE_LABELS[lang] ?? lang;
       b.className = lang === suggested ? "primary" : "";
+      b.lang = lang;
+      b.dataset.lang = lang;
       b.addEventListener("click", () => choose(lang));
       els[lang] = b;
       foot.appendChild(b);

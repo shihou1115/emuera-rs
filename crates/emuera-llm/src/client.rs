@@ -459,11 +459,20 @@ impl LlmClient {
     /// `response_format` and returns every warning (fallback, retries, truncation) with the reply.
     pub async fn chat_with_warnings(&self, request: ChatRequest, cancel: Option<&CancelToken>) -> Result<ChatResult, LlmError> {
         let mut warnings = Vec::new();
-        let response = cancellable(cancel, async {
-            self.resolve_client(request.profile.as_deref())?
-                .chat_inner(request, None::<&mut fn(StreamChunk)>, cancel, true, &mut warnings).await
-        }).await?;
+        let response = self.chat_collecting_warnings(request, cancel, &mut warnings).await?;
         Ok(ChatResult { response, warnings })
+    }
+
+    /// Like [`Self::chat_with_warnings`], but pushes warnings into `warnings` as they are raised,
+    /// so they survive a failed request (for example a `response_format` fallback whose second
+    /// call fails too) and callers can still report them alongside the error.
+    pub async fn chat_collecting_warnings(
+        &self, request: ChatRequest, cancel: Option<&CancelToken>, warnings: &mut Vec<LlmWarning>,
+    ) -> Result<ChatResponse, LlmError> {
+        cancellable(cancel, async {
+            self.resolve_client(request.profile.as_deref())?
+                .chat_inner(request, None::<&mut fn(StreamChunk)>, cancel, true, warnings).await
+        }).await
     }
 
     pub async fn chat_stream<F>(&self, request: ChatRequest, cancel: Option<&CancelToken>, on_chunk: F) -> Result<ChatResponse, LlmError>
@@ -472,14 +481,23 @@ impl LlmClient {
     }
 
     /// Streaming variant of [`Self::chat_with_warnings`].
-    pub async fn chat_stream_with_warnings<F>(&self, request: ChatRequest, cancel: Option<&CancelToken>, mut on_chunk: F) -> Result<ChatResult, LlmError>
+    pub async fn chat_stream_with_warnings<F>(&self, request: ChatRequest, cancel: Option<&CancelToken>, on_chunk: F) -> Result<ChatResult, LlmError>
     where F: FnMut(StreamChunk) {
         let mut warnings = Vec::new();
-        let response = cancellable(cancel, async {
-            self.resolve_client(request.profile.as_deref())?
-                .chat_inner(request, Some(&mut on_chunk), cancel, true, &mut warnings).await
-        }).await?;
+        let response = self.chat_stream_collecting_warnings(request, cancel, &mut warnings, on_chunk).await?;
         Ok(ChatResult { response, warnings })
+    }
+
+    /// Streaming variant of [`Self::chat_collecting_warnings`]: warnings stay in `warnings` even
+    /// when the request (or reading its stream) fails.
+    pub async fn chat_stream_collecting_warnings<F>(
+        &self, request: ChatRequest, cancel: Option<&CancelToken>, warnings: &mut Vec<LlmWarning>, mut on_chunk: F,
+    ) -> Result<ChatResponse, LlmError>
+    where F: FnMut(StreamChunk) {
+        cancellable(cancel, async {
+            self.resolve_client(request.profile.as_deref())?
+                .chat_inner(request, Some(&mut on_chunk), cancel, true, warnings).await
+        }).await
     }
 
     async fn chat_inner(
@@ -1056,6 +1074,45 @@ mod tests {
         assert!(error.is_response_format_unsupported(), "plain chat reports the rejection: {error:?}");
         assert!(!LlmError::Api { status: 400, message: "bad".into() }.is_response_format_unsupported());
         assert!(!LlmError::Api { status: 500, message: "response_format".into() }.is_response_format_unsupported());
+    }
+
+    #[tokio::test]
+    async fn response_format_fallback_warning_survives_a_failed_fallback_call() {
+        let rejected = r#"{"error":{"message":"'response_format.type' must be 'text'"}}"#;
+        let empty = serde_json::json!({
+            "model": "m",
+            "choices": [{ "finish_reason": "length", "message": { "content": "", "reasoning_content": "thinking" } }]
+        })
+        .to_string();
+        let (base_url, reqs) = spawn_mock_server(vec![
+            // 1st call: the fallback request itself is rejected with a non-retryable API error.
+            ("400 Bad Request", rejected.into()),
+            ("401 Unauthorized", r#"{"error":{"message":"bad key"}}"#.into()),
+            // 2nd call: the fallback request succeeds at HTTP level but has no content.
+            ("400 Bad Request", rejected.into()),
+            ("200 OK", empty),
+        ])
+        .await;
+        let client = LlmClient::new(LlmConfig { base_url, model: "m".into(), ..LlmConfig::default() }).unwrap();
+        let mut request = ChatRequest::new(vec![ChatMessage::user("hi")]);
+        request.response_format = Some(ResponseFormat::JsonSchema {
+            name: "t".into(), schema: serde_json::json!({"type": "object"}), strict: true,
+        });
+
+        let mut warnings = Vec::new();
+        let error = client.chat_collecting_warnings(request.clone(), None, &mut warnings).await.unwrap_err();
+        assert_eq!(error.kind(), LlmErrorKind::Unauthorized);
+        assert_eq!(warnings.iter().map(|w| w.kind).collect::<Vec<_>>(), [LlmWarningKind::ResponseFormatFallback]);
+        assert!(warnings[0].message.contains("response_format"));
+
+        let mut warnings = Vec::new();
+        let error = client
+            .chat_stream_collecting_warnings(request.clone(), None, &mut warnings, |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), LlmErrorKind::EmptyContent);
+        assert_eq!(warnings.iter().map(|w| w.kind).collect::<Vec<_>>(), [LlmWarningKind::ResponseFormatFallback]);
+        assert_eq!(reqs.lock().unwrap().len(), 4);
     }
 
     #[tokio::test]

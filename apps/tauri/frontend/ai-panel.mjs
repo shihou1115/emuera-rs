@@ -110,6 +110,7 @@ export function createAiPanel({
   let activeTab = "term";
   let aiConfig = null;
   let subtitleToggleVersion = 0;
+  let configGeneration = 0;
   let liveSubtitle = false;
   let lastTranslatedLine = 0;
   let lastSubtitleAttempt = null;
@@ -205,6 +206,7 @@ export function createAiPanel({
   async function runAi(channel, command, feature, args, options = {}) {
     const { output, automatic, onData, onError } = options;
     cancelAi(channel);
+    const reqConfigGen = configGeneration;
     const request = { id: nextRequestId(feature ?? command), feature, output, abort: new AbortController() };
     aiRequests.set(channel, request);
     if (output) output.textContent = "";
@@ -212,7 +214,7 @@ export function createAiPanel({
     let statusMessage = "完了";
     try {
       const result = await invokeAi(command, args, { signal: request.abort.signal, id: request.id, automatic, request });
-      if (request.abort.signal.aborted) return;
+      if (request.abort.signal.aborted || reqConfigGen !== configGeneration) return;
       if (!result || result.cancelled || (request.epoch != null && request.epoch !== request.epoch)) {
         statusMessage = "中断しました";
         if (output) output.textContent = statusMessage;
@@ -241,7 +243,7 @@ export function createAiPanel({
       if (result.fallback_used) statusMessage = "完了（代替処理）";
       if (result.warnings?.length) statusMessage = statusMessage === "完了" ? "完了（警告あり）" : statusMessage;
     } catch (e) {
-      if (request.abort.signal.aborted) return;
+      if (request.abort.signal.aborted || reqConfigGen !== configGeneration) return;
       statusMessage = "エラー";
       const message = String(e?.message ?? e);
       if (output) output.textContent = message;
@@ -523,12 +525,28 @@ export function createAiPanel({
       if (drawer.classList.contains("hidden")) openAiTab();
       else drawer.classList.add("hidden");
     },
+    /**
+     * New LLM settings: forget the circuit breaker's failure streak (the old endpoint's failures say
+     * nothing about the new one) and the stale error banner. The manual offline switch is kept.
+     * Returns a promise that settles once the backend circuit has been reset (errors are ignored).
+     */
     onLlmConfigSaved(config) {
       ++subtitleToggleVersion;
+      ++configGeneration;
+      for (const channel of [...aiRequests.keys()]) cancelAi(channel);
       aiConfig = config;
       lastSubtitleAttempt = null;
+      circuitPaused = false;
+      circuitFailures = 0;
+      errorHost.replaceChildren();
+      drawCircuit();
+      let reset;
+      try { reset = Promise.resolve(invoke?.("reset_llm_circuit", {})); }
+      catch (e) { reset = Promise.reject(e); }
+      const done = reset.catch(() => { /* no backend handler (tests / older builds): nothing to reset */ });
       syncAiState();
       refreshLlmStatus();
+      return done;
     },
     cancelBeforeInput() {
       cancelAi("subtitle");
