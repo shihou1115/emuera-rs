@@ -41,8 +41,14 @@ pub fn check_args(
             check_fixed_types(name, args, &[ValueType::Int, ValueType::Int, ValueType::Int])
         }
         BuiltinMethodId::StrCount => check_fixed_types(name, args, &[ValueType::Str, ValueType::Str]),
+        // Emuera-EM: REPLACE(str, pattern, replacement[, mode]); with mode 1 the third argument
+        // is a string array variable (checked when run, as in Emuera's ReplaceMethod).
         BuiltinMethodId::Replace => {
-            check_fixed_types(name, args, &[ValueType::Str, ValueType::Str, ValueType::Str])
+            check_min_max(name, args, 3, 4)?;
+            require_arg(name, args, 0, ValueType::Str)?;
+            require_arg(name, args, 1, ValueType::Str)?;
+            require_arg(name, args, 2, ValueType::Str)?;
+            optional_arg(name, args, 3, ValueType::Int)
         }
 
         BuiltinMethodId::SubString | BuiltinMethodId::SubStringU => {
@@ -208,11 +214,33 @@ pub fn eval(
             let s = eval_str_arg(args, 0, ctx)?;
             Ok(Value::Str(to_full_width(&s)))
         }
+        // Emuera-EM's ReplaceMethod: mode 0 / omitted / >2 a regex replacement, 1 each match
+        // replaced by the next element of a string array (from element 0; "" once used up),
+        // 2 a plain text replacement without regex.
         BuiltinMethodId::Replace => {
             let target = eval_str_arg(args, 0, ctx)?;
             let pattern = eval_str_arg(args, 1, ctx)?;
-            let replacement = eval_str_arg(args, 2, ctx)?;
+            let mode = opt_int(args, 3, ctx)?.unwrap_or(0);
+            if mode == 2 {
+                let replacement = eval_str_arg(args, 2, ctx)?;
+                return Ok(Value::Str(if pattern.is_empty() { target } else { target.replace(&pattern, &replacement) }));
+            }
             let re = regex_util::compile(&pattern, "")?;
+            if mode == 1 {
+                let not_array = || EmueraError::code("REPLACE関数: 第3引数は文字列型1次元配列変数ではありません".to_owned());
+                let Some(Some(Expr::Var(v))) = args.get(2) else { return Err(not_array()) };
+                if v.is_calc || v.is_const || v.dimensions != 1 || v.value_type != ValueType::Str {
+                    return Err(not_array());
+                }
+                let len = var_eval::var_last_length(v, ctx)? as i64;
+                let items = (0..len).map(|i| var_eval::get_var_str_at(v, &[i], ctx)).collect::<Result<Vec<_>, _>>()?;
+                let mut next = items.into_iter();
+                let replaced = re
+                    .try_replacen(&target, 0, |_: &fancy_regex::Captures<'_, str>| next.next().unwrap_or_default())
+                    .map_err(|e| regex_util::runtime_err("", e))?;
+                return Ok(Value::Str(replaced.into_owned()));
+            }
+            let replacement = eval_str_arg(args, 2, ctx)?;
             let rust_rep = adapt_dotnet_replacement(&replacement);
             let replaced = re
                 .try_replacen(&target, 0, rust_rep.as_ref())

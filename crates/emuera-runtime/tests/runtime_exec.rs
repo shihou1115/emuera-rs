@@ -49,6 +49,8 @@ fn boot_with_console(
     let erb = root.join("erb");
     let mut diag = DiagnosticSink::new(1, false);
     let mut config = Config::load_from_dir(root, &csv, false, &mut diag).unwrap();
+    // setting.json, as Process::load_with_options applies it
+    config.use_scoped_variable_instruction = emuera_core::SettingJson::load_from_dir(root, &mut diag).use_scoped_variable_instruction;
     if let Some(binary) = binary {
         config.auto_save = false;
         config.system_save_in_binary = binary;
@@ -133,6 +135,11 @@ fn fixture_with_console(
     ] {
         // A UTF-8 BOM makes the fixture independent of the machine's configured code page.
         fs::write(root.0.join(file), format!("\u{feff}{content}")).unwrap();
+    }
+    // Emuera.NET's VARI / VARS statements exist only with setting.json's
+    // UseScopedVariableInstruction (off by default), so scripts using them turn it on.
+    if script.lines().any(|l| l.trim_start().starts_with("VARI ") || l.trim_start().starts_with("VARS ")) {
+        fs::write(root.0.join("setting.json"), r#"{"UseScopedVariableInstruction":true}"#).unwrap();
     }
     let process = boot_with_console(&root.0, &saves, Some(binary), console);
     (root, saves, process)

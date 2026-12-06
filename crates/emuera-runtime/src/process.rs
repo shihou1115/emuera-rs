@@ -102,6 +102,7 @@ impl RuntimeGame {
         }
         let setting = emuera_core::SettingJson::load_from_dir(exe_dir, &mut diag);
         config.emuera_net_vvii = setting.emuera_net_vvii || data_layout;
+        config.use_scoped_variable_instruction = setting.use_scoped_variable_instruction;
         let mut contents = ContentStore::default();
         contents.load_contents(exe_dir, &config, &mut diag)?;
         let game_base = GameBase::load_from_csv(&csv_dir.join("GAMEBASE.CSV"), &config, &mut diag)?;
