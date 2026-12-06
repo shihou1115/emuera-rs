@@ -1738,7 +1738,9 @@ mod tests {
     #[test]
     fn variant_folder_name_sanitizes_and_falls_back() {
         assert_eq!(variant_folder_name(Some(Path::new("games").join("喫茶ひだまり").as_path()), "Emuera"), "喫茶ひだまり");
-        assert_eq!(variant_folder_name(Some(Path::new("games").join("a:b*c?d").as_path()), "Title"), "a_b_c_d");
+        // Joined as text: `Path::join("a:b*c?d")` reads `a:` as a drive on Windows and replaces the path.
+        let invalid = format!("games{}a:b*c?d", std::path::MAIN_SEPARATOR);
+        assert_eq!(variant_folder_name(Some(Path::new(&invalid)), "Title"), "a_b_c_d");
         assert_eq!(variant_folder_name(Some(Path::new("games").join("CON").as_path()), "Title"), "_CON");
         assert_eq!(variant_folder_name(None, "My Variant"), "My Variant");
         assert_eq!(variant_folder_name(None, "Emuera"), "_default");
