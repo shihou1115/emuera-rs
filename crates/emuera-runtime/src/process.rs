@@ -263,6 +263,12 @@ impl Process {
         self.llm_state.comfyui_ready = ready;
     }
 
+    /// Drains `.llm_mem.json` load/save/parse warnings raised since the previous call, so the
+    /// host can show them instead of the failure staying silent.
+    pub fn take_llm_warnings(&mut self) -> Vec<crate::llm::LlmRuntimeWarning> {
+        self.llm_state.take_warnings()
+    }
+
     pub fn pending_async(&self) -> Option<&AsyncLlmRequest> {
         self.llm_state.pending.as_ref()
     }

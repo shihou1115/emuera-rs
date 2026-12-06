@@ -808,15 +808,15 @@ WAIT"#);
             context, redact: &[],
         };
         let context = "/home/private-user/game test-secret";
-        assert!(hub.explain_diagnostic(&request(&config, true, None, context)).await.blocked_remote);
+        assert!(hub.explain_diagnostic(&request(&config, true, None, context), None).await.blocked_remote);
         let confirmed_config = LlmConfig { remote_policy: RemotePolicy::ConfirmRemote, ..config.clone() };
-        let needs = hub.explain_diagnostic(&request(&confirmed_config, true, None, context)).await.needs_confirmation.unwrap();
+        let needs = hub.explain_diagnostic(&request(&confirmed_config, true, None, context), None).await.needs_confirmation.unwrap();
         assert!(!needs.preview.contains("private-user") && !needs.preview.contains("test-secret"));
         let first = needs.confirm_token.as_deref();
         let mismatched = LlmConfig { base_url: format!("{}/other", confirmed_config.base_url), ..confirmed_config.clone() };
-        let wrong_endpoint = hub.explain_diagnostic(&request(&mismatched, true, first, context)).await;
+        let wrong_endpoint = hub.explain_diagnostic(&request(&mismatched, true, first, context), None).await;
         assert_ne!(wrong_endpoint.needs_confirmation.unwrap().confirm_token.as_deref(), first);
-        let wrong_preview = hub.explain_diagnostic(&request(&confirmed_config, true, first, "changed")).await;
+        let wrong_preview = hub.explain_diagnostic(&request(&confirmed_config, true, first, "changed"), None).await;
         assert_ne!(wrong_preview.needs_confirmation.unwrap().confirm_token.as_deref(), first);
         let server = tokio::spawn(async move {
             let (socket, payload) = receive(&listener).await;
@@ -824,11 +824,11 @@ WAIT"#);
             let content = json!({"summary":"test-secret", "root_cause":"cause", "patch_snippet":"patch", "cautions":[]});
             reply(socket, "application/json", &json!({"model":"mock","choices":[{"message":{"content":content.to_string()}}]}).to_string()).await;
         });
-        let result = hub.explain_diagnostic(&request(&confirmed_config, true, first, context)).await;
+        let result = hub.explain_diagnostic(&request(&confirmed_config, true, first, context), None).await;
         assert!(result.ok, "{result:?}");
         assert_eq!(result.data.unwrap().root_cause, "cause");
         server.await.unwrap();
-        let reused = hub.explain_diagnostic(&request(&confirmed_config, true, first, context)).await;
+        let reused = hub.explain_diagnostic(&request(&confirmed_config, true, first, context), None).await;
         assert_ne!(reused.needs_confirmation.unwrap().confirm_token.as_deref(), first);
         let trace = hub.traces().remove(0);
         assert!(trace.is_remote);
@@ -2312,4 +2312,113 @@ WAIT"#,
         server.await.unwrap();
     }
 
+
+    async fn reply_status(mut socket: TcpStream, status: &str, extra_headers: &str, body: &str) {
+        let response = format!("HTTP/1.1 {status}
+Content-Type: application/json
+{extra_headers}Content-Length: {}
+Connection: close
+
+{body}", body.len());
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    fn feature_request<'a>(config: &'a LlmConfig, id: &'a str, feature: &'static str, context: &'a str) -> AiRequest<'a> {
+        AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false, config, id, feature, epoch: 1,
+            allow_remote: false, confirm_token: None, context, redact: &[] }
+    }
+
+    #[tokio::test]
+    async fn explain_diagnostic_uses_ui_language_and_reports_json_mode_fallback() {
+        let (listener, mut config) = mock().await;
+        config.api_key = "sk-fallback-secret".into();
+        let hub = AiHub::default();
+        let server = tokio::spawn(async move {
+            let (socket, first) = receive(&listener).await;
+            assert_eq!(first["response_format"]["type"], "json_schema");
+            assert!(first["messages"][0]["content"].as_str().unwrap().contains("in English"));
+            reply_status(socket, "400 Bad Request", "",
+                r#"{"error":{"message":"response_format json_schema is not supported (sk-fallback-secret)"}}"#).await;
+            let (socket, second) = receive(&listener).await;
+            assert!(second.get("response_format").is_none(), "{second}");
+            let instruction = second["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned();
+            assert!(instruction.contains("JSON schema"));
+            let content = json!({"summary":"s", "root_cause":"c", "patch_snippet":"p", "cautions":[]});
+            chat_reply(socket, &format!("```json
+{content}
+```")).await;
+        });
+        let outcome = hub.explain_diagnostic(&feature_request(&config, "diag-en", "explain_diagnostic", "Warn: x"), Some("en")).await;
+        server.await.unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(outcome.data.as_ref().unwrap().root_cause, "c");
+        assert_eq!(outcome.warnings.iter().map(|w| w.code.as_str()).collect::<Vec<_>>(), ["llm.warning.response_format_fallback"]);
+        let trace = hub.traces().remove(0);
+        assert_eq!(trace.warnings, outcome.warnings);
+        let serialized = serde_json::to_string(&(trace, &outcome)).unwrap();
+        assert!(!serialized.contains("sk-fallback-secret"), "{serialized}");
+        assert!(!hub.circuit_status().paused);
+    }
+
+    #[tokio::test]
+    async fn consecutive_transient_failures_open_the_circuit_with_structured_errors() {
+        let (listener, config) = mock().await;
+        let hub = AiHub::default();
+        let server = tokio::spawn(async move {
+            // Three calls, each one attempt plus two immediate (`Retry-After: 0`) retries.
+            for _ in 0..9 {
+                let (socket, _) = receive(&listener).await;
+                reply_status(socket, "503 Service Unavailable", "Retry-After: 0
+", r#"{"error":{"message":"loading"}}"#).await;
+            }
+        });
+        for attempt in 1..=3 {
+            let id = format!("sub-{attempt}");
+            let outcome = hub.stream_text(&feature_request(&config, &id, "translate", "こんにちは"), "Translate", |_| {}).await;
+            assert!(!outcome.ok);
+            let detail = outcome.error_detail.as_ref().expect("structured error detail");
+            assert_eq!(detail.kind, emuera_llm::LlmErrorKind::ServerError);
+            assert_eq!(detail.recovery, Some(emuera_tauri::ui_error::RecoveryAction::Retry));
+            assert_eq!(outcome.circuit_paused, attempt == 3, "attempt {attempt}");
+        }
+        server.await.unwrap();
+        let status = hub.circuit_status();
+        assert!(status.paused);
+        assert_eq!(status.consecutive_failures, 3);
+        let skipped: emuera_tauri::ai::AiCallOutcome<()> = emuera_tauri::commands::circuit_paused_outcome(7, &status);
+        assert!(skipped.circuit_paused && !skipped.ok);
+        let value = serde_json::to_value(&skipped).unwrap();
+        assert_eq!(value["error_detail"]["message"]["code"], "llm.circuit.paused");
+        assert_eq!(value["error_detail"]["recovery"], "retry");
+        assert!(value["warnings"].as_array().unwrap().is_empty());
+        assert!(!hub.reset_circuit().paused);
+        assert!(hub.traces().iter().all(|trace| trace.error_detail.is_some()));
+    }
+
+    #[test]
+    fn llm_memory_sidecar_failures_surface_as_warnings() {
+        let (game, host, _) = script_host("SAVEDATA 0, \"t\"
+LOADDATA 0
+WAIT
+@SHOW_SHOP
+WAIT");
+        for dir in [game.0.join("save00.sav.llm_mem.json"), game.0.join("sav").join("save00.sav.llm_mem.json")] {
+            fs::create_dir_all(dir.join("blocker")).unwrap();
+        }
+        let hub = AiHub::default();
+        let dir = game.0.clone();
+        host.call(move |session| {
+            session.set_llm_enabled(true);
+            Ok(session.load_game(dir, None, false))
+        }).unwrap();
+        let warnings = emuera_tauri::commands::take_llm_warnings_with_host(&host, &hub).unwrap();
+        let codes: Vec<_> = warnings.iter().map(|w| w.code.as_str()).collect();
+        assert!(codes.contains(&"llm.memory.save_failed"), "{warnings:?}");
+        assert!(codes.contains(&"llm.memory.load_failed"), "{warnings:?}");
+        assert!(warnings.iter().all(|w| w.params[0].ends_with("save00.sav.llm_mem.json") && !w.fallback_ja.is_empty()));
+        assert!(emuera_tauri::commands::take_llm_warnings_with_host(&host, &hub).unwrap().is_empty(), "drained once");
+        let summary = hub.warning_summary();
+        assert_eq!(summary.total, warnings.len());
+        assert!(summary.groups.iter().all(|group| group.source == "llm_memory"));
+    }
 }

@@ -1,6 +1,8 @@
 // ai-panel.mjs — AI drawer, live subtitle, choice filter, term explanation, story bookmarks, and LLM status chip.
 
-import { showRemoteConfirmDialog } from "./dialogs.mjs";
+import { showRemoteConfirmDialog, showLlmDialog } from "./dialogs.mjs";
+import { renderCircuitBanner, renderErrorBanner, renderWarningBadges } from "./dialogs-llm.mjs";
+import { currentLanguage } from "./i18n.mjs";
 import { isLoopbackUrl, isUnsafeForAiAuto, nextRequestId, callWithRemoteConfirm } from "./ui.mjs";
 
 function canSendAutoSubtitle(config) {
@@ -113,6 +115,61 @@ export function createAiPanel({
   let lastSubtitleAttempt = null;
   let aiSnapshot = null;
   let bookmarkRead = 0;
+  // 構造化エラー・警告・サーキットブレーカーの表示領域 (index.html を変えずにドロワー先頭へ追加する)。
+  let circuitPaused = false;
+  let offline = false;
+  let circuitFailures = 0;
+  const noticeHost = doc.createElement("div");
+  noticeHost.className = "ai-notices";
+  const circuitHost = doc.createElement("div");
+  const errorHost = doc.createElement("div");
+  const warningHost = doc.createElement("div");
+  warningHost.className = "llm-warning-badges";
+  noticeHost.append(circuitHost, errorHost, warningHost);
+  drawer.prepend(noticeHost);
+
+  function openLlmSettings(section) {
+    return guarded(() => showLlmDialog({
+      doc, invoke, section,
+      translateNames: (args) => invokeAi("danbooru_translate_names", args),
+      onSaved: (config) => { panel.onLlmConfigSaved(config); toast("LLM 接続設定を保存しました", 3000); },
+      onError: (e) => toast(String(e), 10000),
+    }));
+  }
+
+  function drawCircuit() {
+    renderCircuitBanner(doc, circuitHost, { paused: circuitPaused, offline, failures: circuitFailures }, resumeOnline);
+  }
+
+  async function resumeOnline() {
+    if (circuitPaused) {
+      try { await invoke("reset_llm_circuit", {}); }
+      catch (e) { toast(String(e?.message ?? e)); return; }
+    }
+    circuitPaused = offline = false;
+    circuitFailures = 0;
+    lastSubtitleAttempt = null;
+    drawCircuit();
+    errorHost.replaceChildren();
+    maybeTranslate();
+  }
+
+  function goOffline() {
+    offline = true;
+    cancelAi("subtitle");
+    drawCircuit();
+  }
+
+  /** Shows the structured error banner of a failed outcome with its 1-click recovery buttons. */
+  function showErrorBanner(result, retry, host = errorHost) {
+    return renderErrorBanner(doc, host, result, {
+      retry,
+      open_llm_settings: () => openLlmSettings(),
+      refresh_models: () => openLlmSettings("models"),
+      switch_offline: goOffline,
+      open_comfy_settings: () => openLlmSettings("comfyui"),
+    });
+  }
 
   function aiStatus(message) {
     $("ai-status").textContent = message;
@@ -145,7 +202,8 @@ export function createAiPanel({
     aiStatus(aiRequests.size ? "実行中" : "中断しました");
   }
 
-  async function runAi(channel, command, feature, args, { output, automatic, onData } = {}) {
+  async function runAi(channel, command, feature, args, options = {}) {
+    const { output, automatic, onData, onError } = options;
     cancelAi(channel);
     const request = { id: nextRequestId(feature ?? command), feature, output, abort: new AbortController() };
     aiRequests.set(channel, request);
@@ -162,9 +220,26 @@ export function createAiPanel({
       }
       if (result.blocked_remote) throw new Error("ローカル限定設定により外部送信をブロックしました");
       if (result.needs_confirmation) throw new Error("字幕の外部送信には設定画面での許可が必要です");
-      if (!result.ok) throw new Error(result.error ?? "AI リクエストに失敗しました");
+      renderWarningBadges(doc, warningHost, result.warnings);
+      if (typeof result.circuit_paused === "boolean" && result.circuit_paused !== circuitPaused) {
+        circuitPaused = result.circuit_paused;
+        if (circuitPaused) cancelAi("subtitle");
+        drawCircuit();
+      }
+      if (!result.ok) {
+        if (result.error_detail) {
+          if (result.circuit_paused && channel === "subtitle") circuitFailures = Number(result.error_detail.message?.params?.[0]) || circuitFailures;
+          const retry = () => runAi(channel, command, feature, args, options);
+          const handled = onError?.(result.error_detail, result, (host) => showErrorBanner(result, retry, host));
+          if (!handled) showErrorBanner(result, retry);
+          if (circuitPaused) drawCircuit();
+        }
+        throw new Error(result.error ?? "AI リクエストに失敗しました");
+      }
+      errorHost.replaceChildren();
       onData?.(result.data, result);
       if (result.fallback_used) statusMessage = "完了（代替処理）";
+      if (result.warnings?.length) statusMessage = statusMessage === "完了" ? "完了（警告あり）" : statusMessage;
     } catch (e) {
       if (request.abort.signal.aborted) return;
       statusMessage = "エラー";
@@ -225,7 +300,7 @@ export function createAiPanel({
 
   function maybeTranslate() {
     const state = getState();
-    if (!liveSubtitle || !canAutoSubtitle(state, aiConfig) || aiRequests.has("subtitle")) return;
+    if (!liveSubtitle || circuitPaused || offline || !canAutoSubtitle(state, aiConfig) || aiRequests.has("subtitle")) return;
     const consoleState = state.console;
     const plainText = plainLog();
     const count = plainText ? plainText.split("\n").length : 0;
@@ -401,7 +476,7 @@ export function createAiPanel({
       card.open = true;
       result.replaceChildren();
       await runAi(d, "explain_diagnostic", "explain_diagnostic", {
-        level: d.level, message: d.message, position: d.position ?? null,
+        level: d.level, message: d.message, position: d.position ?? null, ui_lang: currentLanguage(),
       }, {
         output: feedback,
         onData: (data) => {
@@ -432,7 +507,7 @@ export function createAiPanel({
 
   syncChoiceFilter();
 
-  return {
+  const panel = {
     invokeAi,
     cancelAi,
     runAi,
@@ -481,5 +556,12 @@ export function createAiPanel({
     containsTarget(target) {
       return drawer.contains(target) || target === selectionChip;
     },
+    /** Circuit-breaker / offline state of background requests (for tests and the status bar). */
+    llmPauseState() {
+      return { circuitPaused, offline, failures: circuitFailures };
+    },
+    resumeOnline,
+    showErrorBanner,
   };
+  return panel;
 }

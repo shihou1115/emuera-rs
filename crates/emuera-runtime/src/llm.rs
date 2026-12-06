@@ -258,22 +258,36 @@ impl LlmMemoryStore {
         path.into()
     }
 
-    pub fn load_for_sav(sav_path: &Path) -> Self {
-        let mut store = Self::default();
-        if let Ok(file) = fs::File::open(Self::sidecar_path(sav_path))
-            && let Ok(loaded) = serde_json::from_reader::<_, Self>(io::BufReader::new(file.take(1 << 20)))
-        {
-            store.turn = loaded.turn;
-            for entry in loaded.entries {
-                store.add(entry);
-            }
-            for (thread, turns) in loaded.history {
-                for turn in turns {
-                    store.history_add(&thread, &turn.role, &turn.text);
-                }
+    /// Loads the sidecar of `sav_path`; a missing file reads as empty. Unreadable or malformed
+    /// files are reported instead of being treated as empty.
+    pub fn try_load_for_sav(sav_path: &Path) -> Result<Self, LlmMemoryLoadError> {
+        let path = Self::sidecar_path(sav_path);
+        let file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(LlmMemoryLoadError::Read(error.to_string())),
+        };
+        let loaded = serde_json::from_reader::<_, Self>(io::BufReader::new(file.take(1 << 20)))
+            .map_err(|error| if error.is_io() {
+                LlmMemoryLoadError::Read(error.to_string())
+            } else {
+                LlmMemoryLoadError::Parse(error.to_string())
+            })?;
+        let mut store = Self { turn: loaded.turn, ..Self::default() };
+        for entry in loaded.entries {
+            store.add(entry);
+        }
+        for (thread, turns) in loaded.history {
+            for turn in turns {
+                store.history_add(&thread, &turn.role, &turn.text);
             }
         }
-        store
+        Ok(store)
+    }
+
+    /// Like [`Self::try_load_for_sav`], reading failures as an empty store.
+    pub fn load_for_sav(sav_path: &Path) -> Self {
+        Self::try_load_for_sav(sav_path).unwrap_or_default()
     }
 
     pub fn save_for_sav(&self, sav_path: &Path, llm_enabled: bool) -> Result<(), EmueraError> {
@@ -318,6 +332,28 @@ impl LlmMemoryStore {
         }
     }
 }
+
+/// Why a `<sav>.llm_mem.json` sidecar could not be loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LlmMemoryLoadError {
+    Read(String),
+    Parse(String),
+}
+
+/// A non-fatal LLM sidecar problem the host must show (the game keeps running).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LlmRuntimeWarning {
+    /// Stable localization key: `llm.memory.load_failed` / `llm.memory.parse_failed` / `llm.memory.save_failed`.
+    pub code: &'static str,
+    /// The sidecar file concerned.
+    pub path: PathBuf,
+    pub detail: String,
+    /// Japanese fallback text.
+    pub message: String,
+}
+
+/// Warnings kept until the host takes them (older ones are dropped beyond this).
+const MAX_RUNTIME_WARNINGS: usize = 32;
 
 pub fn build_chara_brief(game: &RuntimeGame, chara_idx: i64) -> String {
     emuera_script::format_chara_brief(&game.constant, &game.var_data, chara_idx)
@@ -409,6 +445,8 @@ pub(crate) struct LlmRuntimeState {
     pub last_json: BTreeMap<String, LlmJsonValue>,
     pub memory: LlmMemoryStore,
     pub stream_printed: bool,
+    /// Sidecar I/O problems not yet taken by the host (see [`Self::take_warnings`]).
+    pub warnings: Vec<LlmRuntimeWarning>,
 }
 
 impl LlmRuntimeState {
@@ -422,11 +460,112 @@ impl LlmRuntimeState {
     pub(crate) fn save_memory(&mut self, path: &Path) {
         if let Err(error) = self.memory.save_for_sav(path, true) {
             self.last_error = error.to_string();
+            let sidecar = LlmMemoryStore::sidecar_path(path);
+            let message = format!("LLM メモリ ({}) を保存できませんでした: {error}", sidecar.display());
+            self.push_warning(LlmRuntimeWarning { code: "llm.memory.save_failed", path: sidecar, detail: error.to_string(), message });
         }
     }
 
     pub fn load_memory(&mut self, path: &Path, enabled: bool) {
         self.clear_transient();
-        self.memory = if enabled { LlmMemoryStore::load_for_sav(path) } else { LlmMemoryStore::default() };
+        if !enabled {
+            self.memory = LlmMemoryStore::default();
+            return;
+        }
+        self.memory = match LlmMemoryStore::try_load_for_sav(path) {
+            Ok(store) => store,
+            Err(error) => {
+                let sidecar = LlmMemoryStore::sidecar_path(path);
+                let (code, detail, message) = match error {
+                    LlmMemoryLoadError::Read(detail) => ("llm.memory.load_failed", detail.clone(),
+                        format!("LLM メモリ ({}) を読み込めませんでした: {detail}", sidecar.display())),
+                    LlmMemoryLoadError::Parse(detail) => ("llm.memory.parse_failed", detail.clone(),
+                        format!("LLM メモリ ({}) が壊れているため空の状態で開始しました（次回セーブで上書きされます）: {detail}", sidecar.display())),
+                };
+                self.last_error.clone_from(&message);
+                self.push_warning(LlmRuntimeWarning { code, path: sidecar, detail, message });
+                LlmMemoryStore::default()
+            }
+        };
+    }
+
+    fn push_warning(&mut self, warning: LlmRuntimeWarning) {
+        if self.warnings.len() >= MAX_RUNTIME_WARNINGS {
+            self.warnings.remove(0);
+        }
+        self.warnings.push(warning);
+    }
+
+    /// Drains the sidecar warnings raised since the previous call.
+    pub fn take_warnings(&mut self) -> Vec<LlmRuntimeWarning> {
+        std::mem::take(&mut self.warnings)
+    }
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(tag: &str) -> TempDir {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "emuera-llm-warn-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    #[test]
+    fn corrupt_sidecar_is_reported_instead_of_silently_emptied() {
+        let dir = temp_dir("parse");
+        let sav = dir.0.join("save00.sav");
+        fs::write(LlmMemoryStore::sidecar_path(&sav), "{ not json").unwrap();
+        assert!(matches!(LlmMemoryStore::try_load_for_sav(&sav), Err(LlmMemoryLoadError::Parse(_))));
+        let mut state = LlmRuntimeState::default();
+        state.load_memory(&sav, true);
+        assert!(state.memory.entries().is_empty());
+        let warnings = state.take_warnings();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "llm.memory.parse_failed");
+        assert_eq!(warnings[0].path, LlmMemoryStore::sidecar_path(&sav));
+        assert!(warnings[0].message.contains("壊れて"));
+        assert!(!state.last_error.is_empty());
+        assert!(state.take_warnings().is_empty(), "warnings are drained once");
+    }
+
+    #[test]
+    fn missing_sidecar_is_not_a_warning_and_disabled_llm_skips_loading() {
+        let dir = temp_dir("missing");
+        let sav = dir.0.join("save01.sav");
+        let mut state = LlmRuntimeState::default();
+        state.load_memory(&sav, true);
+        assert!(state.take_warnings().is_empty());
+        fs::write(LlmMemoryStore::sidecar_path(&sav), "garbage").unwrap();
+        state.load_memory(&sav, false);
+        assert!(state.take_warnings().is_empty());
+    }
+
+    #[test]
+    fn save_failure_is_reported_and_warnings_are_bounded() {
+        let dir = temp_dir("save");
+        // The sidecar path is a directory, so the atomic rename fails.
+        let sav = dir.0.join("save02.sav");
+        fs::create_dir_all(LlmMemoryStore::sidecar_path(&sav).join("blocker")).unwrap();
+        let mut state = LlmRuntimeState::default();
+        state.memory.remember("k".into(), "v".into(), 1);
+        for _ in 0..(MAX_RUNTIME_WARNINGS + 3) {
+            state.save_memory(&sav);
+        }
+        let warnings = state.take_warnings();
+        assert_eq!(warnings.len(), MAX_RUNTIME_WARNINGS);
+        assert!(warnings.iter().all(|w| w.code == "llm.memory.save_failed"));
     }
 }

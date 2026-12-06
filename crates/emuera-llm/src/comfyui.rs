@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    CancelToken, LlmError, RemotePolicy, SendDecision,
+    CancelToken, LlmError, LlmErrorKind, RemotePolicy, SendDecision,
     client::{extract_content, shared_http_client},
     config::{is_loopback_url, normalize_http_url},
     policy::evaluate_send_policy_for,
@@ -1673,7 +1673,7 @@ impl ComfyUiClient {
         {
             return Err(LlmError::Api {
                 status: 400,
-                message: self.sanitize_text(&format!("ノードエラー: {}", queued["node_errors"])),
+                message: self.sanitize_text(&format!("ComfyUI ノードエラー: {}", queued["node_errors"])),
             });
         }
         let prompt_id = queued
@@ -1877,6 +1877,37 @@ fn extract_object_info_choices(parsed: &Value, node_name: &str, field: &str) -> 
         .iter()
         .filter_map(|item| item.as_str().map(str::to_owned))
         .collect()
+}
+
+/// Classifies a ComfyUI failure: timeout, connection refused, a missing model / custom node
+/// (`value_not_in_list`, unknown `class_type`, …) or another API error.
+pub fn classify_comfy_error(err: &LlmError) -> LlmErrorKind {
+    let kind = err.kind();
+    let message = match err {
+        LlmError::Api { message, .. } | LlmError::InvalidConfig(message) | LlmError::Parse(message) => message,
+        _ => return kind,
+    };
+    if matches!(kind, LlmErrorKind::Timeout | LlmErrorKind::Unauthorized | LlmErrorKind::RateLimited) {
+        return kind;
+    }
+    if is_comfy_missing_resource(message) {
+        LlmErrorKind::ModelNotFound
+    } else {
+        kind
+    }
+}
+
+fn is_comfy_missing_resource(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("value_not_in_list")
+        || lower.contains("value not in list")
+        || lower.contains("not in list")
+        || (lower.contains("node") && (lower.contains("does not exist") || lower.contains("not found")))
+        || lower.contains("missing_node_type")
+        || lower.contains("cannot execute because")
+        || lower.contains("unknown class_type")
+        || (lower.contains("model") && lower.contains("not found"))
+        || message.contains("見つかりません")
 }
 
 fn decorate_comfy_error(msg: String) -> String {
@@ -2340,5 +2371,23 @@ mod tests {
         assert!(!video.matched);
         assert_eq!(video.family, "video");
         assert!(!video.warnings.is_empty());
+    }
+
+    #[test]
+    fn classify_comfy_error_separates_timeout_refused_missing_and_api() {
+        let cases = [
+            (LlmError::Http("ComfyUI の画像生成がタイムアウトしました".into()), LlmErrorKind::Timeout),
+            (LlmError::Http("error sending request: tcp connect error: connection refused (os error 10061)".into()), LlmErrorKind::ConnectionRefused),
+            (LlmError::Api { status: 400, message: "ComfyUI ノードエラー: {\"4\":{\"errors\":[{\"type\":\"value_not_in_list\"}]}}".into() }, LlmErrorKind::ModelNotFound),
+            (LlmError::Api { status: 400, message: "Cannot execute because node FooLoader does not exist.".into() }, LlmErrorKind::ModelNotFound),
+            (LlmError::InvalidConfig("ComfyUI のチェックポイントが見つかりません".into()), LlmErrorKind::ModelNotFound),
+            (LlmError::Api { status: 500, message: "CUDA out of memory".into() }, LlmErrorKind::ServerError),
+            (LlmError::Api { status: 400, message: "prompt has no outputs".into() }, LlmErrorKind::Api),
+            (LlmError::Api { status: 401, message: "unauthorized: model not found".into() }, LlmErrorKind::Unauthorized),
+            (LlmError::Cancelled, LlmErrorKind::Cancelled),
+        ];
+        for (err, expected) in cases {
+            assert_eq!(classify_comfy_error(&err), expected, "{err:?}");
+        }
     }
 }

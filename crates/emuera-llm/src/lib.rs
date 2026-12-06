@@ -11,13 +11,13 @@ pub use danbooru::{
     DanbooruTranslation, NAME_TRANSLATION_INSTRUCTION, exact_candidate, kana_to_romaji, normalize_tag, title_copyright, translated_candidate, select_appearance_tags, tag_to_prompt,
 };
 pub use client::{
-    ChatMessage, ChatRequest, ChatResponse, ChatRole, ChatUsage, ConnectionTestResult, LlmClient,
-    LlmError, LlmErrorKind, ModelInfo,
+    ChatMessage, ChatRequest, ChatResponse, ChatResult, ChatRole, ChatUsage, ConnectionTestResult, LlmClient,
+    LlmError, LlmErrorKind, LlmWarning, LlmWarningKind, ModelInfo,
 };
 pub use comfyui::{
     ComfyConnectionTestResult, ComfyGenerateRequest, ComfyGeneratedImage, ComfyLatentType,
     ComfyLoaderMode, ComfyModelCatalog, ComfyPresetSuggestion, ComfyProgress, ComfyUiClient,
-    ComfyUiConfig, MAX_COMFY_IMAGE_BYTES, build_workflow_prompt, compose_prompts,
+    ComfyUiConfig, MAX_COMFY_IMAGE_BYTES, build_workflow_prompt, classify_comfy_error, compose_prompts,
     evaluate_comfyui_send_policy, needs_external_components, resolve_seed, suggest_comfy_preset,
 };
 pub use comfy_prompt::{
@@ -37,4 +37,4 @@ pub use embeddings::{EmbeddingRequest, EmbeddingResponse, cosine_similarity, key
 pub use policy::{SendDecision, bounded_history, estimate_tokens, evaluate_send_policy, sanitize_for_prompt, trim_head_to_token_budget, trim_to_token_budget, wrap_untrusted};
 pub use scheduler::{CancelToken, LlmPermit, LlmPriority, LlmScheduler, RequestRegistry};
 pub use stream::StreamChunk;
-pub use structured::{ResponseFormat, StructuredResponse};
+pub use structured::{ResponseFormat, StructuredResponse, parse_json_lenient};

@@ -1,4 +1,5 @@
-use emuera_llm::{LlmError, LlmErrorKind};
+use emuera_llm::{LlmError, LlmErrorKind, LlmWarning, LlmWarningKind, classify_comfy_error};
+use emuera_runtime::llm::LlmRuntimeWarning;
 use serde::{Deserialize, Serialize};
 
 /// Structured UI message with a localization key, template parameters, and Japanese fallback text.
@@ -66,6 +67,7 @@ fn raw_detail(err: &LlmError) -> String {
         | LlmError::Parse(s)
         | LlmError::Io(s) => s.clone(),
         LlmError::Api { status, message } => format!("HTTP {status}: {message}"),
+        LlmError::EmptyContent { .. } => err.to_string(),
     }
 }
 
@@ -209,6 +211,161 @@ pub fn classify_llm_error(err: &LlmError) -> UiErrorDetail {
         recovery,
         retryable,
     }
+}
+
+/// Maps a ComfyUI failure into a [`UiErrorDetail`]: timeouts suggest a retry, while refused
+/// connections, missing models / custom nodes and API errors open the ComfyUI settings.
+pub fn classify_comfy_error_detail(err: &LlmError) -> UiErrorDetail {
+    let kind = classify_comfy_error(err);
+    if matches!(kind, LlmErrorKind::Cancelled | LlmErrorKind::Preempted) {
+        return classify_llm_error(err);
+    }
+    let detail = raw_detail(err);
+    let (code, fallback, recovery) = match kind {
+        LlmErrorKind::Timeout => ("comfy.error.timeout",
+            format!("ComfyUI の画像生成がタイムアウトしました（タイムアウト秒数や生成ステップ数を確認してください）: {detail}"),
+            RecoveryAction::Retry),
+        LlmErrorKind::ConnectionRefused => ("comfy.error.connection_refused",
+            format!("ComfyUI に接続できませんでした（ComfyUI の起動状況と URL を確認してください）: {detail}"),
+            RecoveryAction::OpenComfySettings),
+        LlmErrorKind::ModelNotFound => ("comfy.error.missing_model",
+            format!("ComfyUI のモデルまたはカスタムノードが見つかりません（ComfyUI 設定でモデルを選び直してください）: {detail}"),
+            RecoveryAction::OpenComfySettings),
+        LlmErrorKind::ServerError | LlmErrorKind::Http | LlmErrorKind::RateLimited => ("comfy.error.server_error",
+            format!("ComfyUI でエラーが発生しました: {detail}"), RecoveryAction::Retry),
+        _ => ("comfy.error.api", format!("ComfyUI のリクエストに失敗しました: {detail}"), RecoveryAction::OpenComfySettings),
+    };
+    UiErrorDetail {
+        kind,
+        message: UiMessage::new(code, vec![detail], fallback),
+        recovery: Some(recovery),
+        retryable: matches!(kind, LlmErrorKind::Timeout | LlmErrorKind::ConnectionRefused
+            | LlmErrorKind::ServerError | LlmErrorKind::RateLimited | LlmErrorKind::Http),
+    }
+}
+
+/// Localizable message for a non-fatal [`LlmWarning`].
+pub fn llm_warning_message(warning: &LlmWarning) -> UiMessage {
+    let code = match warning.kind {
+        LlmWarningKind::ResponseFormatFallback => "llm.warning.response_format_fallback",
+        LlmWarningKind::OutputTruncated => "llm.warning.output_truncated",
+        LlmWarningKind::Retried => "llm.warning.retried",
+        LlmWarningKind::SchemaRepair => "llm.warning.schema_repair",
+    };
+    UiMessage::new(code, vec![warning.message.clone()], warning.message.clone())
+}
+
+/// Warning shown when the prompt context was cut to fit the token budget.
+pub fn context_truncated_message(feature: &str, budget_tokens: usize) -> UiMessage {
+    UiMessage::new(
+        "llm.warning.context_truncated",
+        vec![feature.to_owned(), budget_tokens.to_string()],
+        format!("送信する文脈がトークン上限（{budget_tokens} トークン）を超えたため一部を省略しました（{feature}）"),
+    )
+}
+
+/// Localizable message for a `.llm_mem.json` load / parse / save failure.
+pub fn runtime_warning_message(warning: &LlmRuntimeWarning) -> UiMessage {
+    UiMessage::new(
+        warning.code,
+        vec![warning.path.display().to_string(), warning.detail.clone()],
+        warning.message.clone(),
+    )
+}
+
+/// Supported UI languages for AI explanations: `(code, language name for the prompt)`.
+/// Unknown or missing tags fall back to Japanese.
+pub fn explanation_language(ui_lang: Option<&str>) -> (&'static str, &'static str) {
+    let tag = ui_lang.unwrap_or_default().trim().replace('_', "-").to_ascii_lowercase();
+    match tag.as_str() {
+        "en" | "en-us" | "en-gb" => ("en", "English"),
+        "zh-cn" | "zh" | "zh-hans" | "zh-sg" => ("zh-CN", "Simplified Chinese"),
+        "zh-tw" | "zh-hant" | "zh-hk" => ("zh-TW", "Traditional Chinese"),
+        "ko" | "ko-kr" => ("ko", "Korean"),
+        _ => ("ja", "Japanese"),
+    }
+}
+
+/// One warning or diagnostic to summarize.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarningInput {
+    pub level: String,
+    pub message: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub position: Option<String>,
+}
+
+/// Identical or repeated warnings folded into one row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarningGroup {
+    /// Grouping key: level, source and the message with numbers replaced by `#`.
+    pub key: String,
+    pub level: String,
+    pub source: String,
+    /// The first message of the group, verbatim.
+    pub sample: String,
+    pub count: usize,
+    /// Distinct positions (at most [`MAX_GROUP_POSITIONS`]).
+    pub positions: Vec<String>,
+}
+
+pub const MAX_GROUP_POSITIONS: usize = 5;
+
+fn normalize_warning_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_digits = false;
+    let mut in_space = false;
+    for ch in text.trim().chars() {
+        if ch.is_ascii_digit() {
+            if !in_digits {
+                out.push('#');
+            }
+            in_digits = true;
+            in_space = false;
+        } else if ch.is_whitespace() {
+            if !in_space {
+                out.push(' ');
+            }
+            in_space = true;
+            in_digits = false;
+        } else {
+            out.push(ch);
+            in_digits = false;
+            in_space = false;
+        }
+    }
+    out
+}
+
+/// Groups identical / repeated warnings (numbers such as line numbers or counts are ignored),
+/// most frequent first, keeping first-seen order between equal counts.
+pub fn group_warnings(items: &[WarningInput]) -> Vec<WarningGroup> {
+    let mut groups: Vec<WarningGroup> = Vec::new();
+    for item in items {
+        let source = item.source.clone().unwrap_or_default();
+        let key = format!("{}|{}|{}", item.level, source, normalize_warning_text(&item.message));
+        let index = match groups.iter().position(|group| group.key == key) {
+            Some(index) => index,
+            None => {
+                groups.push(WarningGroup {
+                    key, level: item.level.clone(), source, sample: item.message.trim().to_owned(), count: 0, positions: Vec::new(),
+                });
+                groups.len() - 1
+            }
+        };
+        let group = &mut groups[index];
+        group.count += 1;
+        if let Some(position) = item.position.as_deref().map(str::trim).filter(|p| !p.is_empty())
+            && group.positions.len() < MAX_GROUP_POSITIONS
+            && !group.positions.iter().any(|p| p == position)
+        {
+            group.positions.push(position.to_owned());
+        }
+    }
+    groups.sort_by_key(|group| std::cmp::Reverse(group.count));
+    groups
 }
 
 #[cfg(test)]
@@ -420,5 +577,75 @@ mod tests {
 
         let offline_value = serde_json::to_value(RecoveryAction::SwitchOffline).unwrap();
         assert_eq!(offline_value, "switch_offline");
+    }
+
+    #[test]
+    fn empty_content_variant_maps_to_empty_content_detail() {
+        let detail = classify_llm_error(&LlmError::EmptyContent { finish_reason: Some("length".into()), reasoning_chars: 40 });
+        assert_eq!(detail.kind, LlmErrorKind::EmptyContent);
+        assert_eq!(detail.recovery, Some(RecoveryAction::OpenLlmSettings));
+        assert!(detail.message.params[0].contains("finish_reason=length"));
+    }
+
+    #[test]
+    fn comfy_errors_get_comfy_codes_and_recovery() {
+        let cases = [
+            (LlmError::Http("ComfyUI の画像生成がタイムアウトしました".into()), "comfy.error.timeout", RecoveryAction::Retry, true),
+            (LlmError::Http("tcp connect error: connection refused".into()), "comfy.error.connection_refused", RecoveryAction::OpenComfySettings, true),
+            (LlmError::Api { status: 400, message: "ComfyUI ノードエラー: value_not_in_list ckpt_name".into() }, "comfy.error.missing_model", RecoveryAction::OpenComfySettings, false),
+            (LlmError::Api { status: 500, message: "CUDA out of memory".into() }, "comfy.error.server_error", RecoveryAction::Retry, true),
+            (LlmError::Api { status: 400, message: "prompt has no outputs".into() }, "comfy.error.api", RecoveryAction::OpenComfySettings, false),
+        ];
+        for (err, code, recovery, retryable) in cases {
+            let detail = classify_comfy_error_detail(&err);
+            assert_eq!(detail.message.code, code, "{err:?}");
+            assert_eq!(detail.recovery, Some(recovery), "{err:?}");
+            assert_eq!(detail.retryable, retryable, "{err:?}");
+        }
+        assert_eq!(classify_comfy_error_detail(&LlmError::Cancelled).message.code, "llm.error.cancelled");
+    }
+
+    #[test]
+    fn warnings_map_to_stable_codes() {
+        let warning = LlmWarning::new(LlmWarningKind::ResponseFormatFallback, "fallback");
+        assert_eq!(llm_warning_message(&warning).code, "llm.warning.response_format_fallback");
+        assert_eq!(llm_warning_message(&LlmWarning::new(LlmWarningKind::OutputTruncated, "t")).code, "llm.warning.output_truncated");
+        let truncated = context_truncated_message("translate", 4096);
+        assert_eq!(truncated.params, ["translate", "4096"]);
+        let runtime = runtime_warning_message(&LlmRuntimeWarning {
+            code: "llm.memory.parse_failed", path: "a/save00.sav.llm_mem.json".into(), detail: "EOF".into(), message: "壊れています".into(),
+        });
+        assert_eq!(runtime.code, "llm.memory.parse_failed");
+        assert_eq!(runtime.params[1], "EOF");
+        assert_eq!(runtime.fallback_ja, "壊れています");
+    }
+
+    #[test]
+    fn explanation_language_supports_five_languages_and_defaults_to_japanese() {
+        assert_eq!(explanation_language(None), ("ja", "Japanese"));
+        assert_eq!(explanation_language(Some("EN-us")), ("en", "English"));
+        assert_eq!(explanation_language(Some("zh-CN")), ("zh-CN", "Simplified Chinese"));
+        assert_eq!(explanation_language(Some("zh_TW")), ("zh-TW", "Traditional Chinese"));
+        assert_eq!(explanation_language(Some("ko")), ("ko", "Korean"));
+        assert_eq!(explanation_language(Some("fr")), ("ja", "Japanese"));
+    }
+
+    #[test]
+    fn group_warnings_folds_repeats_ignoring_numbers() {
+        let item = |level: &str, message: &str, position: Option<&str>| WarningInput {
+            level: level.into(), message: message.into(), source: None, position: position.map(str::to_owned),
+        };
+        let groups = group_warnings(&[
+            item("Warn", "未定義の変数 A:1", Some("A.ERB:10")),
+            item("Error", "構文エラー", None),
+            item("Warn", "未定義の変数 A:2", Some("A.ERB:12")),
+            item("Warn", "未定義の変数  A:30", Some("A.ERB:10")),
+        ]);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].count, 3);
+        assert_eq!(groups[0].sample, "未定義の変数 A:1");
+        assert_eq!(groups[0].positions, ["A.ERB:10", "A.ERB:12"]);
+        assert_eq!(groups[1].level, "Error");
+        assert!(group_warnings(&[]).is_empty());
     }
 }
