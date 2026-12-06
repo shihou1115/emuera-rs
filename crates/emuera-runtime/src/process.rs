@@ -980,10 +980,12 @@ impl RuntimeMethodInvoker<'_> {
                 let (name, size) = image.font.clone()
                     .unwrap_or_else(|| (env.config.font_name.clone(), env.config.font_size));
                 let style = image.font_style;
+                let pen = image.pen;
                 let color = image.brush.unwrap_or(0xff00_0000 | env.config.fore_color.to_packed_i64() as u32);
                 let Some(font) = contents.fonts.resolve(&name) else { return Ok(0) };
                 if let Some(bitmap) = contents.graphics_mut(id).bitmap_mut() {
-                    emuera_content::draw_text(bitmap, &font, &text, x, y, size as f32, style, color);
+                    let outline = pen.map(|(c, w)| (c, i64::from(w)));
+                    emuera_content::draw_text_outlined(bitmap, &font, &text, x, y, size as f32, style, color, outline);
                 }
                 Ok(1)
             }

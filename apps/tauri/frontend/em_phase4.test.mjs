@@ -407,3 +407,63 @@ test("createLineRenderer.updateTicks refreshes only sprites in rows inside the v
   r.updateTicks({ tickMs: 400 });
   assert.ok(rows.every((row) => row.img.src.includes("t=400")));
 });
+
+
+// ---------------------------------------------------------------------------
+// TOOLTIP_IMG / TOOLTIP_FORMAT rendering (tooltip.mjs)
+// ---------------------------------------------------------------------------
+import { tooltipFormatStyle, parseTooltipParts, renderTooltipContent } from "./tooltip.mjs";
+
+function tipDoc() {
+  const mk = (tag) => {
+    const el = { tag, children: [], style: {}, attrs: {}, _text: null };
+    el.appendChild = (c) => { el.children.push(c); return c; };
+    Object.defineProperty(el, "textContent", {
+      get: () => el._text,
+      set: (v) => { el._text = v; el.children = []; },
+    });
+    return el;
+  };
+  return { createElement: mk, createTextNode: (text) => ({ tag: "#text", text }) };
+}
+
+test("tooltipFormatStyle maps TextFormatFlags alignment and single-line", () => {
+  assert.deepEqual(tooltipFormatStyle(0), { textAlign: "left", whiteSpace: "pre-wrap" });
+  assert.equal(tooltipFormatStyle(1).textAlign, "center");
+  assert.equal(tooltipFormatStyle(2).textAlign, "right");
+  assert.equal(tooltipFormatStyle(0x20 | 1).whiteSpace, "pre");
+  assert.equal(tooltipFormatStyle(NaN).textAlign, "left");
+});
+
+test("parseTooltipParts splits text, br and img; clamps sizes; ignores src-less img", () => {
+  const parts = parseTooltipParts("a<br>b<img src='face' width=32 height=\"9999\">c<img width=5>");
+  assert.deepEqual(parts.map((p) => p.kind), ["text", "br", "text", "img", "text", "text"]);
+  assert.deepEqual(parts[3], { kind: "img", src: "face", width: 32, height: 2048 });
+  assert.equal(parts[5].text, "<img width=5>");
+});
+
+test("renderTooltipContent builds DOM nodes and never injects markup", () => {
+  const doc = tipDoc();
+  const el = doc.createElement("div");
+  const evil = "<script>alert(1)</script><img src='x\" onerror=\"y'>";
+  const parts = renderTooltipContent(doc, el, evil, { custom: true, img_mode: true, format: 1 }, { assetBaseUrl: "emuera://a", assetVersion: 3 });
+  assert.equal(el.style.textAlign, "center");
+  assert.equal(el.children[0].text, "<script>alert(1)</script>");
+  const img = el.children[1];
+  assert.equal(img.tag, "img");
+  assert.ok(img.src.startsWith("emuera://a/sprite/"));
+  assert.ok(!img.src.includes('"'));
+  assert.equal(img.onerror, undefined);
+  assert.equal(parts.length, 2);
+});
+
+test("renderTooltipContent is plain text when TOOLTIP_IMG is off or custom is off", () => {
+  const doc = tipDoc();
+  const el = doc.createElement("div");
+  renderTooltipContent(doc, el, "<img src='a'>", { custom: true, img_mode: false, format: 2 });
+  assert.equal(el.textContent, "<img src='a'>");
+  assert.equal(el.style.textAlign, "right");
+  renderTooltipContent(doc, el, "<img src='a'>", { custom: false, img_mode: true, format: 2 });
+  assert.equal(el.textContent, "<img src='a'>");
+  assert.equal(el.style.textAlign, "left");
+});

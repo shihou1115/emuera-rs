@@ -207,3 +207,25 @@ test("unknown commands and StopSound with nothing playing do not throw", () => {
   assert.doesNotThrow(() => player.handle(undefined));
   assert.doesNotThrow(() => player.handle("StopSound"));
 });
+
+
+test("StopSound + StopBgm (reboot events) silence BGM and every SE", () => {
+  const { player, created } = makePlayer();
+  player.handle({ PlayBgm: { file: "bgm.mp3" } });
+  player.handle({ PlaySound: { file: "se.mp3", count: 1 } });
+  assert.equal(created.filter((a) => !a.paused).length, 2);
+  player.handle("StopSound");
+  player.handle("StopBgm");
+  assert.equal(created.filter((a) => !a.paused).length, 0);
+  assert.equal(player.state.bgmFile, null);
+});
+
+test("stopAll (reboot action) stops BGM and SE, and sound still plays afterwards", () => {
+  const { player, created } = makePlayer();
+  player.handle({ PlayBgm: { file: "bgm.mp3" } });
+  player.handle({ PlaySound: { file: "se.mp3", count: 1 } });
+  player.stopAll();
+  assert.equal(created.filter((a) => !a.paused).length, 0);
+  player.handle({ PlaySound: { file: "again.mp3", count: 1 } });
+  assert.equal(created.at(-1).paused, false);
+});
