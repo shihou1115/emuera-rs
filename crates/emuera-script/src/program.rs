@@ -690,18 +690,30 @@ impl EventLabelBucket {
 }
 
 /// Complete loaded & linked ERB program IR (`LabelDictionary.cs` + `ErbLoader.cs`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Program {
     pub labels: Vec<FunctionLabel>,
     pub event_labels: BTreeMap<String, EventLabelBucket>,
     pub non_event_labels: HashMap<String, LabelId>,
     pub overloads: HashMap<String, Vec<LabelId>>,
+    /// Generation counter bumped on hot-reload candidate swap.
+    #[serde(skip)]
+    pub generation: u64,
     /// ENUMFUNC* 用のソート・重複除去済み関数名 (初回参照時に作成)。
     #[serde(skip)]
     pub function_name_cache: FunctionNameCache,
     /// EXISTFUNCTION 用: 関数名 → 最初のラベル (完全一致 / 大文字化)。初回参照時に作成。
     #[serde(skip)]
     pub function_lookup_cache: FunctionLookupCache,
+}
+
+impl PartialEq for Program {
+    fn eq(&self, other: &Self) -> bool {
+        self.labels == other.labels
+            && self.event_labels == other.event_labels
+            && self.non_event_labels == other.non_event_labels
+            && self.overloads == other.overloads
+    }
 }
 
 /// 関数名 → ラベルの索引キャッシュ ([`FunctionNameCache`] と同じく比較・複製では無視)。
@@ -738,6 +750,14 @@ impl PartialEq for FunctionNameCache {
 }
 
 impl Program {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     /// ソート・重複除去済みの関数名 (EM+EE `ENUMFUNCBEGINSWITH` など)。毎回 14k 件を複製・ソートしていたのを一度だけにする。
     /// ラベル順で最初に名前が一致するラベル (`ignore_case` なら大文字化して比較)。
     /// 以前は呼び出しのたびに全ラベルを線形走査していた (EXISTFUNCTION で 1 回 20µs 超)。

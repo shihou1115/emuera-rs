@@ -2,6 +2,7 @@ pub mod ai;
 pub mod commands;
 pub mod diag_analysis;
 pub mod diag_patch;
+pub mod erb_reload;
 pub mod sidecar;
 pub mod recent;
 pub mod session;
