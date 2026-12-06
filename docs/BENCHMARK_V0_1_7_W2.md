@@ -10,7 +10,8 @@ cargo run --release -p emuera-cli -- bench examples/llm-demo --runs 3 --json
 ```
 
 Baseline values are from [v0.1.6 (8f313c9)](BENCHMARK_V0_1_6.md).
-Wave 2 was measured on the Track A branch based on 7caa154. The workload uses
+The quiet Wave 2 sample was measured on post-Wave-2 `master` (`969196f`) with
+zero competing builds. The workload uses
 50 turns and a maximum of 1,000,000 VM steps. Memory is Windows process working
 set in KiB. The sample does not exercise the Tauri DOM or isolate allocations
 for a large cast or an image-heavy scene.
@@ -37,136 +38,41 @@ for a large cast or an image-heavy scene.
 
 ## Comparison
 
-All three runs reached the requested 50 turns with 662 VM steps and zero warnings. In this sample, median elapsed time rose from 6.2631 to 9.4643 ms, while peak working set fell from 13,904 to 13,832 KiB. The release measurement ran on a machine with other build activity. Three short runs provide limited evidence for the overall timing change or the effect of any individual optimization.
+All three quiet runs reached 50 turns with 662 VM steps and zero warnings.
+Compared with v0.1.6, median elapsed time rose by 0.0452 ms and peak working
+set fell by 132 KiB. Three short runs provide limited evidence about overall
+performance or the effect of any individual optimization.
 
-| Timing (ms) | v0.1.6 | Wave 2 | Change |
+| Timing (ms) | v0.1.6 | Quiet Wave 2 | Change |
 |---|---:|---:|---:|
-| load_ms min | 3.6631 | 3.9795 | 0.3164 |
-| load_ms median | 3.6714 | 6.2095 | 2.5381 |
-| load_ms mean | 4.0481 | 5.9397 | 1.8916 |
-| load_ms max | 4.8099 | 7.6302 | 2.8203 |
-| exec_ms min | 2.5710 | 2.5038 | -0.0672 |
-| exec_ms median | 2.6000 | 3.2548 | 0.6548 |
-| exec_ms mean | 2.8306 | 3.5697 | 0.7391 |
-| exec_ms max | 3.3208 | 4.9504 | 1.6296 |
-| total_ms min | 6.2424 | 6.4833 | 0.2409 |
-| total_ms median | 6.2631 | 9.4643 | 3.2012 |
-| total_ms mean | 6.8787 | 9.5094 | 2.6307 |
-| total_ms max | 8.1307 | 12.5806 | 4.4499 |
+| load_ms min | 3.6631 | 3.6106 | -0.0525 |
+| load_ms median | 3.6714 | 3.6735 | 0.0021 |
+| load_ms mean | 4.0481 | 4.0854 | 0.0373 |
+| load_ms max | 4.8099 | 4.9721 | 0.1622 |
+| exec_ms min | 2.5710 | 2.5362 | -0.0348 |
+| exec_ms median | 2.6000 | 2.6348 | 0.0348 |
+| exec_ms mean | 2.8306 | 2.8955 | 0.0649 |
+| exec_ms max | 3.3208 | 3.5155 | 0.1947 |
+| total_ms min | 6.2424 | 6.1468 | -0.0956 |
+| total_ms median | 6.2631 | 6.3083 | 0.0452 |
+| total_ms mean | 6.8787 | 6.9809 | 0.1022 |
+| total_ms max | 8.1307 | 8.4876 | 0.3569 |
 
-| Work and memory | v0.1.6 | Wave 2 | Change |
+| Work and memory | v0.1.6 | Quiet Wave 2 | Change |
 |---|---:|---:|---:|
 | Turns per run | 50 | 50 | 0 |
 | VM steps per run | 662 | 662 | 0 |
-| Mean steps/s | 237150.77 | 200505.53 | -36645.23 |
-| peak_kib | 13904 | 13832 | -72 |
-| current_kib | 9044 | 9092 | 48 |
-| after_load_mean_kib | 12124 | 12177.3333 | 53.3333 |
-| after_load_max_kib | 12532 | 12628 | 96 |
-| after_run_mean_kib | 13856 | 13726.6667 | -129.3333 |
-| after_run_max_kib | 13904 | 13832 | -72 |
-| load_delta_mean_kib | 4025.3333 | 4064 | 38.6667 |
+| Mean steps/s | 237150.77 | 233527.27 | -3623.50 |
+| peak_kib | 13904 | 13772 | -132 |
+| current_kib | 9044 | 9024 | -20 |
+| after_load_mean_kib | 12124.0000 | 12162.6667 | 38.6667 |
+| after_load_max_kib | 12532 | 12592 | 60 |
+| after_run_mean_kib | 13856.0000 | 13720.0000 | -136.0000 |
+| after_run_max_kib | 13904 | 13772 | -132 |
+| load_delta_mean_kib | 4025.3333 | 4084.0000 | 58.6667 |
 
-## Wave 2 raw results
+## Earlier Track A sample
 
-```json
-{
-  "game_dir": "examples/llm-demo",
-  "game_title": "喫茶ひだまり　～emuera-rs LLM連携デモ～",
-  "platform": "windows",
-  "runs_requested": 3,
-  "steps_budget": 50,
-  "max_steps_budget": 1000000,
-  "runs": [
-    {
-      "run_index": 1,
-      "outcome": "turns_reached",
-      "turns": 50,
-      "vm_steps": 662,
-      "load_ms": 7.6302,
-      "exec_ms": 4.9504,
-      "total_ms": 12.5806,
-      "ms_per_turn": 0.099008,
-      "steps_per_sec": 133726.56755009698,
-      "memory_before_kib": 6200,
-      "memory_after_load_kib": 11300,
-      "memory_after_run_kib": 13600,
-      "memory_after_drop_kib": 9052,
-      "load_memory_delta_kib": 5100,
-      "run_memory_delta_kib": 2300,
-      "peak_memory_kib": 13600,
-      "warnings_count": 0
-    },
-    {
-      "run_index": 2,
-      "outcome": "turns_reached",
-      "turns": 50,
-      "vm_steps": 662,
-      "load_ms": 6.209499999999999,
-      "exec_ms": 3.2548,
-      "total_ms": 9.4643,
-      "ms_per_turn": 0.065096,
-      "steps_per_sec": 203391.91348162713,
-      "memory_before_kib": 9060,
-      "memory_after_load_kib": 12604,
-      "memory_after_run_kib": 13748,
-      "memory_after_drop_kib": 9076,
-      "load_memory_delta_kib": 3544,
-      "run_memory_delta_kib": 1144,
-      "peak_memory_kib": 13748,
-      "warnings_count": 0
-    },
-    {
-      "run_index": 3,
-      "outcome": "turns_reached",
-      "turns": 50,
-      "vm_steps": 662,
-      "load_ms": 3.9795000000000003,
-      "exec_ms": 2.5038,
-      "total_ms": 6.4833,
-      "ms_per_turn": 0.050076,
-      "steps_per_sec": 264398.11486540455,
-      "memory_before_kib": 9080,
-      "memory_after_load_kib": 12628,
-      "memory_after_run_kib": 13832,
-      "memory_after_drop_kib": 9084,
-      "load_memory_delta_kib": 3548,
-      "run_memory_delta_kib": 1204,
-      "peak_memory_kib": 13832,
-      "warnings_count": 0
-    }
-  ],
-  "summary": {
-    "load_ms": {
-      "min": 3.9795000000000003,
-      "median": 6.209499999999999,
-      "mean": 5.939733333333334,
-      "max": 7.6302
-    },
-    "exec_ms": {
-      "min": 2.5038,
-      "median": 3.2548,
-      "mean": 3.5696666666666665,
-      "max": 4.9504
-    },
-    "total_ms": {
-      "min": 6.4833,
-      "median": 9.4643,
-      "mean": 9.5094,
-      "max": 12.5806
-    },
-    "vm_steps_per_run": 662,
-    "turns_per_run": 50,
-    "steps_per_sec_mean": 200505.53196570955,
-    "memory": {
-      "current_kib": 9092,
-      "peak_kib": 13832,
-      "after_load_mean_kib": 12177.333333333334,
-      "after_run_mean_kib": 13726.666666666666,
-      "after_load_max_kib": 12628,
-      "after_run_max_kib": 13832,
-      "load_delta_mean_kib": 4064.0
-    }
-  }
-}
-```
+The earlier `perf/v0.1.7-memory-and-speed` sample was measured during
+concurrent builds. Its median elapsed time was 9.4643 ms and its peak working
+set was 13,832 KiB.

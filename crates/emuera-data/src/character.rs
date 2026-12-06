@@ -384,6 +384,83 @@ mod tests {
     use crate::variable::UserDefScope;
 
     #[test]
+    fn character_arrays_json_round_trip_preserves_user_array_shapes_and_values() {
+        let mut arrays = CharacterArrays::new(
+            [
+                ArrayShape::Int1D(3),
+                ArrayShape::Int2D(2, 4),
+                ArrayShape::Str1D(2),
+                ArrayShape::Str2D(3, 2),
+            ],
+            ArrayShape::allocate_user,
+        );
+        let UserDefCharaArray::Int2D(integers) = &mut arrays[1] else {
+            panic!("expected a 2D integer array");
+        };
+        assert!(integers.set(1, 3, -7));
+        let UserDefCharaArray::Str1D(strings) = &mut arrays[2] else {
+            panic!("expected a 1D string array");
+        };
+        strings[1] = Some("character text".into());
+
+        let json = serde_json::to_vec(&arrays).expect("serialize user arrays");
+        assert!(arrays.slots[0].value.get().is_none());
+        assert!(arrays.slots[3].value.get().is_none());
+        let decoded: CharacterArrays<UserDefCharaArray> =
+            serde_json::from_slice(&json).expect("deserialize user arrays");
+
+        let mut integers = Array2D::new(2, 4, 0);
+        assert!(integers.set(1, 3, -7));
+        let expected = [
+            UserDefCharaArray::Int1D(vec![0, 0, 0]),
+            UserDefCharaArray::Int2D(integers),
+            UserDefCharaArray::Str1D(vec![None, Some("character text".into())]),
+            UserDefCharaArray::Str2D(Array2D::new(3, 2, None)),
+        ];
+        assert!(decoded.iter().eq(&expected));
+        assert_eq!(json, serde_json::to_vec(&expected).unwrap());
+    }
+
+    #[test]
+    fn character_arrays_match_legacy_dense_builtin_json() {
+        let mut integers = CharacterArrays::new(
+            [ArrayShape::Int1D(3), ArrayShape::Int1D(2), ArrayShape::Int1D(0)],
+            |shape| match shape {
+                ArrayShape::Int1D(len) => vec![0_i64; len],
+                _ => unreachable!(),
+            },
+        );
+        integers[1][1] = -7;
+        let legacy_integers = vec![vec![0_i64, 0, 0], vec![0, -7], vec![]];
+        let legacy_json = serde_json::to_vec(&legacy_integers).unwrap();
+        assert_eq!(serde_json::to_vec(&integers).unwrap(), legacy_json);
+        assert!(integers.slots[0].value.get().is_none());
+        assert!(integers.slots[2].value.get().is_none());
+        let decoded: CharacterArrays<Vec<i64>> = serde_json::from_slice(&legacy_json).unwrap();
+        assert!(decoded.iter().eq(&legacy_integers));
+
+        let mut strings = CharacterArrays::new(
+            [ArrayShape::Str1D(2), ArrayShape::Str1D(3)],
+            |shape| match shape {
+                ArrayShape::Str1D(len) => vec![None::<String>; len],
+                _ => unreachable!(),
+            },
+        );
+        strings[1][0] = Some("".into());
+        strings[1][2] = Some("ひだまり".into());
+        let legacy_strings = vec![
+            vec![None, None],
+            vec![Some(String::new()), None, Some(String::from("ひだまり"))],
+        ];
+        let legacy_json = serde_json::to_vec(&legacy_strings).unwrap();
+        assert_eq!(serde_json::to_vec(&strings).unwrap(), legacy_json);
+        assert!(strings.slots[0].value.get().is_none());
+        let decoded: CharacterArrays<Vec<Option<String>>> =
+            serde_json::from_slice(&legacy_json).unwrap();
+        assert!(decoded.iter().eq(&legacy_strings));
+    }
+
+    #[test]
     fn unused_character_arrays_stay_unallocated_and_clones_are_independent() {
         let mut constant = ConstantData::default();
         let int_slot = VariableCode::CFLAG.slot_index();

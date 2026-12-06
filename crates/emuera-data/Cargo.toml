@@ -11,3 +11,6 @@ emuera-core = { path = "../emuera-core" }
 serde = { workspace = true }
 indexmap = { workspace = true }
 quick-xml = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
