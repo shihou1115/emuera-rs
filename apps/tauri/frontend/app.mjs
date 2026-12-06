@@ -23,6 +23,7 @@ import {
   canAutoSubtitle, llmStatusView, renderSemanticHits, createAiPanel,
 } from "./ai-panel.mjs";
 import { createComfyPanel } from "./comfy-panel.mjs";
+import { initDemoLauncher } from "./launcher-demo.mjs";
 
 export {
   callWithRemoteConfirm,
@@ -441,6 +442,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     launcher.classList.toggle("busy", loading);
     // Refresh whenever the launcher appears (and once at startup, when it is visible from the start).
     if (on && (wasHidden || !recentFetched)) { recentFetched = true; ctrl.loadRecent(); }
+    if (on) initDemoLauncher({ doc, invoke, openGame, toast });
   }
 
   function renderLauncher() {

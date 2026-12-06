@@ -15,6 +15,29 @@ RETURNF @"chara{NO:対象}:"
 #DIM 対象
 RETURNF @"thread_{NO:対象}"
 
+@画像タグ(対象)
+#FUNCTIONS
+#DIM 対象
+#DIMS 結果
+; CSTR の 画像性別 / 画像外見 / 画像服装（; 区切り）を Danbooru 風タグ列にまとめる
+結果 '= CSTR:対象:画像性別
+SIF 結果 == ""
+	結果 = 1other
+結果 += ", solo"
+SIF CSTR:対象:画像外見 != ""
+	結果 += ", " + REPLACE(CSTR:対象:画像外見, ";", ", ")
+SIF CSTR:対象:画像服装 != ""
+	結果 += ", " + REPLACE(CSTR:対象:画像服装, ";", ", ")
+RETURNF 結果
+
+;---------------------------------------------------------------------
+; ツールチップ本文（HTML ボタンの title 用・<br> 改行・値は必ず LLM_ESCAPE_HTML）
+;---------------------------------------------------------------------
+@ツールチップ文(対象)
+#FUNCTIONS
+#DIM 対象
+RETURNF @"%LLM_ESCAPE_HTML(CSTR:対象:肩書)%<br>関係：%LLM_ESCAPE_HTML(CSTR:対象:関係)%　気分：%LLM_ESCAPE_HTML(気分名(CSTR:対象:気分))%<br>好感 {CFLAG:対象:好感度} ／ 信頼 {CFLAG:対象:信頼度} ／ 緊張 {CFLAG:対象:緊張度}<br>好きなもの：%LLM_ESCAPE_HTML(CSTR:対象:好きなもの)%"
+
 @キャラ色(対象)
 #FUNCTIONS
 #DIM 対象
@@ -131,6 +154,28 @@ SELECTCASE コード
 ENDSELECT
 RESETCOLOR
 CALL キャラ台詞(対象, "……少しぼんやりしていたみたい", "shy")
+SETCOLOR 0x909090
+PRINTL （エラーの詳細は [109] の「AI 診断」で LLM_LAST_ERROR() を確認できます）
+RESETCOLOR
+
+;---------------------------------------------------------------------
+; AI 診断：LLM_READY / LLM_IMAGE_READY / LLM_LAST_ERROR をまとめて表示
+;---------------------------------------------------------------------
+@AI診断表示
+#DIMS 最終エラー
+最終エラー '= LLM_LAST_ERROR()
+SETCOLOR 0xC0C0C0
+PRINTFORML ● LLM_READY() = {LLM_READY()} ／ LLM_IMAGE_READY() = {LLM_IMAGE_READY()}
+IF !LLM_READY()
+	PRINTL ○ 現在はオフライン動作です。会話・行動・掛け合いは CSV の定型返答へ自動フォールバックします。
+ENDIF
+IF 最終エラー == ""
+	PRINTL ○ LLM_LAST_ERROR() は空です（直近の LLM 呼び出しにエラーはありません）。
+ELSE
+	PRINTFORML ○ LLM_LAST_ERROR() = "%最終エラー%"
+	PRINTL 　 対処：接続先 URL・モデル名・外部送信ポリシー・タイムアウト設定を確認してください。
+ENDIF
+RESETCOLOR
 
 ;---------------------------------------------------------------------
 ; 今日の会話ログ（日記用）。1200 文字を超えたら古い方を削る
@@ -165,7 +210,11 @@ ENDIF
 CALL パラメーター変動(対象, 1, 1, -2, 0, -2)
 CFLAG:対象:会話回数 += 1
 SETCOLOR 0x909090
-PRINTL （LLM 接続が無効なため、CSV の定型返答と状態別分岐で動作しています。[109] で接続設定を確認できます）
+IF LLM_READY()
+	PRINTFORML （LLM の呼び出しに失敗したため、CSV の定型返答で続行します：%LLM_LAST_ERROR()%）
+ELSE
+	PRINTL （LLM 接続が無効なため、CSV の定型返答と状態別分岐で動作しています。[109] で接続設定を確認できます）
+ENDIF
 RESETCOLOR
 WAIT
 

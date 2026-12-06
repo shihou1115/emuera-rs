@@ -37,3 +37,6 @@ CSTR,再来店挨拶,よお、また来たのか。ちょうど珈琲が冷め�
 CSTR,オフライン返答1,ふうん……まあ、あんたがそう言うならそういうことにしておくよ
 CSTR,オフライン返答2,ここの珈琲は悪くない。……甘い菓子があればもっと悪くないが、忘れるな
 CSTR,オフライン返答3,本を読むのにちょうどいい騒がしさなんだよ、この店は
+CSTR,画像性別,1boy
+CSTR,画像外見,black hair;messy short hair;dark eyes;composed look;tall;young man
+CSTR,画像服装,white shirt;rolled sleeves;black vest;black apron

@@ -96,6 +96,33 @@ pub fn resolve_game_dir(path: &Path) -> Option<PathBuf> {
     candidates.into_iter().find(|dir| is_game_dir(dir))
 }
 
+
+/// Relative location of the bundled demo variant inside a checkout / install tree.
+const BUNDLED_DEMO_REL: &str = "examples/llm-demo";
+
+/// Finds the bundled demo variant (`examples/llm-demo`) relative to the running executable.
+pub fn find_bundled_demo() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    find_bundled_demo_from(exe.as_deref().and_then(Path::parent))
+}
+
+/// Testable core of [`find_bundled_demo`]: probes the install layouts under `exe_dir`
+/// (`examples/llm-demo`, `llm-demo`, `resources/examples/llm-demo`), then every ancestor
+/// (dev builds under `target/debug`), then the source checkout of this crate.
+pub fn find_bundled_demo_from(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join(BUNDLED_DEMO_REL));
+        candidates.push(dir.join("llm-demo"));
+        candidates.push(dir.join("resources").join(BUNDLED_DEMO_REL));
+        candidates.extend(dir.ancestors().skip(1).map(|a| a.join(BUNDLED_DEMO_REL)));
+    }
+    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent) {
+        candidates.push(root.join(BUNDLED_DEMO_REL));
+    }
+    candidates.into_iter().find(|dir| is_game_dir(dir))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +173,44 @@ mod tests {
         assert_eq!(resolve_game_dir(&net), Some(net.clone()));
         assert_eq!(resolve_game_dir(&net.join("Emuera.exe")), Some(net.clone()));
         assert_eq!(emuera_core::resolve_game_dir(&net), net.join("Data"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn make_game(dir: &Path) {
+        fs::create_dir_all(dir.join("CSV")).unwrap();
+        fs::create_dir_all(dir.join("ERB")).unwrap();
+    }
+
+    #[test]
+    fn find_bundled_demo_from_detects_install_layouts() {
+        let root = std::env::temp_dir().join(format!("emuera-demo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for rel in ["examples/llm-demo", "llm-demo", "resources/examples/llm-demo"] {
+            let exe_dir = root.join(rel.replace('/', "_")).join("bin");
+            let demo = exe_dir.join(rel);
+            make_game(&demo);
+            assert_eq!(find_bundled_demo_from(Some(&exe_dir)), Some(demo), "{rel}");
+        }
+        // Dev layout: the demo lives in an ancestor of the executable directory.
+        let dev = root.join("dev");
+        make_game(&dev.join("examples/llm-demo"));
+        let exe_dir = dev.join("target").join("debug");
+        fs::create_dir_all(&exe_dir).unwrap();
+        assert_eq!(find_bundled_demo_from(Some(&exe_dir)), Some(dev.join("examples/llm-demo")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_bundled_demo_from_ignores_invalid_candidates() {
+        let root = std::env::temp_dir().join(format!("emuera-demo-none-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        // An empty folder is not a game folder, so it must not be returned.
+        let exe_dir = root.join("bin");
+        fs::create_dir_all(exe_dir.join("examples/llm-demo")).unwrap();
+        let found = find_bundled_demo_from(Some(&exe_dir));
+        assert!(found.as_deref().is_none_or(|p| !p.starts_with(&root)));
+        // Without an exe dir only the source-checkout fallback may answer, and only when valid.
+        assert!(find_bundled_demo_from(None).is_none_or(|p| is_game_dir(&p)));
         let _ = fs::remove_dir_all(&root);
     }
 }

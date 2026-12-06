@@ -139,3 +139,36 @@ fn refuses_remote_endpoint_without_allow_remote() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("Refusing remote endpoint"));
 }
+
+#[test]
+fn mock_image_base64_registers_sprite_and_replays() {
+    let fixture = Fixture::new("img", "#LLM_ENABLE", r#"
+LLM_IMAGE "1boy, black hair", 10, "DEMO_SCENE"
+IF RESULT != 0
+    THROW LLM_IMAGE failed
+ENDIF
+PRINTFORML 完了:%RESULTS%
+QUIT"#);
+    let script = fixture.0.join("mock.json");
+    let trace = fixture.0.join("trace.json");
+    let recorded = fixture.0.join("recorded.json");
+    let replayed = fixture.0.join("replayed.json");
+    fs::write(&script, serde_json::to_vec(&json!({
+        "inputs": [],
+        "responses": [
+            {
+                "status": "ok",
+                "text": "DEMO_SCENE.png",
+                "image_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+            }
+        ]
+    })).unwrap()).unwrap();
+    assert_success(fixture.command("ai-playtest").arg("--mock-script").arg(&script)
+        .arg("--record").arg(&trace).arg("--report").arg(&recorded).output().unwrap());
+    assert_success(fixture.command("replay").arg(&trace).arg("--report").arg(&replayed).output().unwrap());
+    let recorded = read_report(&recorded);
+    assert_eq!(recorded, read_report(&replayed));
+    assert_eq!(recorded["stop_reason"], "quit");
+    assert_eq!(recorded["errors_count"], 0);
+    assert!(recorded["lines"].as_array().unwrap().contains(&json!("完了:DEMO_SCENE")));
+}

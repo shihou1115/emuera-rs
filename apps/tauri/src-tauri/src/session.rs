@@ -1391,12 +1391,14 @@ impl AppSession {
         self.process.is_some()
     }
 
-    /// Names in the loaded game's character CSVs (chara*.csv), in file order, without the player
-    /// template (No 0) and duplicates. Empty when no game is loaded.
+    /// Names in the loaded game's character CSVs (chara*.csv), sorted by character number (`no`),
+    /// without the player template (No 0) and duplicates. Empty when no game is loaded.
     pub fn character_template_names(&self) -> Vec<String> {
         let Some(process) = &self.process else { return Vec::new() };
+        let mut templates: Vec<_> = process.game().constant.character_templates.iter().collect();
+        templates.sort_by_key(|template| template.no);
         let mut names: Vec<String> = Vec::new();
-        for template in &process.game().constant.character_templates {
+        for template in templates {
             let Some(name) = template.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else { continue };
             if template.no != 0 && !names.iter().any(|n| n == name) {
                 names.push(name.to_owned());

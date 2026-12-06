@@ -226,6 +226,12 @@ pub async fn resolve_game_dir(path: PathBuf) -> SessionResult<Option<PathBuf>> {
     Ok(recent::resolve_game_dir(&path))
 }
 
+/// Path of the bundled demo variant (`examples/llm-demo`), when it ships next to the app.
+#[tauri::command(rename_all = "snake_case")]
+pub fn get_bundled_demo_path() -> Option<String> {
+    recent::find_bundled_demo().map(|p| p.to_string_lossy().into_owned())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_ui_env(ui: State<'_, UiState>) -> SessionResult<UiEnv> {
     Ok(UiEnv {

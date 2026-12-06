@@ -1,6 +1,7 @@
 {
   "inputs": [
     0, "",
+    121,
     101, "こんにちは。素敵なお店ですね", "",
     102, 1, "",
     107, 3, "", 99,
@@ -13,6 +14,7 @@
     110, 0,
     111, 0,
     105, 1, "お客さん", "",
+    122, 112, "", "",
     109, 3, "", 99
   ],
   "responses": [
@@ -38,6 +40,9 @@
     { "text": "店番の合間に寄ったら奇妙な客にケーキを押し付けられたが、灯も珍しく浮かれていたし、悪くない一日だった。" },
 
     { "search_hits": ["1日目: 灯と蓮が「さっき店に来たお客さん（あなた）の印象について」を話した（灯「蓮さん、今日のお客様すごく優しくて、お店のことも褒めてくださ」 蓮「ああ、あいつは妙に抜け目ないところがあるがな……悪くない客」)"] },
-    { "text": "ああ、あのとき灯とあんたの話をしたな。こうして店に顔を出してくれるのが、いつの間にか当たり前になった気がするぜ" }
+    { "text": "ああ、あのとき灯とあんたの話をしたな。こうして店に顔を出してくれるのが、いつの間にか当たり前になった気がするぜ" },
+
+    { "text": "1boy, solo, black hair, composed look, white shirt, black vest, japanese wooden cafe interior, warm sunlight through window, coffee cup, gentle smile" },
+    { "text": "DEMO_SCENE.png", "image_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" }
   ]
 }

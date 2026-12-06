@@ -39,8 +39,41 @@
 | `[106]` キャラ設定・プロンプト | LLM へ実際に渡る文面を可視化 | `LLM_CHARA_PROFILE(TARGET, 2400)`、`@状態ガイド(TARGET)`、`LLM_CHARA_BRIEF(TARGET)`、`#LLM_EXPOSE` の秘匿効果確認 |
 | `[107]` パラメーター調整（デモ） | 状態プリセット 6 種を一括切替 | 初対面／打ち解け／心許し／恋慕・親密／お疲れ／警戒・反発 をワンクリックで試して `[101]` の口調変化を比較、`LLM_HISTORY_CLEAR` |
 | `[108]` 店を出る（一日を終える） | 日記生成・翌日へ進む | `LLM_STREAM` で選択中キャラの日記生成＋記憶保存、翌日体力・気力全回復 |
-| `[109]` AI 接続状態・解説 | 接続テスト＋ゲーム内 5 章チュートリアル | `LLM_READY()`、`LLM_LAST_ERROR()`、実行中にそのまま読める実装解説 5 章 |
+| `[109]` AI 接続状態・解説 | AI 診断＋接続テスト＋ゲーム内 5 章チュートリアル | `LLM_READY()`、`LLM_IMAGE_READY()`、`LLM_LAST_ERROR()`（`@AI診断表示`）、実行中にそのまま読める実装解説 5 章 |
 | `[110] / [111]` セーブ / ロード | セーブと復元 | 長期記憶と会話スレッド履歴を `<sav>.llm_mem.json` に自動保存・復元 |
+| `[112]` 場面の挿絵を描く | 現在の相手・関係・直近の会話から挿絵を生成 | 人物別の見た目タグ（`CSTR:画像性別/画像外見/画像服装`、蓮は `1boy`・灯と詩織は `1girl`）＋ `LLM_CHARA_PROFILE` ＋ 直近の会話ログ → `LLM_CHAT` で英語タグ生成 → `LLM_IMAGE`（ComfyUI） |
+| `[121]`〜`[123]` 顔ぶれカード | 話す相手を直接選ぶ | 顔ぶれカード（HTML ボタン）のクリック、または番号入力で `TARGET` を切替 |
+
+---
+
+## EM+EE 表示機能のショーケース
+
+オフラインでもそのまま動く、控えめな演出として組み込んでいます（すべて `ERB/SYSTEM.ERB`）。
+
+- **`HTML_PRINT_ISLAND`**：画面上部に固定される「喫茶ひだまり ｜ N日目 ｜ 相手 ｜ AI 状態」のステータス帯（`<div>` カード）。`@店ステータス帯` が毎回 `HTML_PRINT_ISLAND_CLEAR` してから描き直し、日記（`[108]`）や挿絵（`[112]`）の場面では一旦片付けて画面を散らかしません。
+- **`<div>` カード ＋ ボタン**：店内の顔ぶれを 1 行のカードにし、クリックで話す相手を切り替えます（`[121]`〜`[123]` と同じ。テキスト入力でも操作可能）。
+- **`TOOLTIP_CUSTOM` / `TOOLTIP_FORMAT`**：`@ツールチップ設定` で有効化し、カードにマウスを載せると肩書・関係・気分・好感/信頼/緊張・好きなものをツールチップ表示します（`title` の本文は `LLM_ESCAPE_HTML` を通して安全化）。
+
+## LLM / ComfyUI が使えないとき（エラー回復）
+
+- `LLM_READY() == 0`（オフライン）でも全メニューが遊べます。会話・話題・行動・掛け合いは CSV の定型返答と状態別分岐へ自動フォールバックします。
+- LLM 呼び出しが失敗したとき（接続切れ・タイムアウト・JSON 不整合など）は、`@AI失敗表示` がステータスコードに応じた説明を出し、`[101]` ではそのまま CSV の定型返答へフォールバックして会話を止めません。
+- `[109]` の **AI 診断**（`@AI診断表示`）で `LLM_READY()` / `LLM_IMAGE_READY()` / `LLM_LAST_ERROR()` をまとめて確認でき、失敗した接続テストの直後にも自動表示されます。
+- `[112]` は ComfyUI が無効でもクラッシュせず、設定方法と「送られるはずの基本プロンプト」を表示して戻ります。LLM が無効 / 失敗のときは、人物の固定タグ＋場面タグだけで描画を続行します。
+
+---
+
+## English Quick Guide
+
+**Café Hidamari** is a bundled demo variant that shows off emuera-rs's LLM integration and the EM+EE display extensions. It is a tech demo and an implementation tutorial in one.
+
+- **Play it**: open `examples/llm-demo` as the game folder (the launcher also offers a **"デモを遊ぶ（喫茶ひだまり）" / Play the demo** button when the demo ships with the app), then choose *Start from the beginning*.
+- **Offline-first**: with no LLM configured (`LLM_READY() == 0`) every menu still works through CSV canned replies and parameter-driven branching. To use an LLM, open *Settings → LLM connection settings*, set the endpoint and model, and enable it.
+- **Characters**: Akari Hinata (`1girl`, café owner), Ren Kiryu (`1boy`, calm regular), Shiori Yoimachi (`1girl`, florist). Everything — personality, speech styles, relations, initial stats, image tags — lives in `CSV/CHARA1〜3.CSV`.
+- **Menus**: `[100]`–`[108]` talk / topics / gifts / group chat / memories / profile / parameter presets / end the day; `[109]` AI diagnostics + 5-chapter tutorial; `[110]`/`[111]` save/load; `[112]` scene illustration (LLM-written prompt → ComfyUI); `[121]`–`[123]` pick a character from the cards.
+- **Per-character image tags**: `CSTR:画像性別 / 画像外見 / 画像服装` (`;`-separated tags) are exposed through `#LLM_EXPOSE`, so `[112]` never draws Ren as `1girl`.
+- **Error recovery**: `[109]` shows `LLM_READY()`, `LLM_IMAGE_READY()` and `LLM_LAST_ERROR()`; failed LLM calls fall back to canned replies instead of stopping the game.
+- **Verify**: `cargo run -p emuera-cli -- check examples/llm-demo`, then `cargo run -p emuera-cli -- ai-playtest examples/llm-demo --mock-script examples/llm-demo/mock_playtest.json` (no LLM server needed).
 
 ---
 
@@ -50,12 +83,12 @@
 |---|---|
 | `CSV/GAMEBASE.CSV` | タイトル・バージョン・解説メタ情報 |
 | `CSV/BASE.CSV`, `CFLAG.CSV`, `ABL.CSV`, `TALENT.CSV`, `MARK.CSV`, `CSTR.CSV` | パラメーター名・素質名・キャラクター設定項目のテーブル定義 |
-| `CSV/CHARA0.CSV`〜`CHARA3.CSV` | 主人公および 3 名の登場人物（肩書・性格・背景・4 種口調・好き/嫌い・相性 `RELATION`・初期能力） |
+| `CSV/CHARA0.CSV`〜`CHARA3.CSV` | 主人公および 3 名の登場人物（肩書・性格・背景・4 種口調・好き/嫌い・相性 `RELATION`・初期能力・挿絵用の性別/外見/服装タグ） |
 | `ERB/00_LLM.ERH` | `#LLM_ENABLE`、拡張 `#LLM_EXPOSE`（スカラー省略・`*` ワイルドカード・明示露出）、`SAVEDATA` 変数・定数 |
-| `ERB/SYSTEM.ERB` | `ADDCHARA 1..3` 初期化、オープニング描写、ステータス・全員一覧付きショップメニュー |
+| `ERB/SYSTEM.ERB` | `ADDCHARA 1..3` 初期化、オープニング描写、ステータス・顔ぶれカード付きショップメニュー、`HTML_PRINT_ISLAND` ステータス帯、ツールチップ設定 |
 | `ERB/PARAM.ERB` | パラメーター変動・動的素質（`打ち解け`/`心許し`/`恋慕`）・呼び方変化・4 種口調を自動切替する `@状態ガイド`・テスト用プリセット `[107]` |
 | `ERB/TALK.ERB` | 自由会話・話題・行動・掛け合い・思い出・設定確認・日記・5 章チュートリアルの実装 |
-| `ERB/UTIL.ERB` | `LLM_CHARA_PROFILE`＋`@状態ガイド` を使った汎用システムプロンプト構築、`LLM_ESCAPE_HTML` 安全出力、CSV 定型フォールバック |
+| `ERB/UTIL.ERB` | `LLM_CHARA_PROFILE`＋`@状態ガイド` を使った汎用システムプロンプト構築、`LLM_ESCAPE_HTML` 安全出力、CSV 定型フォールバック、`@画像タグ`、`@AI診断表示` |
 | `mock_playtest.json` | LLM サーバーなしで全機能を通し検証する自動テスト用台本 |
 
 ---
@@ -111,7 +144,7 @@ LLM_HISTORY_ADD スレッド名(TARGET), "assistant", 返答文
 cargo run -p emuera-cli -- check examples/llm-demo
 
 # 2. LLM なし（オフライン動作、LLM_READY() == 0）
-cargo run -p emuera-cli -- run examples/llm-demo --auto-wait --inputs "0,101,こんにちは,102,0,103,1,100,2,103,1,104,1,2,1,0,106,107,3,0,99,108"
+cargo run -p emuera-cli -- run examples/llm-demo --auto-wait --inputs "0,121,101,こんにちは,102,0,103,1,100,2,103,1,104,1,2,1,0,106,107,3,0,99,112,123,112,109,0,99,108"
 
 # 3. モック台本による全 LLM 命令＋セーブ/ロードの通し検証
 cargo run -p emuera-cli -- ai-playtest examples/llm-demo --mock-script examples/llm-demo/mock_playtest.json --save-dir <作業用フォルダ> --json

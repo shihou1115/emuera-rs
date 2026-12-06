@@ -4,6 +4,7 @@
 ;   ERB 側ではキャラ個別データを直書きせずに汎用処理で扱う。
 ;=====================================================================
 @EVENTFIRST
+CALL ツールチップ設定
 ; CSV/CHARA1〜3.CSV を登録（複数キャラ対応）
 ADDCHARA 1
 ADDCHARA 2
@@ -23,6 +24,7 @@ CALL OPENING
 BEGIN SHOP
 
 @EVENTLOAD
+CALL ツールチップ設定
 PRINTFORML カウベルが鳴った。%CALLNAME:TARGET%「%CSTR:TARGET:再来店挨拶%」
 PRINTL
 
@@ -49,7 +51,7 @@ ENDIF
 PRINTL
 CALL キャラ台詞(TARGET, CSTR:TARGET:初期挨拶, CSTR:TARGET:気分)
 PRINTL
-PRINTL （ヒント：[109] で LLM 接続確認と実装チュートリアルを読めます／[100] で話す相手を切り替えられます）
+PRINTL （ヒント：顔ぶれカードにマウスを載せるとツールチップ、クリックで話す相手を切替／[109] で AI 診断と実装チュートリアル）
 WAIT
 
 ;---------------------------------------------------------------------
@@ -58,6 +60,7 @@ WAIT
 @SHOW_SHOP
 #DIM 総記憶数
 総記憶数 = LLM_MEM_COUNT()
+CALL 店ステータス帯
 DRAWLINE
 PRINTFORML {DAY}日目　喫茶ひだまり　　会話相手：%NAME:TARGET%（%CALLNAME:TARGET% ／ %CSTR:TARGET:肩書%）
 PRINTFORML 状態：関係=%CSTR:TARGET:関係% ／ 気分=%気分名(CSTR:TARGET:気分)% ／ 呼び方=%MASTERNAME:TARGET%
@@ -65,11 +68,7 @@ PRINTFORML 数値：好感度 {CFLAG:TARGET:好感度} ｜ 信頼度 {CFLAG:TARG
 PRINTFORML 素質：%所持素質一覧(TARGET)%
 PRINTFORML AI：\@ LLM_READY() ? 接続中 # オフライン（定型応答） \@ ｜ 挿絵：\@ LLM_IMAGE_READY() ? 有効 # オフライン \@ ｜ 会話スレッド {LLM_HISTORY_COUNT(スレッド名(TARGET))}件 ｜ 記憶 %CALLNAME:TARGET% {LLM_MEM_COUNT(キャラ記憶キー(TARGET))}件 / 店全体 {LLM_MEM_COUNT(店記憶キー)}件（計 {総記憶数}件）
 DRAWLINE
-PRINT 店内の顔ぶれ：
-FOR LOCAL, 1, CHARANUM
-	PRINTFORM \@ LOCAL == TARGET ? ★ # 　 \@%CALLNAME:LOCAL%(好感:{CFLAG:LOCAL:好感度}/%CSTR:LOCAL:関係%)
-NEXT
-PRINTL
+CALL 顔ぶれカード表示
 DRAWLINE
 PRINTL [100] 話す相手を変える　　　　…… 灯・蓮・詩織（CSV から複数キャラを切替）
 PRINTL [101] 話しかける（自由入力）　…… スレッド履歴＋LLM_JSON＋記憶＋パラメーター連動
@@ -82,7 +81,8 @@ PRINTL [107] パラメーター調整（デモ）…… 状態プリセット切
 PRINTL [108] 店を出る（一日を終える）…… LLM_STREAM で日記生成・翌日へ（体力気力回復）
 PRINTL [109] AI 接続状態・解説　　　 …… LLM_READY() テスト ＋ ゲーム内 5 章実装チュートリアル
 PRINTL [110] セーブ　　[111] ロード　（長期記憶・会話スレッドもセーブに連動保存されます）
-PRINTL [112] 場面の挿絵を描く　　　…… LLM_CHAT でプロンプト作成 ＋ LLM_IMAGE（ComfyUI）
+PRINTL [112] 場面の挿絵を描く　　　…… 人物別の見た目タグ（1boy / 1girl）＋ LLM_CHAT ＋ LLM_IMAGE（ComfyUI）
+PRINTL [121]〜[123] 顔ぶれカードで話す相手を直接選ぶ（クリックでも入力でも可）
 
 @USERSHOP
 SELECTCASE RESULT
@@ -112,4 +112,53 @@ SELECTCASE RESULT
 		LOADGAME
 	CASE 112
 		CALL 場面挿絵生成
+	CASE 121 TO 129
+		; 顔ぶれカード（HTML ボタン value = 120 + 登録番号）からの直接選択
+		IF RESULT - 120 < CHARANUM
+			TARGET = RESULT - 120
+			PRINTFORML %CALLNAME:TARGET%の席へ移った。
+		ENDIF
 ENDSELECT
+
+;---------------------------------------------------------------------
+; EM+EE 表示：カスタムツールチップ（HTML ボタンの title を整形表示）
+;---------------------------------------------------------------------
+@ツールチップ設定
+TOOLTIP_CUSTOM 1
+TOOLTIP_FORMAT 0
+
+;---------------------------------------------------------------------
+; EM+EE 表示：HTML_PRINT_ISLAND で画面上部に固定する店ステータス帯
+;   毎回 CLEAR してから描き直すので古い内容が残らない（<div> カード）
+;---------------------------------------------------------------------
+@店ステータス帯
+#DIMS 帯
+#DIMS AI色
+#DIMS AI語
+HTML_PRINT_ISLAND_CLEAR
+IF LLM_READY()
+	AI色 = #9FD49F
+	AI語 = AI 接続中
+ELSE
+	AI色 = #C8C8C8
+	AI語 = オフライン（定型応答）
+ENDIF
+帯 '= @"<div width='640px' height='24px' color='#2B2118' bcolor='#A07840' border='1px' radius='4px' padding='3px'>"
+帯 += @"<font color='#FFD9A0'>☕ 喫茶ひだまり ｜ {DAY}日目 ｜ 相手：%LLM_ESCAPE_HTML(CALLNAME:TARGET)%</font>"
+帯 += @" <font color='%AI色%'>｜ %AI語%</font></div>"
+HTML_PRINT_ISLAND 帯
+
+;---------------------------------------------------------------------
+; EM+EE 表示：顔ぶれカード（<div> ＋ ツールチップ付きボタン）
+;   ボタン value は 120 + 登録番号。ホバーで好感度・好きなものなどを表示
+;---------------------------------------------------------------------
+@顔ぶれカード表示
+#DIMS 行
+行 '= "<div width='640px' height='28px' color='#241C14' bcolor='#6E5430' border='1px' radius='4px' padding='3px'>"
+FOR LOCAL, 1, CHARANUM
+	行 += @"<button value='{120 + LOCAL}' title='%ツールチップ文(LOCAL)%'>\@ LOCAL == TARGET ? ★ # 　 \@%LLM_ESCAPE_HTML(CALLNAME:LOCAL)%（好感 {CFLAG:LOCAL:好感度}）</button> "
+NEXT
+行 += "</div>"
+PRINT 店内の顔ぶれ：
+HTML_PRINT 行
+PRINTL

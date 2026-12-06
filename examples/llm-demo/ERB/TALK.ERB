@@ -64,7 +64,9 @@ SIF 思い出 != ""
 指示 '= "客が話しかけてきた。客の発言：『" + 発話 + "』。現在のパラメーター・口調ルールに沿って返答し、気分・パラメーター変動・覚えておくべきことがあるか(remember/memory、あなたの視点で短く)を JSON で返せ。"
 LLM_JSON 指示, 会話スキーマ, キャラシステムプロンプト(TARGET, 思い出, 1), 450, , スレッド名(TARGET)
 IF RESULT != 0
+	; LLM が失敗しても会話は止めない：エラー内容を示したうえで CSV の定型返答へフォールバック
 	CALL AI失敗表示(TARGET, RESULT)
+	CALL オフライン返答(TARGET)
 	RETURN 0
 ENDIF
 
@@ -427,6 +429,8 @@ WAIT
 @一日の終わり
 #DIMS 指示
 #DIMS 日記文
+; 日記の場面ではステータス帯を一旦片付ける（次の @SHOW_SHOP で描き直される）
+HTML_PRINT_ISLAND_CLEAR
 DRAWLINE
 PRINTFORML 閉店の時間だ。%CALLNAME:TARGET%たちに見送られて、あなたは喫茶店を出た。
 PRINTL
@@ -471,8 +475,7 @@ WAIT
 #DIM 選択
 $LOOP
 DRAWLINE
-PRINTFORML LLM_READY() = {LLM_READY()}　（1 = 有効 / 0 = オフライン）
-PRINTFORML LLM_LAST_ERROR() = "%LLM_LAST_ERROR()%"
+CALL AI診断表示
 PRINTL
 PRINTL [0] 接続テスト（対象キャラに一言挨拶させる）
 PRINTL [1] チュートリアル 第1章：.ERH オプトインと #LLM_EXPOSE ホワイトリスト
@@ -486,7 +489,8 @@ INPUT
 SELECTCASE 選択
 	CASE 0
 		IF !LLM_READY()
-			PRINTL LLM 接続が無効です。GUI「設定 → LLM 接続設定」から接続先とモデルを設定して有効化してください。
+			PRINTL LLM 接続が無効です（オフラインでも全メニューは遊べます）。GUI「設定 → LLM 接続設定」から接続先とモデルを設定して有効化してください。
+			CALL キャラ台詞(TARGET, CSTR:TARGET:オフライン返答1, CSTR:TARGET:気分)
 		ELSE
 			PRINTFORML %CALLNAME:TARGET%に接続テスト挨拶を依頼します……
 			LLM_CHAT "客に向けて今の関係性に合う短い挨拶を1文で返せ。", キャラシステムプロンプト(TARGET, "", 0), 100
@@ -495,6 +499,7 @@ SELECTCASE 選択
 				CALL キャラ台詞(TARGET, RESULTS, CSTR:TARGET:気分)
 			ELSE
 				CALL AI失敗表示(TARGET, RESULT)
+				CALL AI診断表示
 			ENDIF
 		ENDIF
 		WAIT
@@ -558,35 +563,89 @@ ENDSELECT
 #DIMS 指示
 #DIMS 英語プロンプト
 #DIMS キャラ情報
+#DIMS 基本タグ
+#DIMS 場面タグ
+#DIMS 直近
+#DIM 長さ
+#DIMS 固定一覧, 32
+#DIM タグ数
+#DIMS 不足タグ
 
+; 画像が画面を占める場面なのでステータス帯は片付ける（戻ると @SHOW_SHOP が描き直す）
+HTML_PRINT_ISLAND_CLEAR
 DRAWLINE
+
+; 人物ごとの固定タグ（性別・外見・服装）。蓮は 1boy、灯と詩織は 1girl
+基本タグ '= 画像タグ(TARGET)
+場面タグ '= @"japanese wooden cafe interior, warm sunlight through window, coffee cup, %CSTR:TARGET:気分% expression, anime style"
+SIF CFLAG:TARGET:関係段階 >= 3
+	場面タグ += ", gentle smile, slight blush"
+SIF CFLAG:TARGET:関係段階 == 0
+	場面タグ += ", distant look, arms crossed"
+
 IF !LLM_IMAGE_READY()
-	PRINTL ComfyUI 画像生成が無効です。
+	PRINTL ComfyUI 画像生成が無効です（オフラインでも他のメニューは遊べます）。
 	PRINTL GUI「設定 → LLM 接続設定 → ComfyUI 画像生成設定」で ComfyUI の URL を設定し、有効にして保存してください。
+	SETCOLOR 0x909090
+	PRINTFORML 設定後に送られる基本プロンプト例：%基本タグ%, %場面タグ%
+	RESETCOLOR
 	WAIT
 	RETURN 0
 ENDIF
 
 PRINTFORML 現在の相手：%CALLNAME:TARGET%（気分：%気分名(CSTR:TARGET:気分)% ／ {DAY}日目）
+PRINTFORML 固定タグ：%基本タグ%
 PRINTL 描きたい場面の補足があれば入力してください（空欄＋Enter なら現在の様子からおまかせ）：
 INPUTS
 補足 '= RESULTS
 
+英語プロンプト '= @"%基本タグ%, %場面タグ%"
 IF LLM_READY()
 	キャラ情報 '= LLM_CHARA_PROFILE(TARGET, 1200)
+	; 直近の会話ログ（末尾 240 文字）を場面の雰囲気の参考にする
+	直近 =
+	長さ = STRLENSU(今日の記録)
+	SIF 長さ > 0
+		直近 '= SUBSTRINGU(今日の記録, MAX(長さ - 240, 0), 240)
 	指示 '= "現在の場面を表す英語の Stable Diffusion / ComfyUI 用プロンプトを、カンマ区切りの短い英語タグ1行だけで出力せよ（説明文や前置きは不要）。"
-	指示 += @" 相手：%CALLNAME:TARGET%（関係=%CSTR:TARGET:関係%、気分=%CSTR:TARGET:気分%）、舞台：落ち着いた木漏れ日の喫茶店（喫茶ひだまり）。"
+	指示 += @" 描く人物：%CALLNAME:TARGET%（関係=%CSTR:TARGET:関係%、気分=%CSTR:TARGET:気分%、好感度={CFLAG:TARGET:好感度}）。"
+	指示 += @" 人物の固定タグ（性別・外見・服装は必ず守ること）：%基本タグ%。"
+	指示 += " 舞台：落ち着いた木漏れ日の喫茶店（喫茶ひだまり）。"
+	SIF 直近 != ""
+		指示 += @" 直近のやり取り（雰囲気の参考）：%直近%"
 	SIF 補足 != ""
 		指示 += @" ユーザーの補足：「%補足%」。"
 	PRINTL （LLM で描画プロンプトを作成中…）
-	LLM_CHAT 指示, "You generate concise comma-separated English Danbooru/SDXL image tags for one scene. Output only tags.\n" + キャラ情報, 180
+	LLM_CHAT 指示, "You generate concise comma-separated English Danbooru/SDXL image tags for one scene. Output only tags. Always keep the character's fixed gender, appearance and outfit tags.\n" + キャラ情報, 180
 	IF RESULT == 0 && RESULTS != ""
 		英語プロンプト '= RESULTS
+		; 人物と食い違う性別タグを正し、人物ごとの固定タグ（性別・外見・服装）が欠けていたら補う
+		IF CSTR:TARGET:画像性別 == "1boy"
+			英語プロンプト '= REPLACE(英語プロンプト, "1girl", "1boy")
+		ELSEIF CSTR:TARGET:画像性別 == "1girl"
+			英語プロンプト '= REPLACE(英語プロンプト, "1boy", "1girl")
+		ENDIF
+		SPLIT 基本タグ, ", ", 固定一覧, タグ数
+		不足タグ =
+		FOR LOCAL, 0, タグ数
+			固定一覧:LOCAL '= REPLACE(固定一覧:LOCAL, "^\\s+|\\s+$", "")
+			SIF 固定一覧:LOCAL == ""
+				CONTINUE
+			IF STRFINDU(TOLOWER(英語プロンプト), TOLOWER(固定一覧:LOCAL)) < 0
+				SIF 不足タグ != ""
+					不足タグ += ", "
+				不足タグ += 固定一覧:LOCAL
+			ENDIF
+		NEXT
+		SIF 不足タグ != ""
+			英語プロンプト '= 不足タグ + ", " + 英語プロンプト
 	ELSE
-		英語プロンプト '= @"1girl, solo, japanese wooden cafe interior, warm sunlight through window, apron, coffee cup, %CSTR:TARGET:気分% expression, anime style"
+		; LLM 失敗時は固定タグ＋定型の場面タグで描画を続行
+		PRINTFORML （プロンプト生成に失敗したため定型タグを使います：%LLM_LAST_ERROR()%）
 	ENDIF
 ELSE
-	英語プロンプト '= @"1girl, solo, japanese wooden cafe interior, warm sunlight through window, coffee cup, %CSTR:TARGET:気分% expression, anime style"
+	SIF 補足 != ""
+		英語プロンプト += @", %補足%"
 ENDIF
 
 PRINTFORML 生成プロンプト：%英語プロンプト%
@@ -594,6 +653,7 @@ PRINTL （ComfyUI で画像を生成しています…）
 LLM_IMAGE 英語プロンプト, 10, "DEMO_SCENE"
 IF RESULT != 0
 	PRINTFORML 挿絵生成に失敗しました（STATUS={RESULT} / %LLM_LAST_ERROR()%）
+	PRINTL ComfyUI の URL・ワークフロー・起動状態を確認してください。テキスト会話はそのまま続けられます。
 	WAIT
 	RETURN 0
 ENDIF
