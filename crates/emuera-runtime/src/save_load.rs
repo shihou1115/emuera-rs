@@ -1917,7 +1917,6 @@ fn write_em_section(
     } else {
         (&cfg.save_maps, &cfg.save_xmls, &cfg.save_dts)
     };
-    let start = w.buf.len();
     for id in maps {
         if let Some(map) = ext.maps.get(id) {
             w.u8(T_EM_MAP);
@@ -1945,9 +1944,9 @@ fn write_em_section(
             w.string(&data);
         }
     }
-    if w.buf.len() != start {
-        w.u8(T_EOF);
-    }
+    // Emuera's SaveToStreamBinary writes this EOF even when the section is empty
+    // (`SaveEMDataToStreamBinary` then `WriteEOF`), so the files stay byte-identical.
+    w.u8(T_EOF);
     Ok(())
 }
 
@@ -2637,12 +2636,12 @@ mod tests {
         let mut w = BinWriter::new();
         w.u8(T_EOF);
         write_em_section(&mut w, &cfg, &EmExtData::default(), false).unwrap();
-        assert_eq!(w.buf, [T_EOF]);
+        assert_eq!(w.buf, [T_EOF, T_EOF], "an empty EM section still ends with EOF, as in Emuera");
         write_em_section(&mut w, &cfg, &ext, false).unwrap();
-        assert_eq!(w.buf[1], T_EM_MAP);
+        assert_eq!(w.buf[2], T_EM_MAP);
         cfg.save_maps.remove(0);
         let mut restored = EmExtData::default();
-        let mut reader = BinReader { buf: &w.buf, pos: 1 };
+        let mut reader = BinReader { buf: &w.buf, pos: 2 };
         read_em_section(&mut reader, &cfg, &mut restored, false).unwrap();
         assert_eq!(reader.remaining(), 0);
         assert_eq!(restored.maps.len(), 1);
