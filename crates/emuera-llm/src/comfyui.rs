@@ -34,6 +34,10 @@ fn default_comfy_negative() -> String {
     "lowres, bad anatomy, bad hands, text, error, watermark, blurry".to_owned()
 }
 
+fn default_comfy_prompt_style() -> String {
+    "auto".to_owned()
+}
+
 fn default_comfy_width() -> u32 {
     768
 }
@@ -583,6 +587,9 @@ pub struct ComfyUiConfig {
     pub default_negative: String,
     #[serde(default)]
     pub style_prefix: String,
+    /// How the scene prompt is written: `auto` (from the model family), `tags`, `mixed`, `natural`.
+    #[serde(default = "default_comfy_prompt_style")]
+    pub prompt_style: String,
     #[serde(default = "default_comfy_width")]
     pub width: u32,
     #[serde(default = "default_comfy_height")]
@@ -618,6 +625,7 @@ impl Default for ComfyUiConfig {
             scheduler: default_comfy_scheduler(),
             default_negative: default_comfy_negative(),
             style_prefix: String::new(),
+            prompt_style: default_comfy_prompt_style(),
             width: default_comfy_width(),
             height: default_comfy_height(),
             steps: default_comfy_steps(),
@@ -649,6 +657,7 @@ impl fmt::Debug for ComfyUiConfig {
             .field("scheduler", &self.scheduler)
             .field("default_negative", &self.default_negative)
             .field("style_prefix", &self.style_prefix)
+            .field("prompt_style", &self.prompt_style)
             .field("width", &self.width)
             .field("height", &self.height)
             .field("steps", &self.steps)

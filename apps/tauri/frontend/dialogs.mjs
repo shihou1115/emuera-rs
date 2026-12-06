@@ -804,6 +804,7 @@ export const DEFAULT_COMFYUI_CONFIG = {
   scheduler: "normal",
   default_negative: "lowres, bad anatomy, bad hands, text, error, watermark, blurry",
   style_prefix: "",
+  prompt_style: "auto",
   width: 768,
   height: 1024,
   steps: 20,
@@ -848,6 +849,10 @@ function applyComfyField(target, key, raw) {
     case "latent_type":
       if (!["standard", "sd3"].includes(raw)) return false;
       target.latent_type = raw;
+      return true;
+    case "prompt_style":
+      if (!["auto", "tags", "mixed", "natural"].includes(raw)) return false;
+      target.prompt_style = raw;
       return true;
     case "base_url": {
       const v = String(raw ?? "").trim();
@@ -1152,7 +1157,111 @@ export function createLlmModel(invoke, confirmRemote) {
   return model;
 }
 
-export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
+/** Bulk Danbooru lookup of the loaded game's character CSV names; runs only when the player presses the button. */
+export function danbooruSection(doc, invoke, subscribe, onError, translateNames) {
+  const summary = el(doc, "div", { id: "danbooru-summary", class: "cfg-meta" });
+  const retry = el(doc, "input", { type: "checkbox", id: "danbooru-retry" });
+  const useLlm = el(doc, "input", { type: "checkbox", id: "danbooru-use-llm" });
+  useLlm.checked = !!translateNames;
+  useLlm.disabled = !translateNames;
+  let cancelled = false;
+  const start = el(doc, "button", { type: "button", id: "danbooru-prefetch-btn", text: "遊んでいるバリアントのキャラを一括取得" });
+  const cancel = el(doc, "button", { type: "button", id: "danbooru-cancel-btn", text: "中止" });
+  const progress = el(doc, "div", { id: "danbooru-progress", class: "danbooru-progress", role: "status" });
+  cancel.disabled = true;
+  const describe = (s) => {
+    if (!s?.loaded) return "ゲームを読み込むと、そのバリアントのキャラ CSV の名前をまとめて検索できます。";
+    if (!s.names) return `${s.variant}: キャラ CSV に名前がありません。`;
+    return `${s.variant}: キャラ ${s.names} 人のうち 対応済み ${s.resolved} / 該当なし ${s.unresolved} / 未検索 ${Math.max(0, s.names - s.resolved - s.unresolved)}・英訳済み ${s.translated ?? 0}（辞書のキャラ ${s.cached_characters} 件）`;
+  };
+  const refresh = async () => {
+    try {
+      const s = await invoke("danbooru_dict_summary", {});
+      summary.textContent = describe(s);
+      start.disabled = !s?.loaded || !s.names || s.running;
+      cancel.disabled = !s?.running;
+    } catch (e) {
+      summary.textContent = String(e?.message ?? e);
+    }
+  };
+  const show = (p) => {
+    if (!p) return;
+    const counts = `対応 ${p.resolved} / 該当なし ${p.unresolved} / スキップ ${p.skipped}${p.errors ? ` / エラー ${p.errors}` : ""}`;
+    if (p.finished) {
+      const head = p.cancelled ? "中止しました" : p.errors && p.done < p.total ? "通信エラーが続いたため止めました" : "完了しました";
+      progress.textContent = `${head}（${p.done}/${p.total}）${counts}${p.last_error ? ` — ${p.last_error}` : ""}`;
+    } else {
+      progress.textContent = `取得中 ${p.done}/${p.total}${p.current ? `「${p.current}」` : ""} — ${counts}`;
+    }
+  };
+  // LLM translation in batches; stops on failure (the Danbooru search still runs with the Japanese names).
+  const translateAll = async () => {
+    let done = 0;
+    for (;;) {
+      if (cancelled) return "英訳を中止しました";
+      progress.textContent = `LLM で名前を英訳中…（${done} 人済み）`;
+      const result = await translateNames({ names: null, retranslate: false });
+      if (!result?.ok) {
+        return `英訳できませんでした（${result?.error ?? (result?.needs_confirmation || result?.blocked_remote ? "外部送信が許可されていません" : "不明なエラー")}）。日本語名だけで検索します`;
+      }
+      done += result.data?.translated?.length ?? 0;
+      if (!result.data?.remaining) return "";
+    }
+  };
+  start.addEventListener("click", async () => {
+    start.disabled = true;
+    cancel.disabled = false;
+    cancelled = false;
+    progress.textContent = "開始しています…";
+    let translateNote = "";
+    if (useLlm.checked && translateNames) {
+      try {
+        translateNote = await translateAll();
+      } catch (e) {
+        translateNote = `英訳できませんでした（${String(e?.message ?? e)}）。日本語名だけで検索します`;
+      }
+      if (cancelled) {
+        progress.textContent = translateNote;
+        cancel.disabled = true;
+        await refresh();
+        return;
+      }
+    }
+    const unsubscribe = subscribe?.(show);
+    try {
+      show(await invoke("danbooru_prefetch_start", { retry_unresolved: retry.checked }));
+      if (translateNote) progress.textContent += ` — ${translateNote}`;
+    } catch (e) {
+      progress.textContent = String(e?.message ?? e);
+      onError?.(e);
+    } finally {
+      unsubscribe?.();
+      cancel.disabled = true;
+      await refresh();
+    }
+  });
+  cancel.addEventListener("click", async () => {
+    cancel.disabled = true;
+    cancelled = true;
+    try { await invoke("danbooru_prefetch_cancel", {}); } catch (e) { onError?.(e); }
+  });
+  refresh();
+  return el(doc, "div", { class: "llm-danbooru" },
+    el(doc, "div", { class: "cfg-row" },
+      el(doc, "div", { class: "cfg-text" },
+        el(doc, "span", { class: "cfg-label", text: "Danbooru 外見辞書" }),
+        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", {
+          text: "キャラ名を danbooru.donmai.us で検索し、キャラクタータグとよく描かれる外見タグを手元の辞書に保存します。日本語名のままでは見つからないキャラが多いため、先に LLM で名前をローマ字・英語名・タグ候補に直してから検索します。作品と名前が確実に一致したキャラだけを自動登録し、曖昧な名前は挿絵タブの「Danbooru で検索」で選べます。Danbooru へ送るのはキャラ名と検索語だけで、ボタンを押したときだけ通信します。",
+        }))),
+      el(doc, "div", { class: "cfg-control" }, summary)),
+    el(doc, "label", { class: "row" }, useLlm, "LLM で名前を英訳してから検索する（推奨・LLM 接続設定を使用）"),
+    el(doc, "label", { class: "row" }, retry, "「該当なし」になった名前も検索し直す"),
+    el(doc, "div", { class: "row" }, start, cancel),
+    progress,
+  );
+}
+
+export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDanbooru, translateNames }) {
   const model = createLlmModel(invoke, async ({ endpoint, preview }) => {
     const before = JSON.stringify(model.config);
     const approved = await showRemoteConfirmDialog({ doc, endpoint, preview });
@@ -1162,6 +1271,31 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
   const m = openModal(doc, "LLM 接続設定（OpenAI 互換）", { wide: true });
 
   const cfg = () => model.config;
+  // 取得した候補の一覧。<datalist> だと WebView2 は入力欄の現在値に一致する候補しか出さず、
+  // 設定済みのモデル 1 件しか選べなくなるため、全件を並べた <select> を入力欄の横に置く。
+  // 選ぶと入力欄に書き込み、手入力したときと同じ input / change イベントを発火する。
+  const listPicker = (id, input) => {
+    const sel = el(doc, "select", { id, class: "list-picker", "aria-label": "一覧から選択" });
+    sel.addEventListener("change", () => {
+      const value = sel.value;
+      if (!value) return;
+      const target = input();
+      target.value = value;
+      for (const type of ["input", "change"]) target.dispatchEvent?.(new Event(type, { bubbles: true }));
+      sel.value = "";
+    });
+    fillPicker(sel, []);
+    return sel;
+  };
+  const fillPicker = (sel, items) => {
+    const list = items ?? [];
+    sel.replaceChildren(
+      el(doc, "option", { value: "", text: list.length ? `一覧から選択 (${list.length})` : "一覧なし" }),
+      ...list.map((name) => el(doc, "option", { value: name, text: name })),
+    );
+    sel.value = "";
+    sel.disabled = list.length === 0;
+  };
   const enabledIn = el(doc, "input", { type: "checkbox", id: "llm-enabled" });
   const baseUrlIn = el(doc, "input", { type: "text", id: "llm-base-url", placeholder: "http://localhost:1234/v1" });
   const apiKeyIn = el(doc, "input", { type: "password", id: "llm-api-key", autocomplete: "off", placeholder: "ローカル環境では空欄可" });
@@ -1172,8 +1306,8 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
     toggleKeyBtn.textContent = show ? "隠す" : "表示";
   });
 
-  const modelList = el(doc, "datalist", { id: "llm-model-list" });
-  const modelIn = el(doc, "input", { type: "text", id: "llm-model", list: "llm-model-list", placeholder: "モデル ID (例: gemma4-12b-qat-uncensored-hauhaucs-balanced)" });
+  const modelList = listPicker("llm-model-list", () => modelIn);
+  const modelIn = el(doc, "input", { type: "text", id: "llm-model", placeholder: "モデル ID (例: gemma4-12b-qat-uncensored-hauhaucs-balanced)" });
   const fetchBtn = el(doc, "button", { type: "button", id: "llm-fetch-models", text: "モデル取得" });
   const effortSel = el(doc, "select", { id: "llm-reasoning" },
     el(doc, "option", { value: "", text: "指定しない（省略）" }),
@@ -1275,38 +1409,45 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
     el(doc, "option", { value: "checkpoint", text: "チェックポイント (CheckpointLoaderSimple)" }),
     el(doc, "option", { value: "unet", text: "拡散モデル個別読込 (UNETLoader)" }),
   );
-  const comfyCkptList = el(doc, "datalist", { id: "comfy-checkpoint-list" });
-  const comfyCkptIn = el(doc, "input", { type: "text", id: "comfy-checkpoint", list: "comfy-checkpoint-list", placeholder: "空欄時は ComfyUI の先頭モデルを自動選択" });
+  const comfyCkptList = listPicker("comfy-checkpoint-list", () => comfyCkptIn);
+  const comfyCkptIn = el(doc, "input", { type: "text", id: "comfy-checkpoint", placeholder: "空欄時は ComfyUI の先頭モデルを自動選択" });
   const comfyFetchBtn = el(doc, "button", { type: "button", id: "comfy-fetch-checkpoints", text: "モデル一覧を取得" });
-  const comfyUnetList = el(doc, "datalist", { id: "comfy-unet-list" });
-  const comfyUnetIn = el(doc, "input", { type: "text", id: "comfy-unet-name", list: "comfy-unet-list", placeholder: "空欄時は diffusion_models 先頭を自動選択" });
+  const comfyUnetList = listPicker("comfy-unet-list", () => comfyUnetIn);
+  const comfyUnetIn = el(doc, "input", { type: "text", id: "comfy-unet-name", placeholder: "空欄時は diffusion_models 先頭を自動選択" });
   const comfyUnetDtypeSel = el(doc, "select", { id: "comfy-unet-dtype" },
     el(doc, "option", { value: "default", text: "default" }),
     el(doc, "option", { value: "fp8_e4m3fn", text: "fp8_e4m3fn" }),
     el(doc, "option", { value: "fp8_e4m3fn_fast", text: "fp8_e4m3fn_fast" }),
     el(doc, "option", { value: "fp8_e5m2", text: "fp8_e5m2" }),
   );
-  const comfyClipList = el(doc, "datalist", { id: "comfy-clip-list" });
-  const comfyClipIn = el(doc, "input", { type: "text", id: "comfy-clip-name", list: "comfy-clip-list", placeholder: "任意: checkpoint 未同梱時 (例: JANIMA_v10_txt.safetensors)" });
-  const comfyClip2In = el(doc, "input", { type: "text", id: "comfy-clip-name2", list: "comfy-clip-list", placeholder: "任意: 2つ目指定時 DualCLIPLoader を使用 (例: t5xxl_fp8_e4m3fn.safetensors)" });
-  const comfyClipTypeList = el(doc, "datalist", { id: "comfy-clip-type-list" });
-  const comfyClipTypeIn = el(doc, "input", { type: "text", id: "comfy-clip-type", list: "comfy-clip-type-list", placeholder: "空欄時: 単体=stable_diffusion / Dual=flux (Anima=stable_diffusion)" });
-  const comfyVaeList = el(doc, "datalist", { id: "comfy-vae-list" });
-  const comfyVaeIn = el(doc, "input", { type: "text", id: "comfy-vae-name", list: "comfy-vae-list", placeholder: "任意: checkpoint 未同梱時 (例: qwen_image_vae.safetensors / ae.safetensors)" });
+  const comfyClipList = listPicker("comfy-clip-list", () => comfyClipIn);
+  const comfyClip2List = listPicker("comfy-clip2-list", () => comfyClip2In);
+  const comfyClipIn = el(doc, "input", { type: "text", id: "comfy-clip-name", placeholder: "任意: checkpoint 未同梱時 (例: JANIMA_v10_txt.safetensors)" });
+  const comfyClip2In = el(doc, "input", { type: "text", id: "comfy-clip-name2", placeholder: "任意: 2つ目指定時 DualCLIPLoader を使用 (例: t5xxl_fp8_e4m3fn.safetensors)" });
+  const comfyClipTypeList = listPicker("comfy-clip-type-list", () => comfyClipTypeIn);
+  const comfyClipTypeIn = el(doc, "input", { type: "text", id: "comfy-clip-type", placeholder: "空欄時: 単体=stable_diffusion / Dual=flux (Anima=stable_diffusion)" });
+  const comfyVaeList = listPicker("comfy-vae-list", () => comfyVaeIn);
+  const comfyVaeIn = el(doc, "input", { type: "text", id: "comfy-vae-name", placeholder: "任意: checkpoint 未同梱時 (例: qwen_image_vae.safetensors / ae.safetensors)" });
   const comfyLatentSel = el(doc, "select", { id: "comfy-latent-type" },
     el(doc, "option", { value: "standard", text: "標準 4ch (EmptyLatentImage / SD1.5・SDXL・Illustrious・Anima)" }),
     el(doc, "option", { value: "sd3", text: "16ch (EmptySD3LatentImage / Flux・SD3・Z-Image・Qwen)" }),
   );
-  const comfySamplerList = el(doc, "datalist", { id: "comfy-sampler-list" });
-  const comfySamplerIn = el(doc, "input", { type: "text", id: "comfy-sampler-name", list: "comfy-sampler-list", placeholder: "euler / er_sde / dpmpp_2m 等" });
-  const comfySchedulerList = el(doc, "datalist", { id: "comfy-scheduler-list" });
-  const comfySchedulerIn = el(doc, "input", { type: "text", id: "comfy-scheduler", list: "comfy-scheduler-list", placeholder: "normal / simple / sgm_uniform 等" });
+  const comfySamplerList = listPicker("comfy-sampler-list", () => comfySamplerIn);
+  const comfySamplerIn = el(doc, "input", { type: "text", id: "comfy-sampler-name", placeholder: "euler / er_sde / dpmpp_2m 等" });
+  const comfySchedulerList = listPicker("comfy-scheduler-list", () => comfySchedulerIn);
+  const comfySchedulerIn = el(doc, "input", { type: "text", id: "comfy-scheduler", placeholder: "normal / simple / sgm_uniform 等" });
   const comfyWidthIn = el(doc, "input", { type: "number", id: "comfy-width", min: "64", max: "4096" });
   const comfyHeightIn = el(doc, "input", { type: "number", id: "comfy-height", min: "64", max: "4096" });
   const comfyStepsIn = el(doc, "input", { type: "number", id: "comfy-steps", min: "1", max: "150" });
   const comfyCfgIn = el(doc, "input", { type: "number", id: "comfy-cfg", step: "0.5", min: "0", max: "30" });
   const comfyTimeoutIn = el(doc, "input", { type: "number", id: "comfy-timeout", min: "5", max: "600" });
   const comfyStyleIn = el(doc, "input", { type: "text", id: "comfy-style-prefix", placeholder: "例: masterpiece, best quality" });
+  const comfyPromptStyleSel = el(doc, "select", { id: "comfy-prompt-style" },
+    el(doc, "option", { value: "auto", text: "自動（モデル名から判定）" }),
+    el(doc, "option", { value: "tags", text: "Danbooru タグ（SDXL・Illustrious・Pony 等）" }),
+    el(doc, "option", { value: "mixed", text: "タグ＋短文（Anima）" }),
+    el(doc, "option", { value: "natural", text: "自然文（Flux・Qwen-Image・Z-Image 等）" }),
+  );
   const comfyNegIn = el(doc, "textarea", { id: "comfy-default-negative", class: "llm-textarea", rows: "2", placeholder: "既定のネガティブプロンプト" });
   const comfyFreeVramIn = el(doc, "input", { type: "checkbox", id: "comfy-free-vram" });
   const comfyWorkflowIn = el(doc, "textarea", {
@@ -1322,7 +1463,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
     comfyCkptIn, comfyUnetIn, comfyUnetDtypeSel, comfyClipIn, comfyClip2In, comfyClipTypeIn,
     comfyVaeIn, comfyLatentSel, comfySamplerIn, comfySchedulerIn,
     comfyWidthIn, comfyHeightIn, comfyStepsIn, comfyCfgIn, comfyTimeoutIn,
-    comfyStyleIn, comfyNegIn, comfyFreeVramIn, comfyWorkflowIn,
+    comfyStyleIn, comfyPromptStyleSel, comfyNegIn, comfyFreeVramIn, comfyWorkflowIn,
   ];
   const comfyCkptRow = el(doc, "div", { class: "cfg-row" },
     el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-checkpoint", class: "cfg-label", text: "チェックポイント名" })),
@@ -1333,9 +1474,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
   const comfyUnetDtypeRow = el(doc, "div", { class: "cfg-row" },
     el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-unet-dtype", class: "cfg-label", text: "UNET 量子化 (weight_dtype)" })),
     el(doc, "div", { class: "cfg-control" }, comfyUnetDtypeSel));
-  const fillDatalist = (dl, items) => {
-    dl.replaceChildren(...(items ?? []).map((name) => el(doc, "option", { value: name })));
-  };
+  const fillDatalist = fillPicker;
   let quickModelKeys = new Set();
   const syncComfyQuickModel = () => {
     const cc = model.comfyDraft();
@@ -1357,6 +1496,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
     fillDatalist(comfyCkptList, cat.checkpoints);
     fillDatalist(comfyUnetList, cat.unets);
     fillDatalist(comfyClipList, cat.clips);
+    fillDatalist(comfyClip2List, cat.clips);
     fillDatalist(comfyVaeList, cat.vaes);
     fillDatalist(comfySamplerList, cat.samplers);
     fillDatalist(comfySchedulerList, cat.schedulers);
@@ -1427,6 +1567,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
     comfyCfgIn.value = cc.cfg ?? 7.0;
     comfyTimeoutIn.value = cc.timeout_secs ?? 180;
     comfyStyleIn.value = cc.style_prefix ?? "";
+    comfyPromptStyleSel.value = cc.prompt_style ?? "auto";
     comfyNegIn.value = cc.default_negative ?? "";
     comfyFreeVramIn.checked = !!cc.free_vram_after;
     comfyWorkflowIn.value = cc.workflow_json ?? "";
@@ -1487,6 +1628,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
   bindComfy(comfyCfgIn, "cfg");
   bindComfy(comfyTimeoutIn, "timeout_secs");
   bindComfy(comfyStyleIn, "style_prefix");
+  bindComfy(comfyPromptStyleSel, "prompt_style");
   bindComfy(comfyNegIn, "default_negative");
   bindComfy(comfyFreeVramIn, "free_vram_after", () => comfyFreeVramIn.checked);
   bindComfy(comfyWorkflowIn, "workflow_json");
@@ -1646,7 +1788,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
       if (res === null) { comfyResultBox.classList.add("hidden"); return; }
       if (res.ok) {
         if (Array.isArray(res.checkpoints) && res.checkpoints.length) {
-          comfyCkptList.replaceChildren(...res.checkpoints.map((name) => el(doc, "option", { value: name })));
+          fillDatalist(comfyCkptList, res.checkpoints);
         }
         const ver = res.comfyui_version ? `ComfyUI ${res.comfyui_version}` : "ComfyUI";
         const dev = res.device_name ? ` / ${res.device_name}` : "";
@@ -1684,7 +1826,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
     try {
       const list = await model.fetchModels();
       if (list === null) return;
-      modelList.replaceChildren(...list.map((item) => el(doc, "option", { value: item.id })));
+      fillDatalist(modelList, list.map((item) => item.id));
       if (list.length === 0) {
         showResult(false, "モデルが見つかりません（0 件）", ["LM Studio 等でモデルをロードしてから再度取得してください。"]);
       } else {
@@ -1792,7 +1934,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
     el(doc, "div", { class: "cfg-row" },
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-clip-name2", class: "cfg-label", text: "外部 CLIP 2 (DualCLIPLoader)" }),
         el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "指定時は DualCLIPLoader を使用（Flux 等）" }))),
-      el(doc, "div", { class: "cfg-control" }, comfyClip2In)),
+      el(doc, "div", { class: "cfg-control" }, comfyClip2In, comfyClip2List)),
     el(doc, "div", { class: "cfg-row" },
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-clip-type", class: "cfg-label", text: "CLIP タイプ (CLIPLoader / DualCLIP type)" }),
         el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "Anima=stable_diffusion / Z-Image=lumina2 / Qwen=qwen_image / Flux=flux" }))),
@@ -1829,6 +1971,10 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-style-prefix", class: "cfg-label", text: "スタイル接頭辞" })),
       el(doc, "div", { class: "cfg-control" }, comfyStyleIn)),
     el(doc, "div", { class: "cfg-row" },
+      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-prompt-style", class: "cfg-label", text: "プロンプト形式" }),
+        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "挿絵タブの自動プロンプトをモデルに合う書き方で作成" }))),
+      el(doc, "div", { class: "cfg-control" }, comfyPromptStyleSel)),
+    el(doc, "div", { class: "cfg-row" },
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-default-negative", class: "cfg-label", text: "既定ネガティブ" })),
       el(doc, "div", { class: "cfg-control" }, comfyNegIn)),
     el(doc, "label", { class: "row" }, comfyFreeVramIn, "生成後に ComfyUI の VRAM を解放する (/free)"),
@@ -1838,6 +1984,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError }) {
       el(doc, "div", { class: "cfg-control" }, comfyWorkflowIn)),
     el(doc, "div", { class: "row" }, comfyTestBtn),
     comfyResultBox,
+    danbooruSection(doc, invoke, subscribeDanbooru, onError, translateNames),
   );
 
   m.body.append(presetRow, grid,

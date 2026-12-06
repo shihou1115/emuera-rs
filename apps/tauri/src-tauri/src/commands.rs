@@ -6,6 +6,9 @@ use emuera_llm::{
     ComfyConnectionTestResult, ComfyGenerateRequest, ComfyLoaderMode, ComfyModelCatalog,
     ComfyPresetSuggestion, ComfyUiClient, ComfyUiConfig, ConnectionTestResult, LlmClient,
     LlmConfig, ModelInfo, compose_prompts, suggest_comfy_preset,
+    APPEARANCE_DRAFT_INSTRUCTION, DanbooruCandidate, DanbooruClient, DanbooruTranslation, NAME_TRANSLATION_INSTRUCTION,
+    clean_appearance_tags, exact_candidate, translated_candidate, ensure_appearance, resolve_prompt_style,
+    scene_prompt_instruction,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -1224,21 +1227,37 @@ pub async fn generate_scene_prompt_with_config(
     }
     let config = config.await?;
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
-    let chars: Vec<_> = snapshot
-        .characters
+    let style = resolve_prompt_style(&config.comfyui);
+    let variant = variant_folder_name(snapshot.game_dir.as_deref(), &snapshot.title);
+    let book = hub.appearance_book(&variant);
+    let danbooru = hub.danbooru_dict();
+    // Only characters known to be in the scene; `other` is filler that would invite wrong people.
+    let scene: Vec<_> = snapshot.characters.iter().filter(|c| c.role != "other").collect();
+    // Saved tags first, then the Danbooru dictionary, then the game's own CSTR tags.
+    let appearance_of = |c: &CharaBriefSnapshot| {
+        book.get(&c.name)
+            .map(str::to_owned)
+            .or_else(|| danbooru.appearance_for(&variant, &c.name).map(|a| a.prompt_tags()))
+            .unwrap_or_else(|| clean_appearance_tags(&c.image_tags))
+    };
+    let chars: Vec<_> = scene
         .iter()
-        .take(6)
         .map(|c| json!({
             "name": c.name,
             "callname": c.callname,
-            "attributes": c.attributes,
+            "role": c.role,
+            "appearance": appearance_of(c),
+            "traits": c.talents.iter().take(30).collect::<Vec<_>>(),
         }))
         .collect();
+    let main_appearance = scene.iter().find(|c| c.role == "target").map(|c| appearance_of(c)).unwrap_or_default();
     let context = json!({
         "title": snapshot.title,
         "hint": instruction.as_deref().unwrap_or("").trim(),
+        "prompt_style": style.as_str(),
         "characters": chars,
-        "plain_tail": snapshot.plain_tail,
+        "outfit_hint": snapshot.outfit_hint,
+        "plain_tail": if snapshot.scene_tail.is_empty() { &snapshot.plain_tail } else { &snapshot.scene_tail },
     })
     .to_string();
     let string = json!({"type": "string"});
@@ -1261,7 +1280,7 @@ pub async fn generate_scene_prompt_with_config(
                 High,
                 false
             ),
-            "Convert the current Era game scene (Japanese text and optional user hint) into an English Stable Diffusion / ComfyUI image prompt. Fill `prompt` with comma-separated English Danbooru/SDXL visual tags covering subject, expression, pose, clothing, lighting, framing, and background (no commentary), `negative` with extra unwanted tags (or empty string), and `summary_ja` with one concise Japanese sentence describing the scene.",
+            &scene_prompt_instruction(style),
             schema,
             || None,
         )
@@ -1269,7 +1288,7 @@ pub async fn generate_scene_prompt_with_config(
 
     let comfy_cfg = config.comfyui.clone();
     let mapped = outcome.map(|data| {
-        let raw_prompt = data["prompt"].as_str().unwrap_or_default().trim().to_owned();
+        let raw_prompt = ensure_appearance(data["prompt"].as_str().unwrap_or_default(), style, &main_appearance);
         let llm_negative = data["negative"].as_str().unwrap_or_default().trim().to_owned();
         let summary_ja = data["summary_ja"].as_str().unwrap_or_default().trim().to_owned();
         let model = data["model"].as_str().unwrap_or_default().to_owned();
@@ -1291,7 +1310,509 @@ pub async fn generate_scene_prompt_with_config(
                 }
             }
         };
-        ScenePromptResult { prompt, negative, summary_ja, model, elapsed_ms }
+        ScenePromptResult { prompt, negative, summary_ja, model, elapsed_ms, prompt_style: style.as_str().into() }
+    });
+    reconcile_ai_outcome(host, mapped)
+}
+
+/// Characters in the current scene (MASTER excluded) with their game and saved appearance tags.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_scene_characters(
+    app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>,
+) -> SessionResult<SceneCharactersResult> {
+    scene_characters_with_config(&host, &hub, &get_llm_config(app).await?.comfyui)
+}
+
+pub fn scene_characters_with_config(
+    host: &SessionHost, hub: &AiHub, comfy: &ComfyUiConfig,
+) -> SessionResult<SceneCharactersResult> {
+    let snapshot = host.call(|session| Ok(session.snapshot_player_context(0, 0)))?;
+    let variant = variant_folder_name(snapshot.game_dir.as_deref(), &snapshot.title);
+    let book = hub.appearance_book(&variant);
+    let danbooru = hub.danbooru_dict();
+    let style = resolve_prompt_style(comfy);
+    let characters = snapshot.characters.iter()
+        .filter(|c| !matches!(c.role.as_str(), "player" | "other") && !c.name.is_empty())
+        .map(|c| SceneCharacterAppearance {
+            name: c.name.clone(),
+            callname: c.callname.clone(),
+            role: c.role.clone(),
+            game_tags: clean_appearance_tags(&c.image_tags),
+            user_tags: book.get(&c.name).unwrap_or_default().to_owned(),
+            danbooru_tag: danbooru.mapping(&variant, &c.name).map(str::to_owned),
+            danbooru_tags: danbooru.appearance_for(&variant, &c.name).map(|a| a.prompt_tags()).unwrap_or_default(),
+        })
+        .collect();
+    Ok(SceneCharactersResult {
+        variant, prompt_style: style.as_str().into(), prompt_style_label: style.label_ja().into(), characters,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn save_character_appearance(
+    host: State<'_, SessionHost>, hub: State<'_, AiHub>, name: String, tags: String,
+) -> SessionResult<String> {
+    save_character_appearance_with(&host, &hub, &name, &tags)
+}
+
+pub fn save_character_appearance_with(host: &SessionHost, hub: &AiHub, name: &str, tags: &str) -> SessionResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("キャラクター名が空です。".into());
+    }
+    let (_, game_dir, title) = host.call(|session| Ok(session.variant_context()))?;
+    hub.save_appearance(&variant_folder_name(game_dir.as_deref(), &title), name, tags)
+}
+
+fn current_variant(host: &SessionHost) -> SessionResult<String> {
+    let (_, game_dir, title) = host.call(|session| Ok(session.variant_context()))?;
+    Ok(variant_folder_name(game_dir.as_deref(), &title))
+}
+
+fn danbooru_client() -> SessionResult<DanbooruClient> {
+    DanbooruClient::new().map_err(|e| e.to_string())
+}
+
+/// Searches Danbooru character tags for a name. Sends only `query` to danbooru.donmai.us, and
+/// only when the player presses the search button.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn danbooru_search(query: String) -> SessionResult<Vec<DanbooruCandidate>> {
+    danbooru_client()?.search_characters(&query).await.map_err(|e| e.to_string())
+}
+
+/// Records `tag` as the Danbooru character for the game name `name` in the current variant and
+/// returns its appearance tags, from the local dictionary when cached (`refresh` refetches).
+/// An empty `tag` records "no Danbooru character" so bulk prefetch skips the name.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn danbooru_pick(
+    host: State<'_, SessionHost>, hub: State<'_, AiHub>, name: String, tag: String, refresh: Option<bool>,
+) -> SessionResult<DanbooruPick> {
+    danbooru_pick_with(&host, &hub, &danbooru_client()?, &name, &tag, refresh.unwrap_or(false)).await
+}
+
+pub async fn danbooru_pick_with(
+    host: &SessionHost, hub: &AiHub, client: &DanbooruClient, name: &str, tag: &str, refresh: bool,
+) -> SessionResult<DanbooruPick> {
+    let (name, tag) = (name.trim(), tag.trim());
+    if name.is_empty() {
+        return Err("キャラクター名が空です。".into());
+    }
+    let variant = current_variant(host)?;
+    if tag.is_empty() {
+        hub.update_danbooru_dict(|dict| dict.set_mapping(&variant, name, ""))?;
+        return Ok(DanbooruPick { name: name.into(), tag: String::new(), post_count: 0, tags: String::new(), cached: true });
+    }
+    let cached = if refresh { None } else { hub.danbooru_dict().characters.get(tag).cloned() };
+    let (appearance, from_cache) = match cached {
+        Some(appearance) => (appearance, true),
+        None => (client.fetch_appearance(tag).await.map_err(|e| e.to_string())?, false),
+    };
+    hub.update_danbooru_dict(|dict| {
+        dict.set_mapping(&variant, name, &appearance.tag);
+        dict.characters.insert(appearance.tag.clone(), appearance.clone());
+    })?;
+    Ok(DanbooruPick {
+        name: name.into(),
+        tag: appearance.tag.clone(),
+        post_count: appearance.post_count,
+        tags: appearance.prompt_tags(),
+        cached: from_cache,
+    })
+}
+
+/// Forgets the Danbooru character chosen for `name` in the current variant.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn danbooru_forget(host: State<'_, SessionHost>, hub: State<'_, AiHub>, name: String) -> SessionResult<()> {
+    let variant = current_variant(&host)?;
+    hub.update_danbooru_dict(|dict| dict.forget_mapping(&variant, name.trim()))
+}
+
+/// What the settings dialog shows about the dictionary for the loaded game.
+#[derive(Debug, Clone, Serialize)]
+pub struct DanbooruDictSummary {
+    pub loaded: bool,
+    pub variant: String,
+    /// Names in the game's character CSVs.
+    pub names: usize,
+    /// Names mapped to a Danbooru character.
+    pub resolved: usize,
+    /// Names looked up without a match.
+    pub unresolved: usize,
+    /// Names with an LLM translation.
+    pub translated: usize,
+    /// Characters cached in the dictionary (all games).
+    pub cached_characters: usize,
+    pub running: bool,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn danbooru_dict_summary(host: State<'_, SessionHost>, hub: State<'_, AiHub>) -> SessionResult<DanbooruDictSummary> {
+    danbooru_dict_summary_with(&host, &hub)
+}
+
+pub fn danbooru_dict_summary_with(host: &SessionHost, hub: &AiHub) -> SessionResult<DanbooruDictSummary> {
+    let (loaded, names) = host.call(|session| Ok((session.is_loaded(), session.character_template_names())))?;
+    let variant = current_variant(host)?;
+    let dict = hub.danbooru_dict();
+    let (mut resolved, mut unresolved) = (0, 0);
+    let translated = dict.translations.get(&variant).map_or(0, |t| names.iter().filter(|n| t.contains_key(*n)).count());
+    for name in &names {
+        match dict.mapping(&variant, name) {
+            Some("") => unresolved += 1,
+            Some(_) => resolved += 1,
+            None => {}
+        }
+    }
+    Ok(DanbooruDictSummary {
+        loaded,
+        variant,
+        names: names.len(),
+        resolved,
+        unresolved,
+        translated,
+        cached_characters: dict.characters.len(),
+        running: hub.danbooru_prefetch_running(),
+    })
+}
+
+/// Looks up every character CSV name of the loaded game on Danbooru (only when the player starts
+/// it from the settings dialog). Names already in the dictionary are skipped; only exact
+/// other-name matches are recorded, so ambiguous names stay for manual picking.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn danbooru_prefetch_start(
+    app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, retry_unresolved: Option<bool>,
+) -> SessionResult<DanbooruPrefetchProgress> {
+    danbooru_prefetch_with(
+        &host,
+        &hub,
+        &danbooru_client()?,
+        retry_unresolved.unwrap_or(false),
+        std::time::Duration::from_millis(DANBOORU_REQUEST_INTERVAL_MS),
+        |progress| { let _ = app.emit("danbooru-progress", progress); },
+    )
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn danbooru_prefetch_cancel(hub: State<'_, AiHub>) -> bool {
+    hub.cancel_danbooru_prefetch()
+}
+
+/// Pause between Danbooru requests during bulk prefetch, to stay polite to the public API.
+const DANBOORU_REQUEST_INTERVAL_MS: u64 = 700;
+/// Bulk prefetch stops after this many failed names in a row (offline, blocked, …).
+const DANBOORU_MAX_CONSECUTIVE_ERRORS: usize = 3;
+
+pub async fn danbooru_prefetch_with(
+    host: &SessionHost,
+    hub: &AiHub,
+    client: &DanbooruClient,
+    retry_unresolved: bool,
+    interval: std::time::Duration,
+    mut on_progress: impl FnMut(&DanbooruPrefetchProgress),
+) -> SessionResult<DanbooruPrefetchProgress> {
+    let names = host.call(|session| Ok(session.character_template_names()))?;
+    if names.is_empty() {
+        return Err("ゲームが読み込まれていないか、キャラ CSV に名前がありません。".into());
+    }
+    let variant = current_variant(host)?;
+    let cancel = hub.begin_danbooru_prefetch().ok_or("Danbooru の一括取得はすでに実行中です。")?;
+    struct EndGuard<'a>(&'a AiHub);
+    impl Drop for EndGuard<'_> {
+        fn drop(&mut self) {
+            self.0.end_danbooru_prefetch();
+        }
+    }
+    let _end = EndGuard(hub);
+
+    let mut progress = DanbooruPrefetchProgress { total: names.len(), ..Default::default() };
+    on_progress(&progress);
+    let mut consecutive_errors = 0;
+    let mut first_request = true;
+    for name in &names {
+        if cancel.load(Ordering::Relaxed) {
+            progress.cancelled = true;
+            break;
+        }
+        progress.current = name.clone();
+        let known = hub.danbooru_dict().mapping(&variant, name).map(str::to_owned);
+        if known.as_deref().is_some_and(|tag| !tag.is_empty() || !retry_unresolved) {
+            progress.skipped += 1;
+            progress.done += 1;
+            on_progress(&progress);
+            continue;
+        }
+        if !first_request {
+            tokio::time::sleep(interval).await;
+        }
+        first_request = false;
+        match danbooru_resolve_one(hub, client, &variant, name, interval).await {
+            Ok(true) => {
+                progress.resolved += 1;
+                consecutive_errors = 0;
+            }
+            Ok(false) => {
+                progress.unresolved += 1;
+                consecutive_errors = 0;
+            }
+            Err(error) => {
+                progress.errors += 1;
+                progress.last_error = error;
+                consecutive_errors += 1;
+            }
+        }
+        progress.done += 1;
+        on_progress(&progress);
+        if consecutive_errors >= DANBOORU_MAX_CONSECUTIVE_ERRORS {
+            break;
+        }
+    }
+    progress.current.clear();
+    progress.finished = true;
+    on_progress(&progress);
+    Ok(progress)
+}
+
+/// Searches one name and records the match (true) or "no match" (false): first the Japanese name
+/// against Danbooru's other names, then the LLM translation's queries, if the name was translated.
+async fn danbooru_resolve_one(
+    hub: &AiHub, client: &DanbooruClient, variant: &str, name: &str, interval: std::time::Duration,
+) -> Result<bool, String> {
+    let translation = hub.danbooru_dict().translations.get(variant).and_then(|t| t.get(name)).cloned().unwrap_or_default();
+    let candidates = client.search_characters(name).await.map_err(|e| e.to_string())?;
+    let mut best = exact_candidate(name, translation.effective_copyright(), &candidates).map(|c| c.tag.clone());
+    if best.is_none() {
+        for (query, exact) in translation.queries() {
+            tokio::time::sleep(interval).await;
+            let found = client.search_characters(&query).await.map_err(|e| e.to_string())?;
+            if let Some(hit) = translated_candidate(&query, exact, translation.claimed(), translation.effective_copyright(), &found) {
+                best = Some(hit.tag.clone());
+                break;
+            }
+        }
+    }
+    let Some(best) = best else {
+        hub.update_danbooru_dict(|dict| dict.set_mapping(variant, name, ""))?;
+        return Ok(false);
+    };
+    let cached = hub.danbooru_dict().characters.get(&best).cloned();
+    let appearance = match cached {
+        Some(appearance) => appearance,
+        None => {
+            tokio::time::sleep(interval).await;
+            client.fetch_appearance(&best).await.map_err(|e| e.to_string())?
+        }
+    };
+    hub.update_danbooru_dict(|dict| {
+        dict.set_mapping(variant, name, &appearance.tag);
+        dict.characters.insert(appearance.tag.clone(), appearance);
+    })?;
+    Ok(true)
+}
+
+/// Names translated per LLM request in bulk mode.
+const DANBOORU_TRANSLATE_BATCH: usize = 30;
+
+/// Translates game names to Danbooru search terms with the LLM and stores them in the dictionary.
+/// With `names`, translates those (again when `retranslate`); without, the next batch of the
+/// game's character CSV names that have neither a translation nor a Danbooru character yet.
+#[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
+pub async fn danbooru_translate_names(
+    app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
+    names: Option<Vec<String>>, retranslate: Option<bool>, allow_remote: Option<bool>, confirm_token: Option<String>,
+) -> SessionResult<AiCallOutcome<DanbooruTranslateResult>> {
+    danbooru_translate_names_with_config(
+        &host,
+        &hub,
+        get_llm_config(app),
+        request_id,
+        names,
+        retranslate.unwrap_or(false),
+        RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() },
+    )
+    .await
+}
+
+pub async fn danbooru_translate_names_with_config(
+    host: &SessionHost,
+    hub: &AiHub,
+    config: impl std::future::Future<Output = SessionResult<LlmConfig>>,
+    request_id: String,
+    names: Option<Vec<String>>,
+    retranslate: bool,
+    approval: RemoteApproval<'_>,
+) -> SessionResult<AiCallOutcome<DanbooruTranslateResult>> {
+    let (epoch, game_dir, title) = host.call(|session| Ok(session.variant_context()))?;
+    let variant = variant_folder_name(game_dir.as_deref(), &title);
+    let dict = hub.danbooru_dict();
+    let pending: Vec<String> = match names {
+        Some(names) => names.into_iter().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
+            .filter(|n| retranslate || !dict.translations.get(&variant).is_some_and(|t| t.contains_key(n)))
+            .collect(),
+        None => host.call(|session| Ok(session.character_template_names()))?
+            .into_iter()
+            .filter(|n| !dict.translations.get(&variant).is_some_and(|t| t.contains_key(n)))
+            .filter(|n| dict.mapping(&variant, n).is_none_or(str::is_empty))
+            .collect(),
+    };
+    let batch: Vec<String> = pending.iter().take(DANBOORU_TRANSLATE_BATCH).cloned().collect();
+    let remaining = pending.len() - batch.len();
+    if batch.is_empty() {
+        let done = DanbooruTranslateResult { translated: Vec::new(), remaining: 0, model: String::new() };
+        return Ok(AiCallOutcome::success(epoch, done));
+    }
+    let config = config.await?;
+    let path = game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
+    let context = json!({ "title": title, "names": batch }).to_string();
+    let string = json!({"type": "string"});
+    let entry = object_schema(&[
+        ("name", string.clone()),
+        ("romaji", string.clone()),
+        ("english", string.clone()),
+        ("tags", json!({"type": "array", "items": {"type": "string"}, "maxItems": 3})),
+        ("copyright", string),
+    ]);
+    let schema = object_schema(&[
+        ("work", json!({"type": "string"})),
+        ("characters", json!({"type": "array", "items": entry, "maxItems": DANBOORU_TRANSLATE_BATCH})),
+    ]);
+    let outcome = hub
+        .structured(
+            &AiRequest {
+                config: &config, id: &request_id, feature: "danbooru_translate_names", epoch,
+                allow_remote: approval.allow_remote, confirm_token: approval.confirm_token, context: &context,
+                redact: &[path.as_ref()], priority: emuera_llm::LlmPriority::High, preemptible: false,
+            },
+            NAME_TRANSLATION_INSTRUCTION,
+            schema,
+            || None,
+        )
+        .await;
+    let mapped = outcome.map(|data| {
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().trim().to_owned();
+        let ascii_tag = |value: &serde_json::Value| {
+            let tag = emuera_llm::normalize_tag(&text(value));
+            if tag.is_ascii() { tag } else { String::new() }
+        };
+        let work = Some(ascii_tag(&data["work"])).filter(|w| !w.is_empty())
+            .unwrap_or_else(|| emuera_llm::title_copyright(&title).to_owned());
+        let mut found: Vec<(String, DanbooruTranslation)> = Vec::new();
+        for item in data["characters"].as_array().into_iter().flatten() {
+            let name = text(&item["name"]);
+            if !batch.contains(&name) {
+                continue;
+            }
+            // Small models may echo the Japanese name as the reading: use our own kana reading then.
+            let romaji = Some(ascii_tag(&item["romaji"])).filter(|r| !r.is_empty())
+                .or_else(|| emuera_llm::kana_to_romaji(&name))
+                .unwrap_or_default();
+            let english = text(&item["english"]);
+            let translation = DanbooruTranslation {
+                romaji,
+                english: if english.is_ascii() { english } else { String::new() },
+                tags: item["tags"].as_array().into_iter().flatten().map(ascii_tag)
+                    .filter(|t| !t.is_empty()).take(3).collect(),
+                copyright: ascii_tag(&item["copyright"]),
+                work: work.clone(),
+            };
+            found.push((name, translation));
+        }
+        // Names the model skipped are stored empty so bulk mode does not ask for them forever.
+        let translated: Vec<DanbooruNameTranslation> = batch.iter().map(|name| {
+            let translation = found.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone()).unwrap_or_else(|| DanbooruTranslation {
+                romaji: emuera_llm::kana_to_romaji(name).unwrap_or_default(),
+                work: work.clone(),
+                ..Default::default()
+            });
+            DanbooruNameTranslation {
+                name: name.clone(),
+                queries: translation.queries().into_iter().map(|(q, _)| q).collect(),
+                translation,
+            }
+        }).collect();
+        DanbooruTranslateResult { translated, remaining, model: data["model"].as_str().unwrap_or_default().to_owned() }
+    });
+    if let Some(data) = &mapped.data {
+        let save = hub.update_danbooru_dict(|dict| {
+            let names = dict.translations.entry(variant.clone()).or_default();
+            for item in &data.translated {
+                names.insert(item.name.clone(), item.translation.clone());
+            }
+        });
+        if let Err(error) = save {
+            return reconcile_ai_outcome(host, mapped.fail(error));
+        }
+    }
+    reconcile_ai_outcome(host, mapped)
+}
+
+/// Asks the LLM for one character's appearance tags (not saved; the player edits and saves).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn draft_character_appearance(
+    app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String, name: String,
+    allow_remote: Option<bool>, confirm_token: Option<String>,
+) -> SessionResult<AiCallOutcome<AppearanceDraft>> {
+    draft_character_appearance_with_config(
+        &host,
+        &hub,
+        get_llm_config(app),
+        request_id,
+        name,
+        RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() },
+    )
+    .await
+}
+
+pub async fn draft_character_appearance_with_config(
+    host: &SessionHost,
+    hub: &AiHub,
+    config: impl std::future::Future<Output = SessionResult<LlmConfig>>,
+    request_id: String,
+    name: String,
+    approval: RemoteApproval<'_>,
+) -> SessionResult<AiCallOutcome<AppearanceDraft>> {
+    let snapshot = host.call(|session| Ok(session.snapshot_player_context(0, 0)))?;
+    if !snapshot.loaded {
+        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("ゲームが読み込まれていません。"));
+    }
+    let Some(chara) = snapshot.characters.iter().find(|c| c.name == name.trim()) else {
+        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("そのキャラクターは現在の場面にいません。"));
+    };
+    let config = config.await?;
+    let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
+    let context = json!({
+        "title": snapshot.title,
+        "name": chara.name,
+        "callname": chara.callname,
+        "traits": chara.talents.iter().take(40).collect::<Vec<_>>(),
+    })
+    .to_string();
+    let string = json!({"type": "string"});
+    let schema = object_schema(&[("tags", string.clone()), ("note_ja", string)]);
+    sync_player_names(host, hub);
+    let outcome = hub
+        .structured(
+            &phase_two_request!(
+                config,
+                request_id,
+                "draft_character_appearance",
+                snapshot,
+                approval,
+                context,
+                path,
+                High,
+                false
+            ),
+            APPEARANCE_DRAFT_INSTRUCTION,
+            schema,
+            || None,
+        )
+        .await;
+    let mapped = outcome.map(|data| AppearanceDraft {
+        tags: clean_appearance_tags(data["tags"].as_str().unwrap_or_default()),
+        note_ja: data["note_ja"].as_str().unwrap_or_default().trim().to_owned(),
+        model: data["model"].as_str().unwrap_or_default().to_owned(),
     });
     reconcile_ai_outcome(host, mapped)
 }
@@ -1385,7 +1906,7 @@ pub async fn generate_comfyui_image_with_config(
     if req.prompt.trim().is_empty() {
         return reconcile_ai_outcome(
             host,
-            AiCallOutcome::empty(epoch).fail("画像生成プロンプトが空です。プロンプトを入力するか「画面から自動生成」を使用してください。"),
+            AiCallOutcome::empty(epoch).fail("画像生成プロンプトが空です。プロンプトを入力するか「プロンプト作成」を使用してください。"),
         );
     }
 

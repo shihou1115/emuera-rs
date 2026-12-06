@@ -13,6 +13,7 @@ import {
 import {
   CONFIG_FIELDS, CONFIG_TABS, createConfigModel, createDebugModel, createClipboardModel, coerceFieldValue,
   colorToHex, hexToColor, fieldMatches, LLM_PRESETS, DEFAULT_COMFYUI_CONFIG, createLlmModel, showDebugDialog, showMacroDialog, createUpdateModel, showUpdateDialog,
+  danbooruSection,
 } from "./dialogs.mjs";
 import {
   diagnosticsFrom, errorDiagnostic, diagnosticsSummary, diagnosticsText, formatPosition, waitChip,
@@ -1129,6 +1130,7 @@ class TestElement {
       fn({ target: this, preventDefault() {}, stopPropagation() {}, ...event })));
   }
   click() { if (!this.disabled) return this.dispatch("click"); }
+  dispatchEvent(event) { this.dispatch(event.type); return true; }
   focus() { this.doc.activeElement = this; }
   select() {}
   scrollIntoView(options) { this.scrolled = options; }
@@ -1512,6 +1514,186 @@ test("LlmDialog model handles ComfyUI validation, legacy preservation, checkpoin
   assert.equal(invoke.of("save_llm_config")[0].config.comfyui.free_vram_after, true);
 });
 
+test("image tab character appearance tags: load, LLM draft, save, and prompt style in status", async () => {
+  const saved = [];
+  const { calls, $ } = await testBoot({
+    list_comfyui_images: () => [],
+    get_scene_characters: () => ({
+      variant: "eraTW", prompt_style: "tags", prompt_style_label: "Danbooru タグ",
+      characters: [
+        { name: "八雲藍", callname: "藍", role: "target", game_tags: "", user_tags: "" },
+        { name: "橙", callname: "橙", role: "companion", game_tags: "cat ears, red dress", user_tags: "" },
+      ],
+    }),
+    draft_character_appearance: ({ name }) => ({ ok: true, data: { tags: `${name} tags, fox ears`, note_ja: "東方の原作", model: "m" } }),
+    save_character_appearance: ({ name, tags }) => { saved.push([name, tags]); return tags.trim(); },
+    generate_scene_prompt: () => ({ ok: true, data: { prompt: "1girl", negative: "", summary_ja: "台所", prompt_style: "natural" } }),
+  });
+  await $("ai-image-chars-reload").click();
+  await flush();
+  assert.equal($("ai-image-chars-info").textContent, "プロンプト形式: Danbooru タグ");
+  const rows = $("ai-image-chars-list").children;
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].textContent, /八雲藍（藍） — 相手/);
+  const [, ranTags, ranActions] = rows[0].children;
+  assert.match(rows[1].children[1].placeholder, /ゲーム定義のタグを使用中: cat ears, red dress/);
+
+  const [draftBtn, , saveBtn, status] = ranActions.children;
+  await draftBtn.click();
+  await flush();
+  assert.equal(ranTags.value, "八雲藍 tags, fox ears");
+  assert.match(status.textContent, /東方の原作/);
+  ranTags.value = " yakumo ran, fox ears ";
+  await saveBtn.click();
+  await flush();
+  assert.deepEqual(saved, [["八雲藍", " yakumo ran, fox ears "]]);
+  assert.equal(ranTags.value, "yakumo ran, fox ears");
+  assert.equal(status.textContent, "保存しました");
+  assert.ok(calls.some(([cmd, args]) => cmd === "draft_character_appearance" && args.name === "八雲藍"));
+
+  await $("ai-image-draft").click();
+  await flush();
+  assert.equal($("ai-image-status").textContent, "場面: 台所（形式: 自然文）");
+});
+
+test("image tab Danbooru search picks a character tag, fills tags, and can be undone", async () => {
+  const { calls, $ } = await testBoot({
+    list_comfyui_images: () => [],
+    get_scene_characters: () => ({
+      variant: "eraTW", prompt_style: "tags", prompt_style_label: "Danbooru タグ",
+      characters: [
+        { name: "八雲藍", callname: "藍", role: "target", game_tags: "", user_tags: "", danbooru_tag: null, danbooru_tags: "" },
+        { name: "橙", callname: "橙", role: "companion", game_tags: "", user_tags: "", danbooru_tag: "chen", danbooru_tags: "chen, cat ears" },
+      ],
+    }),
+    danbooru_search: ({ query }) => [
+      { tag: "yakumo_ran", label: "yakumo ran", post_count: 23410, matched_name: query },
+      { tag: "aiko_yakumo", label: "aiko yakumo", post_count: 2, matched_name: "八雲藍弧" },
+    ],
+    danbooru_pick: ({ name, tag }) => ({ name, tag, post_count: 23410, tags: tag ? "yakumo ran, blonde hair, fox tail" : "", cached: false }),
+    danbooru_forget: () => null,
+    danbooru_translate_names: ({ names }) => ({ ok: true, data: { remaining: 0, model: "m", translated: [{
+      name: names[0],
+      translation: { romaji: "yakumo_ran", english: "Ran Yakumo", tags: ["yakumo_ran"], copyright: "touhou", work: "touhou" },
+      queries: ["yakumo_ran", "ran_yakumo"],
+    }] } }),
+  });
+  await $("ai-image-chars-reload").click();
+  await flush();
+  const [ran, chen] = $("ai-image-chars-list").children;
+  assert.match(chen.children[1].placeholder, /Danbooru 辞書のタグを使用中: chen, cat ears/);
+  assert.match(chen.textContent, /Danbooru: chen/);
+  assert.doesNotMatch(ran.textContent, /Danbooru: /, "not looked up yet");
+
+  const [, ranTags, ranActions, , panel] = ran.children;
+  const [, searchBtn, , status] = ranActions.children;
+  assert.equal(panel.hidden, true);
+  assert.equal(calls.some(([cmd]) => cmd === "danbooru_search"), false, "no request before the player searches");
+  await searchBtn.click();
+  assert.equal(panel.hidden, false);
+  const [query, bar, note, results] = panel.children;
+  const [go, translateBtn] = bar.children;
+  assert.equal(query.value, "八雲藍");
+  await go.click();
+  await flush();
+  assert.equal(results.children.length, 2);
+  assert.match(results.children[0].textContent, /yakumo ran（23410件） ← 八雲藍/);
+  await results.children[0].click();
+  await flush();
+  assert.ok(calls.some(([cmd, args]) => cmd === "danbooru_pick" && args.name === "八雲藍" && args.tag === "yakumo_ran"));
+  assert.equal(ranTags.value, "yakumo ran, blonde hair, fox tail");
+  assert.match(status.textContent, /yakumo_ran を登録しました/);
+  assert.match(ran.textContent, /Danbooru: yakumo_ran/);
+  assert.equal(panel.hidden, true);
+
+  // LLM translation: the translated queries are searched and merged without duplicates.
+  await searchBtn.click();
+  const searchesBefore = calls.filter(([cmd]) => cmd === "danbooru_search").length;
+  await translateBtn.click();
+  await flush();
+  await flush();
+  assert.ok(calls.some(([cmd, args]) => cmd === "danbooru_translate_names" && args.names[0] === "八雲藍" && args.retranslate === true));
+  assert.match(note.textContent, /英訳: yakumo_ran \/ ran_yakumo（作品: touhou）/);
+  assert.equal(query.value, "yakumo_ran");
+  const searched = calls.filter(([cmd]) => cmd === "danbooru_search").slice(searchesBefore).map(([, args]) => args.query);
+  assert.deepEqual(searched, ["yakumo_ran", "ran_yakumo"]);
+  assert.equal(results.children.length, 2, "same tags from both queries are listed once");
+
+  const forget = chen.children[3].children.find((c) => c.textContent === "解除");
+  await forget.click();
+  await flush();
+  assert.ok(calls.some(([cmd, args]) => cmd === "danbooru_forget" && args.name === "橙"));
+  assert.doesNotMatch(chen.textContent, /Danbooru: chen/);
+  assert.doesNotMatch(chen.children[1].placeholder, /Danbooru/);
+});
+
+test("settings Danbooru section translates names with the LLM in batches before the search", async () => {
+  const doc = testDocument();
+  const batches = [];
+  const translateNames = async (args) => {
+    batches.push(args);
+    return { ok: true, data: { translated: new Array(30).fill({}), remaining: batches.length === 1 ? 5 : 0 } };
+  };
+  const invoke = mockInvoke({
+    danbooru_dict_summary: () => ({ loaded: true, variant: "eraMegaten", names: 35, resolved: 0, unresolved: 0, translated: 0, cached_characters: 0, running: false }),
+    danbooru_prefetch_start: () => ({ done: 35, total: 35, resolved: 20, unresolved: 15, skipped: 0, errors: 0, finished: true, cancelled: false, current: "", last_error: "" }),
+  });
+  doc.body.append(danbooruSection(doc, invoke, () => () => {}, () => {}, translateNames));
+  await flush();
+  assert.equal(doc.getElementById("danbooru-use-llm").checked, true);
+  assert.equal(batches.length, 0, "nothing is translated before the button");
+  doc.getElementById("danbooru-prefetch-btn").click();
+  await flush();
+  await flush();
+  assert.deepEqual(batches, [{ names: null, retranslate: false }, { names: null, retranslate: false }]);
+  assert.equal(invoke.of("danbooru_prefetch_start").length, 1, "search runs after translation");
+  assert.match(doc.getElementById("danbooru-progress").textContent, /完了しました（35\/35）対応 20/);
+
+  // A failed translation still searches with the Japanese names and says so.
+  const failing = testDocument();
+  const invoke2 = mockInvoke({
+    danbooru_dict_summary: () => ({ loaded: true, variant: "eraMegaten", names: 1, resolved: 0, unresolved: 0, cached_characters: 0, running: false }),
+    danbooru_prefetch_start: () => ({ done: 1, total: 1, resolved: 0, unresolved: 1, skipped: 0, errors: 0, finished: true, cancelled: false }),
+  });
+  failing.body.append(danbooruSection(failing, invoke2, () => () => {}, () => {}, async () => ({ ok: false, error: "LLM が無効です" })));
+  await flush();
+  failing.getElementById("danbooru-prefetch-btn").click();
+  await flush();
+  await flush();
+  assert.equal(invoke2.of("danbooru_prefetch_start").length, 1);
+  assert.match(failing.getElementById("danbooru-progress").textContent, /英訳できませんでした（LLM が無効です）/);
+});
+
+test("settings Danbooru section prefetches only on demand, shows progress, and cancels", async () => {
+  const doc = testDocument();
+  let listener = null;
+  let finish;
+  const invoke = mockInvoke({
+    danbooru_dict_summary: () => ({ loaded: true, variant: "eraTW", names: 10, resolved: 3, unresolved: 2, cached_characters: 4, running: false }),
+    danbooru_prefetch_start: () => new Promise((resolve) => { finish = resolve; }),
+    danbooru_prefetch_cancel: () => true,
+  });
+  const section = danbooruSection(doc, invoke, (fn) => { listener = fn; return () => { listener = null; }; }, () => {});
+  doc.body.append(section);
+  await flush();
+  assert.deepEqual(invoke.calls.map((c) => c.cmd), ["danbooru_dict_summary"], "opening settings must not contact Danbooru");
+  assert.match(doc.getElementById("danbooru-summary").textContent, /キャラ 10 人のうち 対応済み 3 \/ 該当なし 2 \/ 未検索 5/);
+  doc.getElementById("danbooru-retry").checked = true;
+  doc.getElementById("danbooru-prefetch-btn").click();
+  await flush();
+  assert.deepEqual(invoke.of("danbooru_prefetch_start"), [{ retry_unresolved: true }]);
+  assert.equal(doc.getElementById("danbooru-prefetch-btn").disabled, true);
+  listener({ done: 2, total: 10, current: "八雲藍", resolved: 1, unresolved: 1, skipped: 0, errors: 0, finished: false });
+  assert.match(doc.getElementById("danbooru-progress").textContent, /取得中 2\/10「八雲藍」/);
+  doc.getElementById("danbooru-cancel-btn").click();
+  await flush();
+  assert.equal(invoke.of("danbooru_prefetch_cancel").length, 1);
+  finish({ done: 3, total: 10, resolved: 2, unresolved: 1, skipped: 0, errors: 0, finished: true, cancelled: true, current: "", last_error: "" });
+  await flush();
+  assert.match(doc.getElementById("danbooru-progress").textContent, /中止しました（3\/10）/);
+  assert.equal(listener, null, "unsubscribed after the run");
+});
+
 test("AI drawer image tab drafts prompts, tracks progress, renders gallery, and clears history", async () => {
   const { actions, $ } = await testBoot({
     list_comfyui_images: () => [],
@@ -1553,7 +1735,9 @@ test("AI drawer image tab drafts prompts, tracks progress, renders gallery, and 
   assert.equal($("ai-image").hidden, false);
 
   $("ai-image-hint").value = "午後の店内";
-  await $("ai-image-auto").click();
+  await $("ai-image-draft").click();
+  await flush();
+  await $("ai-image-generate").click();
   await flush();
 
   assert.equal($("ai-image-prompt").value, "cozy cafe, sunlight");
@@ -1932,19 +2116,19 @@ test("ComfyUI model and dialog handle loader modes, external CLIP/VAE, catalog f
 
   await doc.getElementById("comfy-fetch-checkpoints").click();
   assert.deepEqual(
-    doc.getElementById("comfy-unet-list").children.map((o) => o.value),
+    doc.getElementById("comfy-unet-list").children.slice(1).map((o) => o.value),
     ["flux\\flux1-dev.safetensors"],
   );
   assert.deepEqual(
-    doc.getElementById("comfy-vae-list").children.map((o) => o.value),
+    doc.getElementById("comfy-vae-list").children.slice(1).map((o) => o.value),
     ["qwen_image_vae.safetensors", "ae.safetensors"],
   );
   assert.deepEqual(
-    doc.getElementById("comfy-sampler-list").children.map((o) => o.value),
+    doc.getElementById("comfy-sampler-list").children.slice(1).map((o) => o.value),
     ["euler", "er_sde"],
   );
   assert.deepEqual(
-    doc.getElementById("comfy-clip-type-list").children.map((o) => o.value),
+    doc.getElementById("comfy-clip-type-list").children.slice(1).map((o) => o.value),
     ["stable_diffusion", "qwen_image", "lumina2"],
   );
 
@@ -1994,7 +2178,7 @@ test("ComfyUI model and dialog handle loader modes, external CLIP/VAE, catalog f
   clip2.value = "t5xxl_fp8_e4m3fn.safetensors";
   await clip2.dispatch("input");
   assert.deepEqual(
-    doc.getElementById("comfy-clip-type-list").children.map((o) => o.value),
+    doc.getElementById("comfy-clip-type-list").children.slice(1).map((o) => o.value),
     ["flux", "sd3"],
   );
 
@@ -2005,4 +2189,33 @@ test("ComfyUI model and dialog handle loader modes, external CLIP/VAE, catalog f
   assert.equal(ckptRow.hidden, true);
   assert.equal(unetRow.hidden, false);
   assert.equal(dtypeRow.hidden, false);
+});
+
+test("LLM model picker lists every fetched model, not only ones matching the current value", async () => {
+  const { showLlmDialog } = await import("./dialogs.mjs");
+  const ids = ["gemma4-12b-qat-uncensored-hauhaucs-balanced", "huihui-qwen3.8-27b-abliterated", "thinkingmachines/inkling-2-mini"];
+  const invoke = mockInvoke({
+    get_llm_config: { enabled: true, base_url: "http://localhost:1234/v1", api_key: "", model: ids[0] },
+    list_llm_models: ids.map((id) => ({ id, owned_by: "organization_owner" })),
+    save_llm_config: (a) => a.config,
+  });
+  const doc = testDocument();
+  await showLlmDialog({ doc, invoke });
+  const picker = doc.getElementById("llm-model-list");
+  const modelIn = doc.getElementById("llm-model");
+  assert.equal(picker.tagName, "SELECT");
+  assert.equal(modelIn.list, undefined, "no <datalist>: WebView2 filters it by the current value");
+  assert.equal(picker.disabled, true);
+
+  await doc.getElementById("llm-fetch-models").click();
+  assert.equal(picker.disabled, false);
+  assert.deepEqual(picker.children.slice(1).map((o) => o.value), ids);
+  assert.match(picker.children[0].textContent, /3/);
+
+  picker.value = ids[1];
+  await picker.dispatch("change");
+  assert.equal(modelIn.value, ids[1]);
+  assert.equal(picker.value, "", "picker resets to its placeholder after a pick");
+  await doc.getElementById("llm-save").click();
+  assert.equal(invoke.of("save_llm_config").at(-1).config.model, ids[1]);
 });

@@ -86,6 +86,9 @@ pub fn run() {
                 handle.path().app_data_dir().ok().as_deref(),
             );
             app.state::<ai::AiHub>().set_comfy_temp_dirs(temp_primary, temp_fallback);
+            app.state::<ai::AiHub>().set_appearance_dir(
+                handle.path().app_data_dir().ok().map(|dir| dir.join("comfy_appearance")),
+            );
             app.manage(SessionHost::new_with_ai(args, ai_cfg.enabled, ai_cfg.comfyui.enabled));
             if let Some(window) = app.get_webview_window("main") {
                 let (menu, debug_item) = build_menu(&handle)?;
@@ -207,6 +210,16 @@ pub fn run() {
             list_comfyui_models,
             suggest_comfyui_preset,
             generate_scene_prompt,
+            get_scene_characters,
+            save_character_appearance,
+            danbooru_search,
+            danbooru_translate_names,
+            danbooru_pick,
+            danbooru_forget,
+            danbooru_dict_summary,
+            danbooru_prefetch_start,
+            danbooru_prefetch_cancel,
+            draft_character_appearance,
             generate_comfyui_image,
             list_comfyui_images,
             clear_comfyui_images,
