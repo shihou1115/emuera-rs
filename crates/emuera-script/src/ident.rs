@@ -358,6 +358,15 @@ pub enum ResolvedVariable {
     UserPrivate(UserDefinedVarDef),
 }
 
+/// How the global declarations of two dictionaries differ (differential hot reload).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclarationDiff {
+    Same,
+    /// Only `CHARADATA` variables differ.
+    CharaDataOnly,
+    Changed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserMethodParam {
     pub value_type: ValueType,
@@ -520,6 +529,24 @@ impl IdentifierDictionary {
 
     pub fn use_macro(&self) -> bool {
         !self.macros.is_empty()
+    }
+
+    /// Compares everything a script declares globally: user global and `CHARADATA` variables
+    /// (type, dimensions, flags, defaults), `#DEFINE` macros, `#FUNCTION(S)` signatures and the
+    /// LLM header directives. Per-function private declarations live on the program's labels.
+    pub fn declaration_diff(&self, other: &Self) -> DeclarationDiff {
+        if self.user_global_vars != other.user_global_vars
+            || self.macros != other.macros
+            || self.user_methods != other.user_methods
+            || self.llm_enabled != other.llm_enabled
+            || self.llm_exposed_vars != other.llm_exposed_vars
+        {
+            DeclarationDiff::Changed
+        } else if self.user_chara_vars != other.user_chara_vars {
+            DeclarationDiff::CharaDataOnly
+        } else {
+            DeclarationDiff::Same
+        }
     }
 
     /// Names of user-defined global and character variables (`#DIM` / `#DIMS` in ERH), sorted.

@@ -11,6 +11,7 @@ use emuera_console::CbgViewSnapshot;
 use crate::console::{ExecConsole, InputRequest, InputResponse, InputType, RuntimeConsole};
 use crate::llm::{AsyncLlmKind, AsyncLlmRequest, AsyncLlmResponse, AsyncLlmStatus, LlmMemoryStore, LlmRuntimeState};
 use crate::console::{LlmConsoleQuery, LlmQueries};
+use crate::hot_reload::SourceFingerprint;
 use crate::save_load::{self, EraDataState};
 use crate::state::{
     BeginType, CallFrame, LoopRuntimeState, PendingScriptInput, PrivateSlot, ProcessState,
@@ -169,6 +170,23 @@ impl RuntimeGame {
             config, setting, replace, constant, var_data, idents, program, diag, contents,
             rng: Sfmt19937::from_seed(1), game_dir: exe_dir.to_owned(), save_dir, debug_mode,
         })
+    }
+
+    /// Hashes every source file this game was loaded from. `load_warnings` are the load's
+    /// diagnostics, the baseline a differential reload compares new errors against.
+    pub fn source_fingerprint(
+        &self, load_warnings: Vec<emuera_core::Warning>,
+    ) -> Result<SourceFingerprint, EmueraError> {
+        SourceFingerprint::capture(self, load_warnings)
+    }
+
+    /// Replaces the program and identifier dictionary wholesale (differential hot reload) and
+    /// returns the old program. The caller has checked that every `LabelId` stays valid.
+    pub(crate) fn swap_program(&mut self, mut program: Program, idents: IdentifierDictionary) -> Program {
+        program.generation = self.program.generation();
+        program.bump_generation();
+        self.idents = idents;
+        std::mem::replace(&mut self.program, program)
     }
 }
 

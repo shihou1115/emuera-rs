@@ -476,3 +476,7 @@ table.watch th, table.watch td { border: 1px solid var(--line); padding: 4px 6px
 .language-picker-body { line-height: 1.7; color: var(--text-2); font-size: 13px; }
 .language-picker-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); justify-content: stretch; }
 .language-picker-choices > button { width: 100%; padding: 6px 10px; font-size: 14px; white-space: nowrap; }
+
+/* v0.1.8 C */
+/* Reload notices carry a reason and function names: wrap to two lines instead of clipping them. */
+.inputbar > .status { min-width: 0; max-width: 50%; max-height: 2.7em; font-size: 12px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
