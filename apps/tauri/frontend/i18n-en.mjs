@@ -559,6 +559,7 @@ export const EN = {
   "ループバック以外の URL は許可されていません: {0}": "Only loopback URLs are allowed: {0}",
   "SHA-256 チェックサムが一致しません (期待: {0}, 実際: {1})。": "SHA-256 checksum mismatch (expected {0}, got {1}).",
   "SHA-256 チェックサムを検証中…": "Checking the SHA-256 checksum…",
+  "SHA-256 チェックサムを確認しました。": "SHA-256 checksum verified.",
   "URL が不正です: {0}": "Invalid URL: {0}",
   "URL にホストがありません: {0}": "The URL has no host: {0}",
   "このリリースに Windows x64 用 ZIP アセットが含まれていません。": "This release has no Windows x64 ZIP.",
