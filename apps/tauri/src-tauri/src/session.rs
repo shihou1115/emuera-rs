@@ -1,6 +1,6 @@
 use std::{cell::Cell, ffi::OsString, fs, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
-use emuera_console::{CbgViewSnapshot, DisplayLine, FrontendEvent, TooltipSettings};
+use emuera_console::{CbgViewSnapshot, DisplayLine, FrontendEvent, SoundCommand, TooltipSettings};
 use emuera_core::{Config, RgbColor, ScriptPosition, Warning, decode_era_bytes, encode_era_str};
 use emuera_core::key_macro::{KeyMacroStore, MAX_FKEY, MAX_GROUP};
 use emuera_runtime::{DefinedNameType, IdentifierDictionary, HeadlessConsole, InputRequest, InputResponse, InputType, Process, RunOutcome, RuntimeGame};
@@ -563,13 +563,14 @@ impl AppSession {
     /// EM+EE `QUIT_AND_RESTART`).
     fn reboot_batch(&mut self) -> StepBatch {
         let snap = self.reboot_game();
-        let mut events = vec![
+        let mut events = reboot_stop_sound_events();
+        events.extend([
             FrontendEvent::ClearDisplay,
             FrontendEvent::SetTitle(snap.title),
             FrontendEvent::SetBgColor(snap.bg_color),
             FrontendEvent::UpdateCbg(snap.cbg),
             FrontendEvent::SetAnimeTimer(snap.anime_timer_ms),
-        ];
+        ]);
         if let Some(tip) = snap.tooltip {
             events.push(FrontendEvent::SetTooltipStyle(tip));
         }
@@ -1605,6 +1606,22 @@ impl AppSession {
         }
         SearchLogSnapshot { loaded: self.process.is_some(), game_dir: self.game_dir.clone(),
             title: self.window_title(), chunks, epoch: self.session_epoch }
+    }
+}
+
+/// Events that silence BGM and sound effects before a reboot's fresh screen is shown.
+fn reboot_stop_sound_events() -> Vec<FrontendEvent> {
+    vec![FrontendEvent::Sound(SoundCommand::StopSound), FrontendEvent::Sound(SoundCommand::StopBgm)]
+}
+
+#[cfg(test)]
+mod reboot_sound_tests {
+    use super::*;
+
+    #[test]
+    fn reboot_stops_bgm_and_se_first() {
+        let events = reboot_stop_sound_events();
+        assert!(matches!(events.as_slice(), [FrontendEvent::Sound(SoundCommand::StopSound), FrontendEvent::Sound(SoundCommand::StopBgm)]));
     }
 }
 

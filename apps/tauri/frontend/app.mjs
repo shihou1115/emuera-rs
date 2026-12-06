@@ -7,6 +7,7 @@ import {
 } from "./renderer.mjs";
 import { createMacroController, resolveMacroKey } from "./macros.mjs";
 import { createSoundPlayer } from "./sound.mjs";
+import { renderTooltipContent } from "./tooltip.mjs";
 import { createDomLocalizer, askLanguage, savedLanguage, saveLanguage, t } from "./i18n.mjs";
 import { showConfigDialog, showDebugDialog, showClipboardDialog, showMacroDialog, showLlmDialog, showRemoteConfirmDialog, showUpdateDialog } from "./dialogs.mjs";
 import {
@@ -260,7 +261,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     const tip = ctrl.state.console.tooltip;
     const duration = tip.duration_ms > 0 ? tip.duration_ms : 5000;
     tipTimer = win.setTimeout(() => {
-      tooltipEl.textContent = text;
+      renderTooltipContent(doc, tooltipEl, text, tip, { assetBaseUrl: ctrl.state.assetBaseUrl, assetVersion: ctrl.state.assetVersion });
       tooltipEl.style.left = `${clientX + 12}px`;
       tooltipEl.style.top = `${clientY + 18}px`;
       tooltipEl.classList.remove("hidden");
@@ -682,13 +683,13 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     "lang-ja": () => setLanguage("ja"),
     title: () => confirmUi("タイトルへ戻りますか？") && guarded(() => ctrl.gotoTitle()),
     reload: () => confirmUi("ERBを再読込しますか？") && guarded(() => ctrl.reloadErb()),
-    reboot: () => confirmUi("ゲームを再起動しますか？") && guarded(() => ctrl.rebootGame()),
+    reboot: () => confirmUi("ゲームを再起動しますか？") && guarded(() => { sound.stopAll(); return ctrl.rebootGame(); }),
     savelog: () => guarded(async () => { const r = await ctrl.outputLog(); toast(`ログを保存しました: ${r?.saved_path ?? ""}`); }),
     cliplog: () => guarded(() => showClipboardDialog({ doc, invoke, onError: (e) => toast(String(e)) })),
     config: () => guarded(() => showConfigDialog({
       doc,
       invoke,
-      onSaved: (snap) => ctrl.applySnapshot(snap),
+      onSaved: (snap, reboot) => { if (reboot) sound.stopAll(); return ctrl.applySnapshot(snap); },
       onError: (e) => toast(String(e)),
       onOpenUpdate: () => actions.update(),
     })),

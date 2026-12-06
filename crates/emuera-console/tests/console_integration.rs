@@ -407,3 +407,54 @@ fn wave1b_exposes_html_measurement_and_fragments_on_console() {
     assert_eq!(console.html_sub_string(input, 3, 1, None).unwrap(), "<b>D</b>EF");
     assert_eq!(console.html_sub_string(input, 3, 3, None).unwrap(), "");
 }
+
+/// Width depends on size and bold so style/size handling is observable: 1px per char per 10px of font size, +1 px/char when bold.
+#[derive(Clone, Copy)]
+struct StyleMeasure;
+impl StringMeasure for StyleMeasure {
+    fn measure_text(&self, text: &str, _font_name: &str, font_size: i32, font_style: i64) -> i32 {
+        let per = font_size / 10 + if font_style & 1 != 0 { 1 } else { 0 };
+        text.chars().count() as i32 * per
+    }
+    fn clone_box(&self) -> Box<dyn StringMeasure> {
+        Box::new(*self)
+    }
+}
+
+fn wide_config() -> ConsoleConfig {
+    ConsoleConfig { font_size: 20, drawable_width: 1000, ..ConsoleConfig::default() }
+}
+
+#[test]
+fn html_string_len_uses_style_and_size_aware_measure() {
+    let cfg = wide_config();
+    let len = |html: &str| html::html_string_len(html, true, &StyleMeasure, &cfg, None).unwrap();
+    assert_eq!(len("abcd"), 8);
+    assert_eq!(len("<b>abcd</b>"), 12);
+    assert_eq!(len("ab<b>cd</b>"), 10);
+    assert_eq!(len("<button value='1'><b>ab</b></button>cd"), 6 + 4);
+    assert_eq!(len("<nonbutton>ab</nonbutton><b>c</b>"), 4 + 3);
+}
+
+#[test]
+fn html_string_len_counts_img_and_shape_pixels() {
+    // img / shape sizes are percentages of the 20px font: width='50' => 10px, rect x=30%,w=5% => 6+1px.
+    let cfg = wide_config();
+    let len = |html: &str, sprites: Option<&dyn SpriteLookup>| html::html_string_len(html, true, &StyleMeasure, &cfg, sprites).unwrap();
+    assert_eq!(len("a<img src='spr'>b", Some(&OneSprite)), 2 + 40 + 2);
+    assert_eq!(len("a<img src='spr' width='50'>b", Some(&OneSprite)), 2 + 10 + 2);
+    assert_eq!(len("a<img src='spr' height='200'>b", Some(&OneSprite)), 2 + 80 + 2);
+    assert_eq!(len("a<shape type='rect' param='30,10,5,5'>b", None), 2 + 7 + 2);
+    assert_eq!(len("a<shape type='space' param='7'>b", None), 2 + 1 + 2);
+    let cells = html::html_string_len("a<img src='spr'>b", false, &StyleMeasure, &cfg, Some(&OneSprite)).unwrap();
+    assert_eq!(cells, (44 + 9) / 10);
+}
+
+#[test]
+fn html_string_lines_and_substring_account_for_img_width() {
+    let cfg = wide_config();
+    // Width limit 4 half-width cells = 40px at 20px font (cell = 10px): "ab"(4)+img(40) overflows, so the image wraps.
+    let lines = html::html_split_to_width("ab<img src='spr'>cd", 4, &StyleMeasure, &cfg, Some(&OneSprite)).unwrap();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("ab") && lines[1].contains("<img"), "{lines:?}");
+}

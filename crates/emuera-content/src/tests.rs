@@ -302,3 +302,40 @@ fn load_image_from_memory_decodes_png_and_rejects_invalid_bytes() {
     assert_eq!(decoded.get_pixel(2, 1).0, [0x11, 0x22, 0x33, 0xff]);
     assert!(load_image_from_memory(b"not-an-image").is_err());
 }
+
+fn outline_test_font() -> Option<std::sync::Arc<ab_glyph::FontVec>> {
+    FontStore::new(None).resolve("")
+}
+
+#[test]
+fn draw_text_outlined_none_or_zero_width_matches_plain_draw_text() {
+    let Some(font) = outline_test_font() else { return };
+    let mut plain = RgbaImage::new(48, 32);
+    draw_text(&mut plain, &font, "A", 8, 4, 20.0, 0, 0xffff_ffff);
+    for outline in [None, Some((0xffff_0000, 0)), Some((0xffff_0000, -3))] {
+        let mut img = RgbaImage::new(48, 32);
+        draw_text_outlined(&mut img, &font, "A", 8, 4, 20.0, 0, 0xffff_ffff, outline);
+        assert_eq!(img.as_raw(), plain.as_raw());
+    }
+}
+
+#[test]
+fn draw_text_outlined_strokes_pen_colour_around_fill_deterministically() {
+    let Some(font) = outline_test_font() else { return };
+    let render = || {
+        let mut img = RgbaImage::new(64, 40);
+        draw_text_outlined(&mut img, &font, "A", 12, 8, 24.0, 0, 0xffff_ffff, Some((0xffff_0000, 4)));
+        img
+    };
+    let (a, b) = (render(), render());
+    assert_eq!(a.as_raw(), b.as_raw());
+    let mut plain = RgbaImage::new(64, 40);
+    draw_text(&mut plain, &font, "A", 12, 8, 24.0, 0, 0xffff_ffff);
+    // Pixels the plain text never touched but the stroke did are pure pen red.
+    let ring: Vec<_> = a.enumerate_pixels().filter(|(x, y, p)| plain.get_pixel(*x, *y)[3] == 0 && p[3] > 0).collect();
+    assert!(!ring.is_empty(), "outline should add pixels outside the glyph");
+    assert!(ring.iter().all(|(_, _, p)| p[0] > 0 && p[1] == 0 && p[2] == 0));
+    // Fully covered fill pixels stay white (fill drawn on top of the stroke).
+    let solid = plain.enumerate_pixels().find(|(_, _, p)| p[3] == 255).expect("a solid glyph pixel");
+    assert_eq!(a.get_pixel(solid.0, solid.1).0, [255, 255, 255, 255]);
+}

@@ -442,6 +442,50 @@ pub fn draw_text(
     }
 }
 
+/// Largest outline radius (pixels) honoured for `GDRAWTEXT` pen strokes.
+const MAX_OUTLINE_RADIUS: i32 = 16;
+
+/// Like [`draw_text`], but when `outline` is `Some((argb, pen_width))` with `pen_width > 0` first strokes the text
+/// with the `GSETPEN` colour: the glyph coverage is dilated by `ceil(pen_width / 2)` pixels (disc) and drawn in the
+/// pen colour, then the normal fill is drawn on top. `None` or a non-positive width is exactly [`draw_text`].
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_outlined(
+    img: &mut RgbaImage,
+    font: &FontVec,
+    text: &str,
+    x: i32,
+    y: i32,
+    size_px: f32,
+    style: i32,
+    argb: u32,
+    outline: Option<(u32, i64)>,
+) {
+    if let Some((pen_argb, width)) = outline.filter(|&(_, w)| w > 0)
+        && !text.is_empty()
+        && size_px > 0.0
+    {
+            let radius = (((width as f64) / 2.0).ceil() as i32).clamp(1, MAX_OUTLINE_RADIUS);
+            let mut mask = RgbaImage::new(img.width(), img.height());
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx * dx + dy * dy <= radius * radius {
+                        draw_text(&mut mask, font, text, x + dx, y + dy, size_px, style, 0xffff_ffff);
+                    }
+                }
+            }
+            let pen = from_argb(pen_argb);
+            let pen_f = [unit(pen[0]), unit(pen[1]), unit(pen[2]), unit(pen[3])];
+            for (px, py, m) in mask.enumerate_pixels() {
+                if m[3] > 0 {
+                    let alpha = unit(m[3]) * pen_f[3];
+                    if alpha > 0.0 {
+                        src_over_pixel(img, px, py, [pen_f[0], pen_f[1], pen_f[2], alpha]);
+                    }
+                }
+        }
+    }
+    draw_text(img, font, text, x, y, size_px, style, argb);
+}
 #[allow(clippy::too_many_arguments)]
 fn draw_text_line(
     img: &mut RgbaImage,

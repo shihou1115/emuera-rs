@@ -200,5 +200,10 @@ Phase 3（拡張データ構造・`VarExt*.csv`・EM バイナリ拡張/`ZipSave
 
 ### 8.4 残課題
 - リファレンス索引との突き合わせで未実装の命令・関数は残っていない（グループ名ページ・文書内の綴り誤りを除く）。
-- 近似実装: `HTML_STRING*`（プレーンテキスト幅）、`GDRAWTEXT` の縁取り、`TOOLTIP_IMG` / `TOOLTIP_FORMAT` の表示、`<div>` の 1px 単位一致、再起動時の BGM 停止。
+- 解消済み（Wave 2 Track C）:
+  - 再起動時の BGM/SE 停止: `reboot_batch` が `StopSound`/`StopBgm` を先頭に発行し、フロントエンドの再起動操作・設定保存+再起動でも `stopAll()` を呼ぶ（`gotoTitle` や通常再生には影響しない）。
+  - `TOOLTIP_IMG` / `TOOLTIP_FORMAT`: `tooltip.mjs` が DOM ノード（`textContent` / `createTextNode` / `img.src`）のみで描画し（`innerHTML` 不使用）、`<img src>` / `<br>` と `TextFormatFlags` の左右中央揃え・単一行を反映。
+  - `GDRAWTEXT` の縁取り: `GSETPEN` 設定時のみ `draw_text_outlined` がペン色・ペン幅（半径 `ceil(幅/2)` px、上限16）で縁取りしてから通常塗りを重ねる。未設定時は従来描画と同一。
+  - `HTML_STRINGLEN` / `HTML_STRINGLINES` / `HTML_SUBSTRING`: `<b>` 等のスタイル差、`<img>`（スプライト実寸・`width`/`height` 指定）、`<shape>`、button/nonbutton を含む幅を `StringMeasure`/`SpriteLookup` から算出することをテストで固定。
+- 近似実装として残る項目: `<div>` の 1px 単位一致、`GDRAWTEXT` 縁取りはフォントのグリフ被覆を円盤膨張した近似（GDI+ のパス描画とは AA が異なる）。
 - スコープ外（§1.2）: Rikaichan、クリップボード監視、多言語 UI、Undo、`UPDATECHECK` の通信、`CALLSHARP` の実行。
