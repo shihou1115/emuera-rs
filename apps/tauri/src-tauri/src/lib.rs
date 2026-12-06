@@ -3,6 +3,7 @@ pub mod commands;
 pub mod sidecar;
 pub mod recent;
 pub mod session;
+pub mod ui_error;
 pub mod updater;
 
 use commands::*;
@@ -10,12 +11,305 @@ use session::{StartupArgs, handle_emuera_asset_request};
 use tauri::{
     AppHandle, Emitter, Manager, Theme, Wry,
     http::Response,
-    menu::{Menu, MenuBuilder, MenuItem, MenuItemBuilder, SubmenuBuilder},
+    menu::{Menu, MenuBuilder, MenuItem, MenuItemBuilder, Submenu, SubmenuBuilder},
     window::Color,
 };
 
 /// Event the frontend listens to; the payload is the menu item id (an `actions` key in app.mjs).
 pub const MENU_EVENT: &str = "menu-action";
+
+/// Languages currently offered in the native Settings → Language submenu.
+pub const ENABLED_MENU_LANGS: &[UiLang] = &[UiLang::En, UiLang::Ja];
+
+/// Supported UI languages for the native menu and localization tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiLang {
+    Ja,
+    En,
+    ZhCn,
+    ZhTw,
+    Ko,
+}
+
+impl UiLang {
+    pub const ALL: [Self; 5] = [Self::Ja, Self::En, Self::ZhCn, Self::ZhTw, Self::Ko];
+
+    /// Parses a BCP-47 language tag (case-insensitive), defaulting to `Ja`.
+    pub fn from_code(lang: &str) -> Self {
+        let normalized = lang.trim().to_ascii_lowercase().replace('_', "-");
+        let mut parts = normalized.split('-').filter(|s| !s.is_empty());
+        match parts.next() {
+            Some("en") => Self::En,
+            Some("ko") => Self::Ko,
+            Some("zh") => {
+                let rest: Vec<&str> = parts.collect();
+                if rest.contains(&"hans") {
+                    Self::ZhCn
+                } else if rest.contains(&"hant")
+                    || rest.iter().any(|p| matches!(*p, "tw" | "hk" | "mo"))
+                {
+                    Self::ZhTw
+                } else {
+                    Self::ZhCn
+                }
+            }
+            _ => Self::Ja,
+        }
+    }
+
+    pub const fn menu_id(self) -> &'static str {
+        match self {
+            Self::Ja => "lang-ja",
+            Self::En => "lang-en",
+            Self::ZhCn => "lang-zh-cn",
+            Self::ZhTw => "lang-zh-tw",
+            Self::Ko => "lang-ko",
+        }
+    }
+
+    pub const fn native_label(self) -> &'static str {
+        match self {
+            Self::Ja => "日本語",
+            Self::En => "English",
+            Self::ZhCn => "简体中文",
+            Self::ZhTw => "繁體中文",
+            Self::Ko => "한국어",
+        }
+    }
+
+    pub const fn labels(self) -> &'static MenuLabels {
+        match self {
+            Self::Ja => &MENU_JA,
+            Self::En => &MENU_EN,
+            Self::ZhCn => &MENU_ZH_CN,
+            Self::ZhTw => &MENU_ZH_TW,
+            Self::Ko => &MENU_KO,
+        }
+    }
+}
+
+/// Complete localized strings for every native menu and submenu item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuLabels {
+    pub file: &'static str,
+    pub open: &'static str,
+    pub launcher: &'static str,
+    pub title: &'static str,
+    pub reload: &'static str,
+    pub reboot: &'static str,
+    pub savelog: &'static str,
+    pub cliplog: &'static str,
+    pub exit: &'static str,
+    pub view: &'static str,
+    pub search: &'static str,
+    pub latest: &'static str,
+    pub warnings: &'static str,
+    pub zoom_in: &'static str,
+    pub zoom_out: &'static str,
+    pub zoom_reset: &'static str,
+    pub ai_drawer: &'static str,
+    pub ai_subtitle: &'static str,
+    pub settings: &'static str,
+    pub config: &'static str,
+    pub macro_menu: &'static str,
+    pub llm: &'static str,
+    pub language: &'static str,
+    pub update: &'static str,
+    pub macro_group_menu: &'static str,
+    pub macro_group_prefix: &'static str,
+    pub debug: &'static str,
+    pub debug_window: &'static str,
+}
+
+impl MenuLabels {
+    pub const fn all_fields(&self) -> [&'static str; 28] {
+        [
+            self.file,
+            self.open,
+            self.launcher,
+            self.title,
+            self.reload,
+            self.reboot,
+            self.savelog,
+            self.cliplog,
+            self.exit,
+            self.view,
+            self.search,
+            self.latest,
+            self.warnings,
+            self.zoom_in,
+            self.zoom_out,
+            self.zoom_reset,
+            self.ai_drawer,
+            self.ai_subtitle,
+            self.settings,
+            self.config,
+            self.macro_menu,
+            self.llm,
+            self.language,
+            self.update,
+            self.macro_group_menu,
+            self.macro_group_prefix,
+            self.debug,
+            self.debug_window,
+        ]
+    }
+}
+
+const MENU_JA: MenuLabels = MenuLabels {
+    file: "ファイル(&F)",
+    open: "ゲームを開く(&O)…",
+    launcher: "最近遊んだゲーム(&L)",
+    title: "タイトルへ戻る(&T)",
+    reload: "ERB再読込(&R)",
+    reboot: "再起動(&B)",
+    savelog: "ログ保存(&S)",
+    cliplog: "ログをクリップボードにコピー(&C)",
+    exit: "終了(&X)",
+    view: "表示(&V)",
+    search: "ログを検索(&F)",
+    latest: "最新の行へ移動(&E)",
+    warnings: "警告・エラー一覧(&W)",
+    zoom_in: "拡大(&I)",
+    zoom_out: "縮小(&U)",
+    zoom_reset: "等倍に戻す(&Z)",
+    ai_drawer: "AI アシストパネル(&A)",
+    ai_subtitle: "AI ライブ字幕(&L)",
+    settings: "設定(&S)",
+    config: "コンフィグ(&C)…",
+    macro_menu: "キーボードマクロ(&M)…",
+    llm: "LLM 接続設定(&L)…",
+    language: "言語 / Language(&N)",
+    update: "アップデートを確認(&U)…",
+    macro_group_menu: "マクログループ(&G)",
+    macro_group_prefix: "グループ",
+    debug: "デバッグ(&D)",
+    debug_window: "デバッグウィンドウ(&D)…",
+};
+
+const MENU_EN: MenuLabels = MenuLabels {
+    file: "&File",
+    open: "&Open game…",
+    launcher: "Recently p&layed",
+    title: "Return to &title",
+    reload: "&Reload ERB",
+    reboot: "Re&boot",
+    savelog: "&Save log",
+    cliplog: "&Copy log to clipboard",
+    exit: "E&xit",
+    view: "&View",
+    search: "&Find in log",
+    latest: "Go to the lat&est line",
+    warnings: "&Warnings and errors",
+    zoom_in: "Zoom &in",
+    zoom_out: "Zoom o&ut",
+    zoom_reset: "Reset &zoom",
+    ai_drawer: "&AI assist panel",
+    ai_subtitle: "AI &live subtitles",
+    settings: "&Settings",
+    config: "&Configuration…",
+    macro_menu: "Keyboard &macros…",
+    llm: "&LLM connection…",
+    language: "Language / 言語(&N)",
+    update: "Check for &updates…",
+    macro_group_menu: "Macro &group",
+    macro_group_prefix: "Group",
+    debug: "&Debug",
+    debug_window: "&Debug window…",
+};
+
+const MENU_ZH_CN: MenuLabels = MenuLabels {
+    file: "文件(&F)",
+    open: "打开游戏(&O)…",
+    launcher: "最近游玩的游戏(&L)",
+    title: "返回标题画面(&T)",
+    reload: "重新加载 ERB(&R)",
+    reboot: "重启游戏(&B)",
+    savelog: "保存日志(&S)",
+    cliplog: "将日志复制到剪贴板(&C)",
+    exit: "退出(&X)",
+    view: "视图(&V)",
+    search: "搜索日志(&F)",
+    latest: "跳转到最新行(&E)",
+    warnings: "警告与错误列表(&W)",
+    zoom_in: "放大(&I)",
+    zoom_out: "缩小(&U)",
+    zoom_reset: "重置缩放(&Z)",
+    ai_drawer: "AI 辅助面板(&A)",
+    ai_subtitle: "AI 实时字幕(&L)",
+    settings: "设置(&S)",
+    config: "配置(&C)…",
+    macro_menu: "键盘宏(&M)…",
+    llm: "LLM 连接设置(&L)…",
+    language: "语言 / Language(&N)",
+    update: "检查更新(&U)…",
+    macro_group_menu: "宏组(&G)",
+    macro_group_prefix: "分组",
+    debug: "调试(&D)",
+    debug_window: "调试窗口(&D)…",
+};
+
+const MENU_ZH_TW: MenuLabels = MenuLabels {
+    file: "檔案(&F)",
+    open: "開啟遊戲(&O)…",
+    launcher: "最近遊玩的遊戲(&L)",
+    title: "返回標題畫面(&T)",
+    reload: "重新載入 ERB(&R)",
+    reboot: "重新啟動(&B)",
+    savelog: "儲存紀錄(&S)",
+    cliplog: "將紀錄複製到剪貼簿(&C)",
+    exit: "結束(&X)",
+    view: "檢視(&V)",
+    search: "搜尋紀錄(&F)",
+    latest: "移至最新行(&E)",
+    warnings: "警告與錯誤列表(&W)",
+    zoom_in: "放大(&I)",
+    zoom_out: "縮小(&U)",
+    zoom_reset: "重設縮放(&Z)",
+    ai_drawer: "AI 輔助面板(&A)",
+    ai_subtitle: "AI 即時字幕(&L)",
+    settings: "設定(&S)",
+    config: "組態設定(&C)…",
+    macro_menu: "鍵盤巨集(&M)…",
+    llm: "LLM 連線設定(&L)…",
+    language: "語言 / Language(&N)",
+    update: "檢查更新(&U)…",
+    macro_group_menu: "巨集群組(&G)",
+    macro_group_prefix: "群組",
+    debug: "除錯(&D)",
+    debug_window: "除錯視窗(&D)…",
+};
+
+const MENU_KO: MenuLabels = MenuLabels {
+    file: "파일(&F)",
+    open: "게임 열기(&O)…",
+    launcher: "최근 플레이한 게임(&L)",
+    title: "타이틀로 돌아가기(&T)",
+    reload: "ERB 다시 불러오기(&R)",
+    reboot: "재시작(&B)",
+    savelog: "로그 저장(&S)",
+    cliplog: "로그를 클립보드에 복사(&C)",
+    exit: "종료(&X)",
+    view: "보기(&V)",
+    search: "로그 검색(&F)",
+    latest: "최신 줄로 이동(&E)",
+    warnings: "경고 및 오류 목록(&W)",
+    zoom_in: "확대(&I)",
+    zoom_out: "축소(&U)",
+    zoom_reset: "원래 크기로(&Z)",
+    ai_drawer: "AI 어시스트 패널(&A)",
+    ai_subtitle: "AI 실시간 자막(&L)",
+    settings: "설정(&S)",
+    config: "환경 설정(&C)…",
+    macro_menu: "키보드 매크로(&M)…",
+    llm: "LLM 연결 설정(&L)…",
+    language: "언어 / Language(&N)",
+    update: "업데이트 확인(&U)…",
+    macro_group_menu: "매크로 그룹(&G)",
+    macro_group_prefix: "그룹",
+    debug: "디버그(&D)",
+    debug_window: "디버그 창(&D)…",
+};
 
 /// Menu label with a right-aligned shortcut hint. Shortcuts are handled by the frontend
 /// (so INPUTMOUSEKEY can still receive every key), so they are not registered natively.
@@ -23,63 +317,68 @@ fn label(text: &str, shortcut: &str) -> String {
     if shortcut.is_empty() { text.to_owned() } else { format!("{text}\t{shortcut}") }
 }
 
-/// Menu text in the interface language: Japanese (the original), or English when `en`.
-fn menu_text(en: bool, ja: &'static str, english: &'static str) -> &'static str {
-    if en { english } else { ja }
+/// Builds the Settings → Language submenu from the provided list of `UiLang` variants.
+pub fn build_language_submenu(
+    app: &AppHandle,
+    title: &str,
+    langs: &[UiLang],
+) -> tauri::Result<Submenu<Wry>> {
+    let mut builder = SubmenuBuilder::new(app, title);
+    for lang in langs {
+        let item = MenuItemBuilder::with_id(lang.menu_id(), lang.native_label()).build(app)?;
+        builder = builder.item(&item);
+    }
+    builder.build()
 }
 
-/// Builds the native menu. `lang` is the interface language chosen in the frontend ("ja" / "en");
-/// the frontend sends it with `set_menu_language`, which rebuilds the menu.
+/// Builds the native menu. `lang` is the interface language chosen in the frontend (`"ja"` / `"en"` /
+/// `"zh-CN"` / `"zh-TW"` / `"ko"`); the frontend sends it with `set_menu_language`, which rebuilds the menu.
 pub fn build_menu(app: &AppHandle, lang: &str) -> tauri::Result<(Menu<Wry>, MenuItem<Wry>)> {
-    let en = lang == "en";
-    let m = |ja: &'static str, english: &'static str| menu_text(en, ja, english);
+    let m = UiLang::from_code(lang).labels();
     let item = |id: &str, text: &str, shortcut: &str| MenuItemBuilder::with_id(id, label(text, shortcut)).build(app);
-    let file = SubmenuBuilder::new(app, m("ファイル(&F)", "&File"))
-        .item(&item("open", m("ゲームを開く(&O)…", "&Open game…"), "Ctrl+O")?)
-        .item(&item("launcher", m("最近遊んだゲーム(&L)", "Recently p&layed"), "")?)
+    let file = SubmenuBuilder::new(app, m.file)
+        .item(&item("open", m.open, "Ctrl+O")?)
+        .item(&item("launcher", m.launcher, "")?)
         .separator()
-        .item(&item("title", m("タイトルへ戻る(&T)", "Return to &title"), "Ctrl+T")?)
-        .item(&item("reload", m("ERB再読込(&R)", "&Reload ERB"), "Ctrl+R")?)
-        .item(&item("reboot", m("再起動(&B)", "Re&boot"), "Ctrl+Shift+R")?)
+        .item(&item("title", m.title, "Ctrl+T")?)
+        .item(&item("reload", m.reload, "Ctrl+R")?)
+        .item(&item("reboot", m.reboot, "Ctrl+Shift+R")?)
         .separator()
-        .item(&item("savelog", m("ログ保存(&S)", "&Save log"), "Ctrl+S")?)
-        .item(&item("cliplog", m("ログをクリップボードにコピー(&C)", "&Copy log to clipboard"), "")?)
+        .item(&item("savelog", m.savelog, "Ctrl+S")?)
+        .item(&item("cliplog", m.cliplog, "")?)
         .separator()
-        .close_window_with_text(m("終了(&X)", "E&xit"))
+        .close_window_with_text(m.exit)
         .build()?;
-    let mut groups = SubmenuBuilder::new(app, m("マクログループ(&G)", "Macro &group"));
+    let mut groups = SubmenuBuilder::new(app, m.macro_group_menu);
     for g in 0..10 {
-        let text = if en { format!("Group {g}") } else { format!("グループ {g}") };
+        let text = format!("{} {g}", m.macro_group_prefix);
         groups = groups.item(&item(&format!("macro-group-{g}"), &text, &format!("Ctrl+{g}"))?);
     }
-    let view = SubmenuBuilder::new(app, m("表示(&V)", "&View"))
-        .item(&item("search", m("ログを検索(&F)", "&Find in log"), "Ctrl+F")?)
-        .item(&item("latest", m("最新の行へ移動(&E)", "Go to the lat&est line"), "Ctrl+End")?)
-        .item(&item("warnings", m("警告・エラー一覧(&W)", "&Warnings and errors"), "Ctrl+Shift+W")?)
+    let view = SubmenuBuilder::new(app, m.view)
+        .item(&item("search", m.search, "Ctrl+F")?)
+        .item(&item("latest", m.latest, "Ctrl+End")?)
+        .item(&item("warnings", m.warnings, "Ctrl+Shift+W")?)
         .separator()
-        .item(&item("zoom-in", m("拡大(&I)", "Zoom &in"), "Ctrl++")?)
-        .item(&item("zoom-out", m("縮小(&U)", "Zoom o&ut"), "Ctrl+-")?)
-        .item(&item("zoom-reset", m("等倍に戻す(&Z)", "Reset &zoom"), "")?)
+        .item(&item("zoom-in", m.zoom_in, "Ctrl++")?)
+        .item(&item("zoom-out", m.zoom_out, "Ctrl+-")?)
+        .item(&item("zoom-reset", m.zoom_reset, "")?)
         .separator()
-        .item(&item("ai-drawer", m("AI アシストパネル(&A)", "&AI assist panel"), "")?)
-        .item(&item("ai-subtitle", m("AI ライブ字幕(&L)", "AI &live subtitles"), "")?)
+        .item(&item("ai-drawer", m.ai_drawer, "")?)
+        .item(&item("ai-subtitle", m.ai_subtitle, "")?)
         .build()?;
-    // The language names are written in their own language, so either can be found.
-    let language = SubmenuBuilder::new(app, m("言語 / Language(&N)", "Language / 言語(&N)"))
-        .item(&item("lang-en", "English", "")?)
-        .item(&item("lang-ja", "日本語", "")?)
-        .build()?;
-    let settings = SubmenuBuilder::new(app, m("設定(&S)", "&Settings"))
-        .item(&item("config", m("コンフィグ(&C)…", "&Configuration…"), "Ctrl+,")?)
-        .item(&item("macro", m("キーボードマクロ(&M)…", "Keyboard &macros…"), "")?)
-        .item(&item("llm", m("LLM 接続設定(&L)…", "&LLM connection…"), "")?)
+    // The language names are written in their own language, so every user can recognize theirs.
+    let language = build_language_submenu(app, m.language, ENABLED_MENU_LANGS)?;
+    let settings = SubmenuBuilder::new(app, m.settings)
+        .item(&item("config", m.config, "Ctrl+,")?)
+        .item(&item("macro", m.macro_menu, "")?)
+        .item(&item("llm", m.llm, "")?)
         .item(&language)
         .separator()
-        .item(&item("update", m("アップデートを確認(&U)…", "Check for &updates…"), "")?)
+        .item(&item("update", m.update, "")?)
         .item(&groups.build()?)
         .build()?;
-    let debug_item = MenuItemBuilder::with_id("debug", m("デバッグウィンドウ(&D)…", "&Debug window…")).enabled(false).build(app)?;
-    let debug = SubmenuBuilder::new(app, m("デバッグ(&D)", "&Debug")).item(&debug_item).build()?;
+    let debug_item = MenuItemBuilder::with_id("debug", m.debug_window).enabled(false).build(app)?;
+    let debug = SubmenuBuilder::new(app, m.debug).item(&debug_item).build()?;
     let menu = MenuBuilder::new(app).items(&[&file, &view, &settings, &debug]).build()?;
     Ok((menu, debug_item))
 }
@@ -252,6 +551,60 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use super::{ENABLED_MENU_LANGS, UiLang};
+
+    #[test]
+    fn ui_lang_from_code_parses_all_variants_and_defaults_to_ja() {
+        assert_eq!(UiLang::from_code("ja"), UiLang::Ja);
+        assert_eq!(UiLang::from_code("JA-jp"), UiLang::Ja);
+        assert_eq!(UiLang::from_code("en"), UiLang::En);
+        assert_eq!(UiLang::from_code("en-US"), UiLang::En);
+        assert_eq!(UiLang::from_code("zh-CN"), UiLang::ZhCn);
+        assert_eq!(UiLang::from_code("zh-hans"), UiLang::ZhCn);
+        assert_eq!(UiLang::from_code("zh-SG"), UiLang::ZhCn);
+        assert_eq!(UiLang::from_code("zh"), UiLang::ZhCn);
+        assert_eq!(UiLang::from_code("zh-TW"), UiLang::ZhTw);
+        assert_eq!(UiLang::from_code("zh-Hant"), UiLang::ZhTw);
+        assert_eq!(UiLang::from_code("zh-HK"), UiLang::ZhTw);
+        assert_eq!(UiLang::from_code("zh_MO"), UiLang::ZhTw);
+        assert_eq!(UiLang::from_code("ko"), UiLang::Ko);
+        assert_eq!(UiLang::from_code("ko-KR"), UiLang::Ko);
+        assert_eq!(UiLang::from_code("fr-FR"), UiLang::Ja);
+        assert_eq!(UiLang::from_code(""), UiLang::Ja);
+    }
+
+    #[test]
+    fn all_five_ui_langs_have_complete_and_distinct_menu_labels() {
+        let mut menu_ids = HashSet::new();
+        let mut native_labels = HashSet::new();
+        let mut label_tables = Vec::new();
+        let mut top_level_titles = HashSet::new();
+
+        for lang in UiLang::ALL {
+            assert!(menu_ids.insert(lang.menu_id()), "duplicate menu_id for {lang:?}");
+            assert!(lang.menu_id().starts_with("lang-"));
+            let native = lang.native_label();
+            assert!(!native.trim().is_empty());
+            assert!(native_labels.insert(native), "duplicate native_label for {lang:?}");
+
+            let labels = lang.labels();
+            for (idx, field) in labels.all_fields().into_iter().enumerate() {
+                assert!(!field.trim().is_empty(), "empty field #{idx} for {lang:?}");
+            }
+            assert!(!label_tables.contains(labels), "duplicate MenuLabels table for {lang:?}");
+            label_tables.push(*labels);
+            assert!(
+                top_level_titles.insert((labels.file, labels.view, labels.settings, labels.debug)),
+                "duplicate top-level menu tuple for {lang:?}"
+            );
+        }
+
+        assert_eq!(menu_ids.len(), 5);
+        assert_eq!(native_labels.len(), 5);
+        assert_eq!(ENABLED_MENU_LANGS, &[UiLang::En, UiLang::Ja]);
+    }
+
     #[test]
     fn main_window_is_not_transparent_for_native_menu_visibility() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))

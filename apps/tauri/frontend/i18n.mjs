@@ -1,14 +1,30 @@
-// i18n.mjs — interface language (Japanese, the source text, or English).
+// i18n.mjs — interface language (Japanese source text, or translated dictionaries).
 //
-// The interface is written in Japanese. In English, a MutationObserver translates the app's own
-// text as it appears (text nodes and the title / placeholder / aria-label attributes), looking it
-// up in i18n-en.mjs, and remembers the Japanese so switching back needs no reload. The game's
-// output (the console and the stage) is never touched, nor are form values the player types.
+// The interface is written in Japanese. When another language is active, a MutationObserver
+// translates the app's own text as it appears (text nodes and the title / placeholder / aria-label
+// attributes), looking it up in the registered dictionary, and remembers the Japanese so switching
+// to Japanese or another language needs no reload. The game's output (the console and the stage)
+// is never touched, nor are form values the player types.
 import { EN } from "./i18n-en.mjs";
 
 export const LANG_STORAGE_KEY = "emuera-rs.ui-language";
 export const LANGUAGES = ["ja", "en"];
+export const ALL_LANGUAGES = ["ja", "en", "zh-CN", "zh-TW", "ko"];
+export const LANGUAGE_LABELS = {
+  ja: "日本語",
+  en: "English",
+  "zh-CN": "简体中文",
+  "zh-TW": "繁體中文",
+  ko: "한국어",
+};
 const DICTS = { en: EN };
+const MENU_ACTION_LANGS = {
+  "lang-ja": "ja",
+  "lang-en": "en",
+  "lang-zh-cn": "zh-CN",
+  "lang-zh-tw": "zh-TW",
+  "lang-ko": "ko",
+};
 const ATTRS = ["title", "placeholder", "aria-label"];
 /** Game output and anything marked data-no-i18n stay as they are. */
 const SKIP = "#console-viewport, #stage, [data-no-i18n], script, style";
@@ -57,9 +73,24 @@ export function translateWith(compiled, text) {
 
 const compiledCache = new Map();
 function compiledFor(lang) {
-  if (!DICTS[lang]) return null;
+  if (!Object.hasOwn(DICTS, lang) || !DICTS[lang]) return null;
   if (!compiledCache.has(lang)) compiledCache.set(lang, compileDictionary(DICTS[lang]));
   return compiledCache.get(lang);
+}
+
+/** Registers (or replaces) a dictionary for `lang` and invalidates its compiled cache. */
+export function registerDictionary(lang, dict) {
+  if (typeof lang !== "string" || !lang.trim() || lang === "ja") return;
+  if (!dict || typeof dict !== "object") delete DICTS[lang];
+  else DICTS[lang] = dict;
+  compiledCache.delete(lang);
+}
+
+/** Maps a native menu action id (`lang-ja`, `lang-zh-cn`, ...) to its UI language code, or null. */
+export function languageFromMenuAction(id) {
+  if (typeof id !== "string") return null;
+  const key = id.trim().toLowerCase();
+  return Object.hasOwn(MENU_ACTION_LANGS, key) ? MENU_ACTION_LANGS[key] : null;
 }
 
 let current = "ja";
@@ -81,10 +112,49 @@ export function savedLanguage(win) {
 export function saveLanguage(win, lang) {
   try { win?.localStorage?.setItem(LANG_STORAGE_KEY, lang); } catch { /* storage unavailable */ }
 }
-/** What the system language suggests: Japanese for a Japanese system, English otherwise. */
+
+function classifyLanguageTag(raw) {
+  const tag = String(raw ?? "").trim().toLowerCase().replace(/_/g, "-");
+  if (!tag) return null;
+  const parts = tag.split("-").filter(Boolean);
+  const primary = parts[0];
+  if (primary === "ja") return "ja";
+  if (primary === "ko") return "ko";
+  if (primary === "en") return "en";
+  if (primary === "zh") {
+    if (parts.includes("hans")) return "zh-CN";
+    if (parts.includes("hant") || parts.some((p) => p === "tw" || p === "hk" || p === "mo")) {
+      return "zh-TW";
+    }
+    return "zh-CN";
+  }
+  return null;
+}
+
+/**
+ * Matches a list of BCP-47 language tags against `available` UI languages, falling back to `"en"`
+ * (or `available[0]`) when no tag matches an available language.
+ */
+export function matchSupportedLanguage(rawLangs, available = LANGUAGES) {
+  const avail = Array.isArray(available) && available.length ? available : LANGUAGES;
+  const candidates = typeof rawLangs === "string"
+    ? [rawLangs]
+    : Array.isArray(rawLangs)
+      ? rawLangs
+      : rawLangs && typeof rawLangs[Symbol.iterator] === "function"
+        ? Array.from(rawLangs)
+        : [];
+  for (const raw of candidates) {
+    const matched = classifyLanguageTag(raw);
+    if (matched && avail.includes(matched)) return matched;
+  }
+  return avail.includes("en") ? "en" : (avail[0] ?? "en");
+}
+
+/** What the system language suggests from navigator.languages / navigator.language. */
 export function suggestedLanguage(win) {
   const langs = win?.navigator?.languages?.length ? win.navigator.languages : [win?.navigator?.language ?? ""];
-  return String(langs[0] ?? "").toLowerCase().startsWith("ja") ? "ja" : "en";
+  return matchSupportedLanguage(langs, LANGUAGES);
 }
 
 /**
@@ -155,12 +225,16 @@ export function createDomLocalizer(doc, lang = "ja") {
   }
 
   function setLanguage(next) {
-    current = LANGUAGES.includes(next) ? next : "ja";
+    const hasDict = typeof next === "string" && Object.hasOwn(DICTS, next) && !!DICTS[next];
+    current = next === "ja" || LANGUAGES.includes(next) || hasDict ? next : "ja";
     doc.documentElement.lang = current;
     observer?.disconnect();
     observer = null;
+    // Always restore Japanese originals first so switching between two non-Japanese languages
+    // (e.g. en -> zh-CN) translates from Japanese rather than leaving stale previous text.
+    restore(doc.body);
     compiled = compiledFor(current);
-    if (!compiled) { restore(doc.body); return; }
+    if (!compiled) return;
     walk(doc.body);
     if (!win?.MutationObserver) return;
     observer = new win.MutationObserver((records) => {
@@ -208,12 +282,11 @@ export function askLanguage(doc) {
       overlay.remove();
       resolve(lang);
     };
-    const buttons = { en: "English", ja: "日本語" };
     const els = {};
-    for (const lang of ["en", "ja"]) {
+    for (const lang of LANGUAGES) {
       const b = doc.createElement("button");
       b.type = "button";
-      b.textContent = buttons[lang];
+      b.textContent = LANGUAGE_LABELS[lang] ?? lang;
       b.className = lang === suggested ? "primary" : "";
       b.addEventListener("click", () => choose(lang));
       els[lang] = b;
@@ -222,6 +295,6 @@ export function askLanguage(doc) {
     box.append(head, body, foot);
     overlay.appendChild(box);
     doc.body.appendChild(overlay);
-    els[suggested].focus?.();
+    (els[suggested] ?? Object.values(els)[0])?.focus?.();
   });
 }

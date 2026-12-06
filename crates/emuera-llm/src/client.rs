@@ -10,6 +10,28 @@ use crate::config::{LlmConfig, ReasoningEffort};
 
 const DEFAULT_TEST_PROMPT: &str = "日本語で一言だけ「接続OK」と返答してください。";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmErrorKind {
+    Cancelled,
+    Preempted,
+    PolicyBlocked,
+    ValidationFailed,
+    InvalidConfig,
+    Timeout,
+    ConnectionRefused,
+    Unauthorized,
+    RateLimited,
+    ServerError,
+    ModelNotFound,
+    ContextLengthExceeded,
+    EmptyContent,
+    Http,
+    Api,
+    Parse,
+    Io,
+}
+
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum LlmError {
     #[error("リクエストがキャンセルされました")]
@@ -30,6 +52,133 @@ pub enum LlmError {
     Parse(String),
     #[error("I/Oエラー: {0}")]
     Io(String),
+}
+
+impl LlmError {
+    /// Classifies this error into a stable category for retry decisions and UI recovery hints.
+    pub fn kind(&self) -> LlmErrorKind {
+        match self {
+            Self::Cancelled => LlmErrorKind::Cancelled,
+            Self::Preempted => LlmErrorKind::Preempted,
+            Self::PolicyBlocked(_) => LlmErrorKind::PolicyBlocked,
+            Self::ValidationFailed(msg) => {
+                if is_empty_content_hint(msg) {
+                    LlmErrorKind::EmptyContent
+                } else {
+                    LlmErrorKind::ValidationFailed
+                }
+            }
+            Self::InvalidConfig(_) => LlmErrorKind::InvalidConfig,
+            Self::Http(msg) => classify_http_message(msg),
+            Self::Api { status, message } => classify_api_error(*status, message),
+            Self::Parse(msg) => {
+                if is_empty_content_hint(msg) {
+                    LlmErrorKind::EmptyContent
+                } else {
+                    LlmErrorKind::Parse
+                }
+            }
+            Self::Io(_) => LlmErrorKind::Io,
+        }
+    }
+
+    /// Returns whether retrying the same request after a delay has a reasonable chance to succeed.
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self.kind(),
+            LlmErrorKind::Timeout
+                | LlmErrorKind::ConnectionRefused
+                | LlmErrorKind::RateLimited
+                | LlmErrorKind::ServerError
+                | LlmErrorKind::Http
+        )
+    }
+}
+
+fn classify_http_message(msg: &str) -> LlmErrorKind {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") || msg.contains("タイムアウト") {
+        LlmErrorKind::Timeout
+    } else if lower.contains("connection refused")
+        || lower.contains("actively refused")
+        || lower.contains("os error 10061")
+        || lower.contains("tcp connect error")
+        || lower.contains("error trying to connect")
+        || lower.contains("error (connect)")
+        || lower.contains("failed to connect")
+        || lower.contains("could not connect")
+        || lower.contains("couldn't connect")
+        || msg.contains("接続できません")
+        || msg.contains("接続が拒否")
+        || msg.contains("接続を拒否")
+        || msg.contains("拒否された")
+    {
+        LlmErrorKind::ConnectionRefused
+    } else {
+        LlmErrorKind::Http
+    }
+}
+
+fn classify_api_error(status: u16, message: &str) -> LlmErrorKind {
+    match status {
+        401 | 403 => LlmErrorKind::Unauthorized,
+        429 => LlmErrorKind::RateLimited,
+        408 => LlmErrorKind::Timeout,
+        _ => {
+            if is_empty_content_hint(message) {
+                LlmErrorKind::EmptyContent
+            } else if is_context_length_hint(message) {
+                LlmErrorKind::ContextLengthExceeded
+            } else if status == 404 || is_model_not_found_hint(message) {
+                LlmErrorKind::ModelNotFound
+            } else if (500..=599).contains(&status) {
+                LlmErrorKind::ServerError
+            } else {
+                LlmErrorKind::Api
+            }
+        }
+    }
+}
+
+fn is_context_length_hint(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("context_length")
+        || lower.contains("context length")
+        || lower.contains("context window")
+        || lower.contains("maximum context")
+        || lower.contains("exceed_context_size")
+        || lower.contains("exceeds the context")
+        || lower.contains("too many tokens")
+        || lower.contains("prompt is too long")
+        || lower.contains("input is too long")
+        || lower.contains("token limit")
+        || msg.contains("コンテキスト長")
+}
+
+fn is_model_not_found_hint(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("model_not_found")
+        || lower.contains("model not found")
+        || lower.contains("no such model")
+        || lower.contains("unknown model")
+        || lower.contains("model not loaded")
+        || lower.contains("model is not loaded")
+        || lower.contains("no models loaded")
+        || (lower.contains("model") && lower.contains("does not exist"))
+        || msg.contains("モデルが見つかりません")
+}
+
+fn is_empty_content_hint(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("empty_content")
+        || lower.contains("empty content")
+        || lower.contains("empty response")
+        || lower.contains("content is empty")
+        || lower.contains("blank response")
+        || (lower.contains("empty") && lower.contains("reasoning"))
+        || msg.contains("応答が空")
+        || msg.contains("空の応答")
+        || msg.contains("本文が空")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -801,5 +950,50 @@ mod tests {
         assert!(test_res.ok, "{:?}", test_res.error);
         assert_eq!(test_res.models_count, None);
         assert_eq!(test_res.reply, "接続OK");
+    }
+
+    #[test]
+    fn llm_error_kind_classifies_all_variants_and_hints() {
+        let cases = [
+            (LlmError::Cancelled, LlmErrorKind::Cancelled, false),
+            (LlmError::Preempted, LlmErrorKind::Preempted, false),
+            (LlmError::PolicyBlocked("https://example.com".into()), LlmErrorKind::PolicyBlocked, false),
+            (LlmError::ValidationFailed("schema mismatch".into()), LlmErrorKind::ValidationFailed, false),
+            (LlmError::ValidationFailed("empty content after reasoning".into()), LlmErrorKind::EmptyContent, false),
+            (LlmError::InvalidConfig("モデル名が指定されていません".into()), LlmErrorKind::InvalidConfig, false),
+            (LlmError::Http("operation timed out".into()), LlmErrorKind::Timeout, true),
+            (LlmError::Http("ComfyUI の画像生成がタイムアウトしました".into()), LlmErrorKind::Timeout, true),
+            (LlmError::Http("tcp connect error: connection refused (os error 10061)".into()), LlmErrorKind::ConnectionRefused, true),
+            (LlmError::Http("接続できません: 対象のコンピューターによって拒否されたため".into()), LlmErrorKind::ConnectionRefused, true),
+            (LlmError::Http("unexpected EOF during chunked stream".into()), LlmErrorKind::Http, true),
+            (LlmError::Api { status: 401, message: "invalid api key".into() }, LlmErrorKind::Unauthorized, false),
+            (LlmError::Api { status: 403, message: "forbidden".into() }, LlmErrorKind::Unauthorized, false),
+            (LlmError::Api { status: 404, message: "not found".into() }, LlmErrorKind::ModelNotFound, false),
+            (LlmError::Api { status: 400, message: "The model `qwen-x` does not exist".into() }, LlmErrorKind::ModelNotFound, false),
+            (LlmError::Api { status: 400, message: "This model's maximum context length is 8192 tokens".into() }, LlmErrorKind::ContextLengthExceeded, false),
+            (LlmError::Api { status: 429, message: "rate limit exceeded".into() }, LlmErrorKind::RateLimited, true),
+            (LlmError::Api { status: 408, message: "request timeout".into() }, LlmErrorKind::Timeout, true),
+            (LlmError::Api { status: 500, message: "internal server error".into() }, LlmErrorKind::ServerError, true),
+            (LlmError::Api { status: 502, message: "bad gateway".into() }, LlmErrorKind::ServerError, true),
+            (LlmError::Api { status: 503, message: "service unavailable".into() }, LlmErrorKind::ServerError, true),
+            (LlmError::Api { status: 504, message: "gateway timeout".into() }, LlmErrorKind::ServerError, true),
+            (LlmError::Api { status: 400, message: "unsupported parameter".into() }, LlmErrorKind::Api, false),
+            (LlmError::Parse("invalid JSON at line 1".into()), LlmErrorKind::Parse, false),
+            (LlmError::Parse("応答が空です".into()), LlmErrorKind::EmptyContent, false),
+            (LlmError::Io("permission denied".into()), LlmErrorKind::Io, false),
+        ];
+
+        for (err, expected_kind, expected_retryable) in cases {
+            assert_eq!(err.kind(), expected_kind, "unexpected kind for {err:?}");
+            assert_eq!(err.is_retryable(), expected_retryable, "unexpected retryable for {err:?}");
+        }
+    }
+
+    #[test]
+    fn llm_error_kind_serializes_as_snake_case() {
+        let encoded = serde_json::to_string(&LlmErrorKind::ContextLengthExceeded).unwrap();
+        assert_eq!(encoded, "\"context_length_exceeded\"");
+        let decoded: LlmErrorKind = serde_json::from_str("\"connection_refused\"").unwrap();
+        assert_eq!(decoded, LlmErrorKind::ConnectionRefused);
     }
 }
