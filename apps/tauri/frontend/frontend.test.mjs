@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
   createConsoleState, applyFrontendEvents, spriteAssetUrl, graphicsAssetUrl, cbgLayerGeometry,
   cbgLayerUrls, splitCbgLayers, cbgButtonTooltip, imagePartGeometry, shapePartGeometry, extractPlainLog, fontStyleCss,
-  stateFromSnapshot, buttonInputText, rgbCss,
+  stateFromSnapshot, buttonInputText, rgbCss, createLineRenderer,
 } from "./renderer.mjs";
 import {
   resolveMacroKey, InputHistory, createMacroController, emptyMacroData, MAX_GROUP, MAX_FKEY,
@@ -148,6 +148,28 @@ test("applyFrontendEvents: ClearLines removes logical lines with wrapped continu
   assert.equal(s.lines.length, 0);
   s = applyFrontendEvents(applyFrontendEvents(s, [{ PrintLines: rows }], 0), ["ClearDisplay"], 0);
   assert.equal(s.lines.length, 0);
+});
+
+test("applyFrontendEvents keeps rows independent and caps after logical clears", () => {
+  const retained = line("retained");
+  const s = applyFrontendEvents(createConsoleState(), [{ PrintLines: [line("old"), retained] }]);
+  Object.freeze(s.lines);
+  const unchanged = applyFrontendEvents(s, [{ SetTitle: "new" }, { PrintLines: [] }], 2);
+  assert.notEqual(unchanged, s);
+  assert.notEqual(unchanged.lines, s.lines);
+  assert.deepEqual(unchanged.lines, s.lines);
+
+  const last = line("last");
+  const next = applyFrontendEvents(s, [
+    { PrintLines: [line("temporary"), line("wrap", { is_logical_line: false })] },
+    { ClearLines: 1 },
+    { PrintLines: [line("replaced")] },
+    { ReuseLastLine: last },
+  ], 2);
+  assert.deepEqual(next.lines, [retained, last]);
+  assert.equal(next.lines[0], retained);
+  assert.equal(s.lines.length, 2);
+  assert.deepEqual(applyFrontendEvents(s, ["ClearDisplay", { ReuseLastLine: last }], 2).lines, [last]);
 });
 
 test("applyFrontendEvents: maxLog caps retained rows (keeps newest)", () => {
@@ -1120,6 +1142,7 @@ class TestElement {
     if (key === "data-ai-tab") this.dataset.aiTab = value;
     this[key] = ["disabled", "hidden"].includes(key) ? true : value;
   }
+  removeAttribute(key) { delete this[key]; }
   addEventListener(name, listener) {
     const listeners = this.listeners.get(name) ?? [];
     listeners.push(listener);
@@ -1139,6 +1162,7 @@ class TestElement {
     return this.children.flatMap((child) => [...(predicate(child) ? [child] : []), ...child.findAll(predicate)]);
   }
   querySelectorAll(selector) {
+    if (selector === "img[data-sprite]") return this.findAll((node) => node.tagName === "IMG" && node.dataset.sprite);
     if (selector === "[data-ai-tab]") return this.findAll((node) => node.dataset.aiTab);
     if (selector.startsWith(".")) return this.findAll((node) => node.classList.contains(selector.slice(1)));
     return [];
@@ -1158,6 +1182,44 @@ function testDocument() {
   doc.addEventListener = () => {};
   return doc;
 }
+
+test("line sprites release their source offscreen and dropped rows cannot reload it", () => {
+  const doc = testDocument();
+  let intersection;
+  const observed = new Set();
+  doc.defaultView = {
+    IntersectionObserver: class {
+      constructor(callback) { intersection = callback; }
+      observe(img) { observed.add(img); }
+      unobserve(img) { observed.delete(img); }
+    },
+  };
+  const container = doc.createElement("div");
+  container.ownerDocument = doc;
+  const renderer = createLineRenderer(container, {
+    doc, assetBaseUrl: "http://assets", assetVersion: 1, lineHeight: 19, tickMs: 0,
+  });
+  const spriteRow = line("sprite");
+  spriteRow.buttons[0].parts = [{ Image: { resource_name: "face", width: 20, height: 20 } }];
+  const lines = [spriteRow];
+  renderer.render(lines);
+  const [img] = observed;
+  assert.ok(img);
+  assert.equal(img.src, undefined);
+  const show = (isIntersecting) => intersection([{ target: img, isIntersecting }]);
+  show(true);
+  assert.equal(img.src, "http://assets/sprite/face?t=0&v=1");
+  show(false);
+  renderer.updateTicks({ tickMs: 500 });
+  assert.equal(img.src, undefined);
+  show(true);
+  assert.equal(img.src, "http://assets/sprite/face?t=500&v=1");
+  renderer.render([]);
+  assert.equal(observed.size, 0);
+  assert.equal(container.children.length, 0);
+  show(true);
+  assert.equal(img.src, undefined);
+});
 
 function buttonByText(root, label) {
   const button = root.findAll((node) => node.tagName === "BUTTON" && node.textContent === label).at(-1);

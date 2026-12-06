@@ -62,14 +62,18 @@ export function removeLogicalLines(lines, count) {
 }
 
 /**
- * Apply FrontendEvents. Returns a NEW state object (lines array is copied), input is untouched.
+ * Apply FrontendEvents. Returns a new state with an independent rows array, leaving the input untouched.
  * `maxLog` (<=0 or undefined means unlimited) caps the number of retained rows.
  */
 /** Debug-mode DEBUGPRINT text kept on the frontend (older half dropped when exceeded). */
 const DEBUG_LOG_MAX_CHARS = 1 << 20;
 
 export function applyFrontendEvents(state, events, maxLog) {
-  const next = { ...state, lines: state.lines.slice(), version: (state.version ?? 0) + 1 };
+  const next = { ...state, version: (state.version ?? 0) + 1 };
+  const writableLines = () => {
+    if (next.lines === state.lines) next.lines = state.lines.slice();
+    return next.lines;
+  };
   for (const ev of events ?? []) {
     if (ev === "ClearDisplay") {
       next.lines = [];
@@ -77,12 +81,16 @@ export function applyFrontendEvents(state, events, maxLog) {
       next.debugLog = "";
     } else if (ev && typeof ev === "object") {
       if ("PrintLines" in ev) {
-        for (const l of ev.PrintLines) next.lines.push(l);
+        if (ev.PrintLines.length) {
+          const lines = writableLines();
+          for (const line of ev.PrintLines) lines.push(line);
+        }
       } else if ("ClearLines" in ev) {
-        removeLogicalLines(next.lines, ev.ClearLines);
+        if (ev.ClearLines > 0 && next.lines.length) removeLogicalLines(writableLines(), ev.ClearLines);
       } else if ("ReuseLastLine" in ev) {
-        if (next.lines.length > 0) next.lines[next.lines.length - 1] = ev.ReuseLastLine;
-        else next.lines.push(ev.ReuseLastLine);
+        const lines = writableLines();
+        if (lines.length > 0) lines[lines.length - 1] = ev.ReuseLastLine;
+        else lines.push(ev.ReuseLastLine);
       } else if ("SetTitle" in ev) {
         next.title = ev.SetTitle;
       } else if ("SetBgColor" in ev) {
@@ -110,7 +118,14 @@ export function applyFrontendEvents(state, events, maxLog) {
     }
   }
   if (maxLog > 0 && next.lines.length > maxLog) {
-    next.lines = next.lines.slice(next.lines.length - maxLog);
+    const start = Math.trunc(next.lines.length - maxLog);
+    if (next.lines === state.lines) next.lines = state.lines.slice(start);
+    else {
+      next.lines.copyWithin(0, start);
+      next.lines.length -= start;
+    }
+  } else {
+    writableLines();
   }
   return next;
 }
@@ -357,10 +372,10 @@ export function buildLineElement(line, ctx) {
         img.className = "img-part";
         img.alt = p.alt_text ?? "";
         img.draggable = false;
+        img.loading = "lazy";
         img.dataset.sprite = p.resource_name;
-        const makeUrl = (t) => spriteAssetUrl(ctx.assetBaseUrl, p.resource_name, t, ctx.assetVersion);
-        const url = makeUrl(ctx.tickMs);
-        img.src = url;
+        img.dataset.spriteTick = ctx.tickMs ?? 0;
+        if (!ctx.deferLineSprites) refreshLineSprite(img, ctx);
         Object.assign(img.style, {
           left: `${g.left}px`,
           top: `${g.top}px`,
@@ -371,13 +386,15 @@ export function buildLineElement(line, ctx) {
         if (button.is_button && p.button_resource_name) {
           img.dataset.hoverSprite = p.button_resource_name;
           hoverSetters.push((on) => {
-            const targetName = on && img.dataset.hoverMissing !== "1" ? p.button_resource_name : p.resource_name;
-            img.src = spriteAssetUrl(ctx.assetBaseUrl, targetName, ctx.tickMs, ctx.assetVersion);
+            if (on) img.dataset.hovering = "1";
+            else delete img.dataset.hovering;
+            if (img.dataset.spriteHidden !== "1") refreshLineSprite(img, ctx);
           });
           img.addEventListener("error", () => {
-            if (img.dataset.hovering === "1") {
+            if (img.dataset.spriteHidden !== "1" && img.dataset.hovering === "1"
+              && img.dataset.hoverMissing !== "1") {
               img.dataset.hoverMissing = "1";
-              img.src = makeUrl(ctx.tickMs);
+              refreshLineSprite(img, ctx);
             }
           });
         }
@@ -538,6 +555,15 @@ export function buildLineElement(line, ctx) {
 /**
  * Incremental line renderer (M10: `tickMs` is NOT part of `lastCtxKey`, preventing full DOM rebuilds).
  */
+function refreshLineSprite(img, ctx, tick = img.dataset.spriteTick) {
+  if (img.dataset.spriteHidden === "1") return;
+  img.dataset.spriteTick = tick;
+  const name = img.dataset.hovering === "1" && img.dataset.hoverSprite && img.dataset.hoverMissing !== "1"
+    ? img.dataset.hoverSprite
+    : img.dataset.sprite;
+  img.src = spriteAssetUrl(ctx.assetBaseUrl, name, tick, ctx.assetVersion);
+}
+
 /** Rows per `.line-chunk` block (see createLineRenderer). */
 export const LINE_CHUNK_ROWS = 256;
 
@@ -549,27 +575,73 @@ export const LINE_CHUNK_ROWS = 256;
  * their row still draw over the following rows.
  */
 export function createLineRenderer(container, baseCtx) {
-  let cache = new WeakMap();
   let lastCtxKey = "";
   let lastLines = null;
   let rows = []; // every row element, oldest first
   let rowLines = []; // the DisplayLine each row was built from (parallel to `rows`)
   let chunks = []; // [{ el, n }] in order; together they hold `rows`
 
-  const reset = () => { container.replaceChildren(); rows = []; rowLines = []; chunks = []; };
-  const dropFront = (count) => {
-    let k = 0;
-    while (k < count && chunks.length) {
-      const c = chunks[0];
-      if (c.n <= count - k) { container.removeChild(c.el); k += c.n; chunks.shift(); continue; }
-      for (; k < count; k++, c.n--) c.el.removeChild(rows[k]);
+  const spritesIn = (row) => row.querySelectorAll?.("img[data-sprite]") ?? [];
+  const observed = new WeakSet();
+  const activeSprites = new Set();
+  let spriteCtx = baseCtx;
+  const Observer = container.ownerDocument?.defaultView?.IntersectionObserver;
+  // Keep row boxes available for scrolling and log search. Limit sprite sources to
+  // images near the viewport, including sprites positioned outside their own row.
+  const spriteObserver = Observer ? new Observer((entries) => {
+    for (const { target: img, isIntersecting } of entries) {
+      if (!observed.has(img)) continue;
+      if (isIntersecting) {
+        activeSprites.add(img);
+        delete img.dataset.spriteHidden;
+        refreshLineSprite(img, spriteCtx, spriteCtx.tickMs);
+      } else {
+        activeSprites.delete(img);
+        img.dataset.spriteHidden = "1";
+        img.removeAttribute("src");
+      }
     }
+  }, { rootMargin: "128px 0px" }) : null;
+
+  const releaseRow = (row) => {
+    for (const img of spritesIn(row)) {
+      observed.delete(img);
+      activeSprites.delete(img);
+      spriteObserver?.unobserve(img);
+      img.dataset.spriteHidden = "1";
+      delete img.dataset.hovering;
+      img.removeAttribute?.("src");
+    }
+  };
+  const reset = () => {
+    for (const row of rows) releaseRow(row);
+    container.replaceChildren();
+    rows = [];
+    rowLines = [];
+    chunks = [];
+  };
+  const dropFront = (count) => {
+    for (let i = 0; i < count; i++) releaseRow(rows[i]);
+    let k = 0;
+    let removedChunks = 0;
+    while (k < count) {
+      const c = chunks[removedChunks];
+      if (c.n <= count - k) {
+        container.removeChild(c.el);
+        k += c.n;
+        removedChunks++;
+      } else {
+        for (; k < count; k++, c.n--) c.el.removeChild(rows[k]);
+      }
+    }
+    chunks.splice(0, removedChunks);
     rows.splice(0, count);
     rowLines.splice(0, count);
   };
   const dropBack = (count) => {
     let k = rows.length;
     const stop = rows.length - count;
+    for (let i = stop; i < rows.length; i++) releaseRow(rows[i]);
     while (k > stop && chunks.length) {
       const c = chunks[chunks.length - 1];
       if (c.n <= k - stop) { container.removeChild(c.el); k -= c.n; chunks.pop(); continue; }
@@ -587,6 +659,13 @@ export function createLineRenderer(container, baseCtx) {
       chunks.push(c);
     }
     c.el.appendChild(el);
+    if (spriteObserver) {
+      for (const img of spritesIn(el)) {
+        img.dataset.spriteHidden = "1";
+        observed.add(img);
+        spriteObserver.observe(img);
+      }
+    }
     c.n++;
     rows.push(el);
     rowLines.push(line);
@@ -596,10 +675,10 @@ export function createLineRenderer(container, baseCtx) {
     /** Row elements, oldest first (read-only). */
     rows: () => rows,
     render(lines, ctxPatch = {}) {
-      const ctx = { ...baseCtx, ...ctxPatch };
+      const ctx = { ...baseCtx, ...ctxPatch, deferLineSprites: Boolean(spriteObserver) };
+      spriteCtx = ctx;
       const key = [ctx.assetBaseUrl, ctx.assetVersion, ctx.lineHeight, ctx.focusColor].join("|");
       if (key !== lastCtxKey) {
-        cache = new WeakMap();
         lastCtxKey = key;
         lastLines = null;
         reset();
@@ -619,24 +698,19 @@ export function createLineRenderer(container, baseCtx) {
       const doc = ctx.doc ?? container.ownerDocument;
       for (let j = i; j < lines.length; j++) {
         const l = lines[j];
-        let el = cache.get(l);
-        if (!el) {
-          el = buildLineElement(l, ctx);
-          cache.set(l, el);
-        }
-        push(el, doc, l);
+        push(buildLineElement(l, ctx), doc, l);
       }
       return lines.length;
     },
     updateTicks(ctxPatch = {}) {
       const ctx = { ...baseCtx, ...ctxPatch };
+      spriteCtx = ctx;
+      if (spriteObserver) {
+        for (const img of activeSprites) refreshLineSprite(img, ctx, ctx.tickMs);
+        return;
+      }
       const refresh = (root) => {
-        for (const img of root.querySelectorAll?.("img[data-sprite]") ?? []) {
-          const name = img.dataset.hovering === "1" && img.dataset.hoverSprite && img.dataset.hoverMissing !== "1"
-            ? img.dataset.hoverSprite
-            : img.dataset.sprite;
-          img.src = spriteAssetUrl(ctx.assetBaseUrl, name, ctx.tickMs, ctx.assetVersion);
-        }
+        for (const img of spritesIn(root)) refreshLineSprite(img, ctx, ctx.tickMs);
       };
       // 表示領域に掛かっている行の画像だけを更新する (Emuera もアニメで再描画するのは表示中の画面だけ)。
       // 履歴全体を更新すると、アニメタイマーのたびに履歴中の全画像を取り直すことになり、

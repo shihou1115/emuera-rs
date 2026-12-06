@@ -1,12 +1,15 @@
 use crate::constant::{CharacterTemplate, ConstantData};
 use crate::var_code::{
-    COUNT_CHARACTER_INTEGER, COUNT_CHARACTER_INTEGER_ARRAY, COUNT_CHARACTER_INTEGER_ARRAY_2D,
-    COUNT_CHARACTER_STRING, COUNT_CHARACTER_STRING_ARRAY, COUNT_CHARACTER_STRING_ARRAY_2D,
+    COUNT_CHARACTER_INTEGER, COUNT_CHARACTER_INTEGER_ARRAY_2D,
+    COUNT_CHARACTER_STRING, COUNT_CHARACTER_STRING_ARRAY_2D,
     VariableCode,
 };
 use crate::variable::{Array2D, UserDefinedVarDef};
 use emuera_core::ReplaceConfig;
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeSeq;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::ops::{Index, IndexMut};
+use std::sync::OnceLock;
 
 /// User-defined character variable storage (`#DIM CHARADATA`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,13 +22,210 @@ pub enum UserDefCharaArray {
 
 impl UserDefCharaArray {
     pub fn from_def(def: &UserDefinedVarDef) -> Self {
+        ArrayShape::from(def).allocate_user()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArrayShape {
+    Int1D(usize),
+    Int2D(usize, usize),
+    Str1D(usize),
+    Str2D(usize, usize),
+}
+
+impl From<&UserDefinedVarDef> for ArrayShape {
+    fn from(def: &UserDefinedVarDef) -> Self {
         match (def.is_str, def.lengths.as_slice()) {
-            (false, [d0]) => Self::Int1D(vec![0; *d0]),
-            (false, [d0, d1]) => Self::Int2D(Array2D::new(*d0, *d1, 0)),
-            (true, [d0]) => Self::Str1D(vec![None; *d0]),
-            (true, [d0, d1]) => Self::Str2D(Array2D::new(*d0, *d1, None)),
-            _ => Self::Int1D(Vec::new()),
+            (false, [n]) => Self::Int1D(*n),
+            (false, [rows, cols]) => Self::Int2D(*rows, *cols),
+            (true, [n]) => Self::Str1D(*n),
+            (true, [rows, cols]) => Self::Str2D(*rows, *cols),
+            _ => Self::Int1D(0),
         }
+    }
+}
+
+impl ArrayShape {
+    fn allocate_user(self) -> UserDefCharaArray {
+        match self {
+            Self::Int1D(n) => UserDefCharaArray::Int1D(vec![0; n]),
+            Self::Int2D(rows, cols) => UserDefCharaArray::Int2D(Array2D::new(rows, cols, 0)),
+            Self::Str1D(n) => UserDefCharaArray::Str1D(vec![None; n]),
+            Self::Str2D(rows, cols) => UserDefCharaArray::Str2D(Array2D::new(rows, cols, None)),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ArraySlot<T> {
+    shape: ArrayShape,
+    value: OnceLock<T>,
+}
+
+impl<T> ArraySlot<T> {
+    fn materialize_mut(&mut self, allocate: fn(ArrayShape) -> T) -> &mut T {
+        if self.value.get().is_none() {
+            self.value = OnceLock::from(allocate(self.shape));
+        }
+        self.value.get_mut().unwrap()
+    }
+}
+
+/// Per-character array slots. Borrowing a slot as an array materializes only that slot.
+/// The serialized representation is the same sequence of arrays as before.
+#[derive(Debug, Clone)]
+pub struct CharacterArrays<T> {
+    slots: Vec<ArraySlot<T>>,
+    allocate: fn(ArrayShape) -> T,
+}
+
+impl<T> CharacterArrays<T> {
+    fn new(shapes: impl IntoIterator<Item = ArrayShape>, allocate: fn(ArrayShape) -> T) -> Self {
+        Self {
+            slots: shapes.into_iter().map(|shape| ArraySlot { shape, value: OnceLock::new() }).collect(),
+            allocate,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub fn get(&self, index: usize) -> Option<&T> {
+        let slot = self.slots.get(index)?;
+        Some(slot.value.get_or_init(|| (self.allocate)(slot.shape)))
+    }
+
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        let slot = self.slots.get_mut(index)?;
+        Some(slot.materialize_mut(self.allocate))
+    }
+
+    pub fn push(&mut self, value: T) {
+        self.slots.push(ArraySlot { shape: ArrayShape::Int1D(0), value: OnceLock::from(value) });
+    }
+
+    pub fn first_mut(&mut self) -> Option<&mut T> {
+        self.get_mut(0)
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &T> + DoubleEndedIterator {
+        self.into_iter()
+    }
+
+    pub fn iter_mut(&mut self) -> impl ExactSizeIterator<Item = &mut T> + DoubleEndedIterator {
+        let allocate = self.allocate;
+        self.slots.iter_mut().map(move |slot| slot.materialize_mut(allocate))
+    }
+}
+
+impl<T> CharacterArrays<Vec<T>> {
+    /// Returns the logical length and a stored element without allocating a default array.
+    /// A missing element inside the logical length has the variable's default value.
+    pub fn element_1d(&self, slot: usize, index: usize) -> (usize, Option<&T>) {
+        let slot = &self.slots[slot];
+        if let Some(value) = slot.value.get() {
+            return (value.len(), value.get(index));
+        }
+        match slot.shape {
+            ArrayShape::Int1D(len) | ArrayShape::Str1D(len) => (len, None),
+            _ => unreachable!("a one-dimensional slot must have a length"),
+        }
+    }
+}
+
+impl<T> Index<usize> for CharacterArrays<T> {
+    type Output = T;
+
+    fn index(&self, index: usize) -> &T {
+        let slot = &self.slots[index];
+        slot.value.get_or_init(|| (self.allocate)(slot.shape))
+    }
+}
+
+impl<T> IndexMut<usize> for CharacterArrays<T> {
+    fn index_mut(&mut self, index: usize) -> &mut T {
+        let slot = &mut self.slots[index];
+        slot.materialize_mut(self.allocate)
+    }
+}
+
+pub struct CharacterArrayIter<'a, T> {
+    slots: std::slice::Iter<'a, ArraySlot<T>>,
+    allocate: fn(ArrayShape) -> T,
+}
+
+impl<'a, T> Iterator for CharacterArrayIter<'a, T> {
+    type Item = &'a T;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.slots.next().map(|slot| slot.value.get_or_init(|| (self.allocate)(slot.shape)))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.slots.size_hint()
+    }
+}
+
+impl<T> DoubleEndedIterator for CharacterArrayIter<'_, T> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.slots.next_back().map(|slot| slot.value.get_or_init(|| (self.allocate)(slot.shape)))
+    }
+}
+
+impl<T> ExactSizeIterator for CharacterArrayIter<'_, T> {}
+
+impl<'a, T> IntoIterator for &'a CharacterArrays<T> {
+    type Item = &'a T;
+    type IntoIter = CharacterArrayIter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        CharacterArrayIter { slots: self.slots.iter(), allocate: self.allocate }
+    }
+}
+
+impl<T: PartialEq> PartialEq for CharacterArrays<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.slots.iter().zip(&other.slots).all(|(a, b)| {
+            match (a.value.get(), b.value.get()) {
+                (Some(a), Some(b)) => a == b,
+                (Some(a), None) => *a == (other.allocate)(b.shape),
+                (None, Some(b)) => (self.allocate)(a.shape) == *b,
+                (None, None) => a.shape == b.shape,
+            }
+        })
+    }
+}
+
+impl<T: Eq> Eq for CharacterArrays<T> {}
+
+impl<T: Serialize> Serialize for CharacterArrays<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.len()))?;
+        for slot in &self.slots {
+            if let Some(value) = slot.value.get() {
+                seq.serialize_element(value)?;
+            } else {
+                seq.serialize_element(&(self.allocate)(slot.shape))?;
+            }
+        }
+        seq.end()
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for CharacterArrays<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A deserialized slot already has its complete array, including its length.
+        let slots = Vec::<T>::deserialize(deserializer)?.into_iter().map(|value| ArraySlot {
+            shape: ArrayShape::Int1D(0),
+            value: OnceLock::from(value),
+        }).collect();
+        Ok(Self { slots, allocate: |_| unreachable!("deserialized slots are initialized") })
     }
 }
 
@@ -34,23 +234,29 @@ impl UserDefCharaArray {
 pub struct CharacterData {
     pub data_integer: [i64; COUNT_CHARACTER_INTEGER],
     pub data_string: [Option<String>; COUNT_CHARACTER_STRING],
-    pub data_integer_array: Vec<Vec<i64>>,
-    pub data_string_array: Vec<Vec<Option<String>>>,
+    pub data_integer_array: CharacterArrays<Vec<i64>>,
+    pub data_string_array: CharacterArrays<Vec<Option<String>>>,
     pub data_integer_array_2d: Vec<Array2D<i64>>,
     pub data_string_array_2d: Vec<Array2D<Option<String>>>,
-    pub user_def_vars: Vec<UserDefCharaArray>,
+    pub user_def_vars: CharacterArrays<UserDefCharaArray>,
 }
 
 impl CharacterData {
     pub fn empty(constant: &ConstantData, user_def_chara_defs: &[UserDefinedVarDef]) -> Self {
-        let mut data_integer_array = Vec::with_capacity(COUNT_CHARACTER_INTEGER_ARRAY);
-        for &len in &constant.character_int_array_length {
-            data_integer_array.push(vec![0i64; len]);
-        }
-        let mut data_string_array = Vec::with_capacity(COUNT_CHARACTER_STRING_ARRAY);
-        for &len in &constant.character_str_array_length {
-            data_string_array.push(vec![None; len]);
-        }
+        let data_integer_array = CharacterArrays::new(
+            constant.character_int_array_length.iter().copied().map(ArrayShape::Int1D),
+            |shape| match shape {
+                ArrayShape::Int1D(len) => vec![0; len],
+                _ => unreachable!(),
+            },
+        );
+        let data_string_array = CharacterArrays::new(
+            constant.character_str_array_length.iter().copied().map(ArrayShape::Str1D),
+            |shape| match shape {
+                ArrayShape::Str1D(len) => vec![None; len],
+                _ => unreachable!(),
+            },
+        );
         let mut data_integer_array_2d = Vec::with_capacity(COUNT_CHARACTER_INTEGER_ARRAY_2D);
         for &(d0, d1) in &constant.character_int_array_2d_length {
             data_integer_array_2d.push(Array2D::new(d0, d1, 0));
@@ -59,11 +265,10 @@ impl CharacterData {
         for &(d0, d1) in &constant.character_str_array_2d_length {
             data_string_array_2d.push(Array2D::new(d0, d1, None));
         }
-        let user_def_vars = user_def_chara_defs
-            .iter()
-            .filter(|d| d.chara_data)
-            .map(UserDefCharaArray::from_def)
-            .collect();
+        let user_def_vars = CharacterArrays::new(
+            user_def_chara_defs.iter().filter(|d| d.chara_data).map(ArrayShape::from),
+            ArrayShape::allocate_user,
+        );
 
         Self {
             data_integer: [0; COUNT_CHARACTER_INTEGER],
@@ -118,11 +323,13 @@ impl CharacterData {
             }
         }
 
-        let rel_arr = &mut ch.data_integer_array[VariableCode::RELATION.slot_index()];
-        rel_arr.fill(replace.relation_def);
-        for (k, &v) in tmpl.relation.iter() {
-            if let Some(slot) = rel_arr.get_mut(k) {
-                *slot = v;
+        if replace.relation_def != 0 || !tmpl.relation.is_empty() {
+            let rel_arr = &mut ch.data_integer_array[VariableCode::RELATION.slot_index()];
+            rel_arr.fill(replace.relation_def);
+            for (k, &v) in tmpl.relation.iter() {
+                if let Some(slot) = rel_arr.get_mut(k) {
+                    *slot = v;
+                }
             }
         }
 
@@ -168,5 +375,56 @@ impl CharacterData {
         self.data_string[VariableCode::CALLNAME.slot_index()]
             .as_deref()
             .unwrap_or("")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::variable::UserDefScope;
+
+    #[test]
+    fn unused_character_arrays_stay_unallocated_and_clones_are_independent() {
+        let mut constant = ConstantData::default();
+        let int_slot = VariableCode::CFLAG.slot_index();
+        let str_slot = VariableCode::CSTR.slot_index();
+        constant.character_int_array_length[int_slot] = 4096;
+        constant.character_str_array_length[str_slot] = 4096;
+        let def = UserDefinedVarDef {
+            name: "USER".into(),
+            is_str: true,
+            is_savedata: true,
+            is_global: false,
+            is_const: false,
+            is_ref: false,
+            chara_data: true,
+            scope: UserDefScope::Global,
+            lengths: vec![4096],
+            default_int: vec![],
+            default_str: vec![],
+        };
+
+        let original = CharacterData::empty(&constant, &[def]);
+        assert_eq!(original.data_integer_array.element_1d(int_slot, 4095), (4096, None));
+        assert_eq!(original.data_string_array.element_1d(str_slot, 0), (4096, None));
+        assert!(original.data_integer_array.slots.iter().all(|slot| slot.value.get().is_none()));
+        assert!(original.data_string_array.slots.iter().all(|slot| slot.value.get().is_none()));
+        assert!(original.user_def_vars.slots[0].value.get().is_none());
+
+        let mut cloned = original.deep_clone();
+        cloned.data_integer_array[int_slot][4095] = -7;
+        cloned.data_string_array[str_slot][12] = Some("character text".into());
+        let UserDefCharaArray::Str1D(values) = &mut cloned.user_def_vars[0] else {
+            panic!("expected string array");
+        };
+        assert_eq!(values.len(), 4096);
+        assert_eq!(values[4095], None);
+        values[4095] = Some("user".into());
+        assert_eq!(cloned.data_integer_array[int_slot][4095], -7);
+        assert_eq!(cloned.data_integer_array[int_slot][0], 0);
+        assert_eq!(cloned.data_string_array[str_slot][12].as_deref(), Some("character text"));
+        assert_eq!(cloned.deep_clone(), cloned);
+        assert_eq!(original.data_integer_array.element_1d(int_slot, 4095), (4096, None));
+        assert!(original.user_def_vars.slots[0].value.get().is_none());
     }
 }
