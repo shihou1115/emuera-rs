@@ -1,4 +1,5 @@
 mod ai_playtest;
+mod bench;
 
 use emuera_core::{
     Config, DiagnosticSink, EmueraError, PositionRef, RenameMap, ReplaceConfig, Sfmt19937, Warning,
@@ -197,6 +198,7 @@ fn real_main() -> ExitCode {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         print_usage();
         print_run_usage();
+        bench::usage();
         ai_playtest::usage();
         return ExitCode::SUCCESS;
     }
@@ -206,6 +208,7 @@ fn real_main() -> ExitCode {
         "eval" => run_eval_cmd(&args[1..]),
         "check" => run_check_cmd(&args[1..]),
         "run" => run_cmd(&args[1..]),
+        "bench" => bench::command(&args[1..]),
         "ai-playtest" | "replay" => ai_playtest::command(&args[1..], args[0] == "replay"),
         other => {
             eprintln!("Unknown subcommand: {other}");
