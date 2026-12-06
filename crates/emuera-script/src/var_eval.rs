@@ -949,9 +949,9 @@ fn get_builtin_int(
             let i2 = check_bound(indices[2], a.d1, name, 3)?;
             Ok(*a.get(i1, i2).unwrap())
         } else if code.is_array_1d() {
-            let a = &ch.data_integer_array[code.slot_index()];
-            let i1 = check_bound(indices[1], a.len(), name, 2)?;
-            Ok(a[i1])
+            let (len, value) = ch.data_integer_array.element_1d(code.slot_index(), indices[1] as usize);
+            check_bound(indices[1], len, name, 2)?;
+            Ok(value.copied().unwrap_or_default())
         } else {
             Ok(ch.data_integer[code.slot_index()])
         };
@@ -1038,9 +1038,9 @@ fn get_builtin_str(
             let i2 = check_bound(indices[2], a.d1, name, 3)?;
             Ok(a.get(i1, i2).unwrap().clone().unwrap_or_default())
         } else if code.is_array_1d() {
-            let a = &ch.data_string_array[code.slot_index()];
-            let i1 = check_bound(indices[1], a.len(), name, 2)?;
-            Ok(a[i1].clone().unwrap_or_default())
+            let (len, value) = ch.data_string_array.element_1d(code.slot_index(), indices[1] as usize);
+            check_bound(indices[1], len, name, 2)?;
+            Ok(value.and_then(Option::as_deref).unwrap_or_default().to_owned())
         } else {
             Ok(ch.data_string[code.slot_index()].clone().unwrap_or_default())
         };
@@ -1685,20 +1685,36 @@ pub fn get_joined_str(
     length: i64,
     ctx: &mut EvalContext<'_>,
 ) -> Result<String, EmueraError> {
-    let mut parts = Vec::with_capacity(length.max(0) as usize);
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    if length <= 0 {
+        return Ok(out);
+    }
+    let mut inline = [0; 4];
+    let mut heap;
+    let last = fixed_prefix.len();
+    let idx = if last < inline.len() {
+        &mut inline[..=last]
+    } else {
+        heap = vec![0; last + 1];
+        &mut heap
+    };
+    idx[..last].copy_from_slice(fixed_prefix);
     for offset in 0..length {
-        let mut idx = fixed_prefix.to_vec();
-        idx.push(start + offset);
+        idx[last] = start + offset;
+        if offset != 0 {
+            out.push_str(delimiter);
+        }
         match var.value_type {
-            crate::value::ValueType::Str => {
-                parts.push(get_var_str_at(var, &idx, ctx)?);
-            }
+            crate::value::ValueType::Str => out.push_str(&get_var_str_at(var, idx, ctx)?),
             crate::value::ValueType::Int => {
-                parts.push(get_var_int_at(var, &idx, ctx)?.to_string());
+                let value = get_var_int_at(var, idx, ctx)?;
+                write!(out, "{value}").expect("writing to String is infallible");
             }
         }
     }
-    Ok(parts.join(delimiter))
+    Ok(out)
 }
 
 /// Private mod v9: 64-bit safe multi-array lockstep sort.
@@ -1843,21 +1859,21 @@ fn permute_first_dim_generic(
     ctx: &mut EvalContext<'_>,
 ) -> Result<(), EmueraError> {
     let stride: usize = lens[1..].iter().product();
-    let index_of = |row: usize, flat: usize| -> Vec<i64> {
-        let mut idx = vec![row as i64; lens.len()];
+    let mut idx = vec![0; lens.len()];
+    let set_index = |idx: &mut [i64], row: usize, flat: usize| {
+        idx[0] = row as i64;
         let mut rest = flat;
         for d in (1..lens.len()).rev() {
             idx[d] = (rest % lens[d]) as i64;
             rest /= lens[d];
         }
-        idx
     };
     let is_int = var.value_type == crate::value::ValueType::Int;
     let mut ints = Vec::new();
     let mut strs = Vec::new();
     for &src in perm {
         for flat in 0..stride {
-            let idx = index_of(src, flat);
+            set_index(&mut idx, src, flat);
             if is_int {
                 ints.push(get_var_int_at(var, &idx, ctx)?);
             } else {
@@ -1869,7 +1885,7 @@ fn permute_first_dim_generic(
     let mut strs = strs.into_iter();
     for dst in 0..perm.len() {
         for flat in 0..stride {
-            let idx = index_of(dst, flat);
+            set_index(&mut idx, dst, flat);
             if is_int {
                 set_var_int_at(var, &idx, ints.next().unwrap_or_default(), ctx)?;
             } else {

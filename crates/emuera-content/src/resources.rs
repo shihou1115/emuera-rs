@@ -60,30 +60,29 @@ impl ImageCache {
     }
 
     fn insert(&mut self, key: String, image: Arc<RgbaImage>) {
-        self.clock = self.clock.wrapping_add(1);
-        let bytes = image.as_raw().len();
-        if let Some(prev) = self.entries.insert(
-            key.clone(),
-            CachedBitmap { image, bytes, last_used: self.clock },
-        ) {
-            self.total_bytes = self.total_bytes.saturating_sub(prev.bytes);
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes -= prev.bytes;
         }
-        self.total_bytes = self.total_bytes.saturating_add(bytes);
-        while self.total_bytes > self.max_bytes && self.entries.len() > 1 {
-            let Some(victim) = self
-                .entries
-                .iter()
-                .filter(|(k, _)| k.as_str() != key.as_str())
-                .min_by_key(|(_, v)| v.last_used)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            if let Some(removed) = self.entries.remove(&victim) {
-                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-            }
+        let bytes = image.as_raw().len();
+        if self.max_bytes == 0 || bytes > self.max_bytes {
+            return;
+        }
+        self.evict_to(self.max_bytes - bytes);
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(key, CachedBitmap { image, bytes, last_used: self.clock });
+        self.total_bytes += bytes;
+    }
+
+    fn evict_to(&mut self, limit: usize) {
+        while self.total_bytes > limit || (self.max_bytes == 0 && !self.entries.is_empty()) {
+            let victim = self.entries.iter()
+                .max_by_key(|(key, entry)| (self.clock.wrapping_sub(entry.last_used), *key))
+                .map(|(key, _)| key.clone())
+                .expect("cache bytes are accounted for by its entries");
+            self.total_bytes -= self.entries.remove(&victim).unwrap().bytes;
         }
     }
+
 
     fn clear(&mut self) {
         self.entries.clear();
@@ -345,9 +344,30 @@ impl ContentStore {
         Some(image)
     }
 
+    /// Sets the decoded image budget in bytes and immediately evicts least recently used images.
+    /// A zero budget disables caching.
+    pub fn set_image_cache_limit(&self, max_bytes: usize) {
+        let mut cache = self.image_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.max_bytes = max_bytes;
+        cache.evict_to(max_bytes);
+    }
+
+    pub fn image_cache_limit(&self) -> usize {
+        self.image_cache.lock().unwrap_or_else(|e| e.into_inner()).max_bytes
+    }
+
+    pub fn clear_image_cache(&self) {
+        self.image_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// Bytes retained by the cache, excluding decoded images held by active callers.
+    pub fn image_cache_bytes(&self) -> usize {
+        self.image_cache.lock().unwrap_or_else(|e| e.into_inner()).total_bytes
+    }
+
     #[cfg(test)]
     pub(crate) fn set_image_cache_budget(&mut self, max_bytes: usize) {
-        self.image_cache.lock().unwrap_or_else(|e| e.into_inner()).max_bytes = max_bytes;
+        self.set_image_cache_limit(max_bytes);
     }
 
     #[cfg(test)]
@@ -509,7 +529,7 @@ impl ContentStore {
 
     pub fn unload_contents(&mut self) {
         self.const_images.clear();
-        self.image_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.clear_image_cache();
         self.sprites.clear();
         self.unload_graphic_list();
     }
@@ -717,4 +737,38 @@ fn csv_paths(dir: &Path, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
         csv_paths(&sub, paths)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod cache_budget_tests {
+    use super::*;
+
+    #[test]
+    fn lowering_budget_evicts_lru_and_oversized_images_are_not_retained() {
+        let store = ContentStore::default();
+        assert_eq!(store.image_cache_limit(), 128 * 1024 * 1024);
+        let insert = |key: &str, width| {
+            store.image_cache.lock().unwrap().insert(key.into(), Arc::new(RgbaImage::new(width, 1)));
+        };
+        insert("a", 1);
+        insert("b", 1);
+        insert("c", 1);
+        let a = store.image_cache.lock().unwrap().get("a").unwrap();
+        store.set_image_cache_limit(8);
+        assert_eq!(store.image_cache_bytes(), 8);
+        assert!(!store.image_cache.lock().unwrap().entries.contains_key("b"));
+        insert("oversized", 3);
+        assert_eq!(store.image_cache_bytes(), 8);
+        insert("d", 1);
+        assert!(!store.image_cache.lock().unwrap().entries.contains_key("c"));
+        assert!(store.image_cache.lock().unwrap().entries.contains_key("a"));
+        store.clear_image_cache();
+        assert_eq!(store.image_cache_bytes(), 0);
+        assert_eq!(a.width(), 1);
+        assert_eq!(store.image_cache_limit(), 8);
+        insert("e", 1);
+        store.set_image_cache_limit(0);
+        insert("f", 1);
+        assert_eq!(store.image_cache_bytes(), 0);
+    }
 }

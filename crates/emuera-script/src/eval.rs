@@ -275,69 +275,83 @@ pub fn eval_str_form(sf: &StrFormExpr, ctx: &mut EvalContext<'_>) -> Result<Stri
     if sf.parts.is_empty() {
         return Ok(sf.literals.first().map(|s| s.to_string()).unwrap_or_default());
     }
-    let mut out = String::new();
+    let capacity = sf.literals.iter().map(|lit| lit.len()).sum();
+    if capacity == 0 {
+        match sf.parts.as_ref() {
+            [StrFormPart::StrExpr { expr, width: None, .. }] => return eval_str(expr, ctx),
+            [StrFormPart::IntExpr { expr, width: None, .. }] => {
+                return Ok(eval_int(expr, ctx)?.to_string());
+            }
+            [StrFormPart::Ternary { cond, left, right }] => {
+                return eval_str_form(if eval_int(cond, ctx)? != 0 { left } else { right }, ctx);
+            }
+            [StrFormPart::TripleSymbol(kind)] => return eval_triple_symbol(*kind, ctx),
+            _ => {}
+        }
+    }
+    let mut out = String::with_capacity(capacity);
+    append_str_form(&mut out, sf, ctx)?;
+    Ok(out)
+}
+
+fn append_str_form(
+    out: &mut String,
+    sf: &StrFormExpr,
+    ctx: &mut EvalContext<'_>,
+) -> Result<(), EmueraError> {
+    use std::fmt::Write as _;
+
+    if sf.parts.is_empty() {
+        if let Some(lit) = sf.literals.first() {
+            out.push_str(lit);
+        }
+        return Ok(());
+    }
     for (idx, part) in sf.parts.iter().enumerate() {
         if let Some(lit) = sf.literals.get(idx) {
             out.push_str(lit);
         }
-        let formatted = match part {
+        match part {
             StrFormPart::IntExpr { expr, width, align } => {
-                let s = eval_int(expr, ctx)?.to_string();
-                if let Some(w_expr) = width {
-                    let w = eval_int(w_expr, ctx)?.max(0) as usize;
-                    pad_to_columns(&s, s.len(), w, *align)
+                let value = eval_int(expr, ctx)?;
+                let result = if let Some(width) = width {
+                    let width = eval_int(width, ctx)?.max(0) as usize;
+                    match align {
+                        Align::Left => write!(out, "{value:<width$}"),
+                        Align::Right => write!(out, "{value:>width$}"),
+                    }
                 } else {
-                    s
-                }
+                    write!(out, "{value}")
+                };
+                result.expect("writing to String is infallible");
             }
             StrFormPart::StrExpr { expr, width, align } => {
-                let s = eval_str(expr, ctx)?;
-                if let Some(w_expr) = width {
-                    let w = eval_int(w_expr, ctx)?.max(0) as usize;
-                    let cols = strlen_lang(&s, ctx.config.use_language);
-                    pad_to_columns(&s, cols, w, *align)
+                let value = eval_str(expr, ctx)?;
+                let pad = if let Some(width) = width {
+                    let width = eval_int(width, ctx)?.max(0) as usize;
+                    width.saturating_sub(strlen_lang(&value, ctx.config.use_language))
                 } else {
-                    s
+                    0
+                };
+                if *align == Align::Right {
+                    out.extend(std::iter::repeat_n(' ', pad));
+                }
+                out.push_str(&value);
+                if *align == Align::Left {
+                    out.extend(std::iter::repeat_n(' ', pad));
                 }
             }
             StrFormPart::Ternary { cond, left, right } => {
-                if eval_int(cond, ctx)? != 0 {
-                    eval_str_form(left, ctx)?
-                } else {
-                    eval_str_form(right, ctx)?
-                }
+                let branch = if eval_int(cond, ctx)? != 0 { left } else { right };
+                append_str_form(out, branch, ctx)?;
             }
-            StrFormPart::TripleSymbol(kind) => eval_triple_symbol(*kind, ctx)?,
-        };
-        out.push_str(&formatted);
+            StrFormPart::TripleSymbol(kind) => out.push_str(&eval_triple_symbol(*kind, ctx)?),
+        }
     }
     if let Some(tail) = sf.literals.last() {
         out.push_str(tail);
     }
-    Ok(out)
-}
-
-fn pad_to_columns(s: &str, current_cols: usize, target_cols: usize, align: Align) -> String {
-    if target_cols <= current_cols {
-        return s.to_string();
-    }
-    let pad = target_cols - current_cols;
-    let mut out = String::with_capacity(s.len() + pad);
-    match align {
-        Align::Left => {
-            out.push_str(s);
-            for _ in 0..pad {
-                out.push(' ');
-            }
-        }
-        Align::Right => {
-            for _ in 0..pad {
-                out.push(' ');
-            }
-            out.push_str(s);
-        }
-    }
-    out
+    Ok(())
 }
 
 fn eval_triple_symbol(
@@ -697,5 +711,57 @@ fn value_to_literal(v: Value) -> Expr {
     match v {
         Value::Int(i) => Expr::Int(i),
         Value::Str(s) => Expr::Str(s.into_boxed_str()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HeadlessConsoleQuery, IdentifierDictionary};
+    use emuera_core::{Config, DiagnosticSink, ReplaceConfig, Sfmt19937, UseLanguage};
+    use emuera_data::{ConstantData, GameBase, VariableData};
+
+    #[test]
+    fn str_form_preserves_sign_padding_and_language_columns() {
+        let config = Config { use_language: UseLanguage::Japanese, ..Config::default() };
+        let constant = ConstantData::default();
+        let replace = ReplaceConfig::default();
+        let vars = VariableData::new(GameBase::default(), &constant, &replace);
+        let mut ctx = EvalContext {
+            config: &config,
+            replace: &replace,
+            constant: &constant,
+            vars: (&vars).into(),
+            rng: &mut Sfmt19937::from_seed(0),
+            idents: &IdentifierDictionary::new(&config, &constant),
+            diag: &mut DiagnosticSink::new(0, false),
+            console: &mut HeadlessConsoleQuery::default(),
+            user_methods: None,
+            current_function_key: None,
+            private_var_defs: None,
+            game_dir: None,
+            position: None,
+        };
+        let form = StrFormExpr {
+            literals: Box::new(["[".into(), "|".into(), "|".into(), "]".into()]),
+            parts: Box::new([
+                StrFormPart::IntExpr {
+                    expr: Box::new(Expr::Int(i64::MIN)),
+                    width: Some(Box::new(Expr::Int(22))),
+                    align: Align::Right,
+                },
+                StrFormPart::StrExpr {
+                    expr: Box::new(Expr::Str("字".into())),
+                    width: Some(Box::new(Expr::Int(4))),
+                    align: Align::Left,
+                },
+                StrFormPart::IntExpr {
+                    expr: Box::new(Expr::Int(-7)),
+                    width: Some(Box::new(Expr::Int(-2))),
+                    align: Align::Left,
+                },
+            ]),
+        };
+        assert_eq!(eval_str_form(&form, &mut ctx).unwrap(), "[  -9223372036854775808|字  |-7]");
     }
 }
