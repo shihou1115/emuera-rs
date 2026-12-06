@@ -126,6 +126,9 @@ fn diagnostic_analysis_resolves_real_script_context_and_safe_fixes() {
         assert_eq!(args.identifiers[0].kind, kind);
         let spec = args.signature.unwrap();
         assert_eq!((&*spec.name, spec.min_args, spec.max_args), (name, min, Some(max)));
+        if name == "FINDELEMENT" {
+            assert!(spec.summary.contains("FLAG は整数配列のため最大4引数"), "{}", spec.summary);
+        }
         assert_eq!(args.quick_fixes[0].kind, Fix::Signature);
         assert!(args.quick_fixes[0].edit.is_none());
     }
@@ -182,7 +185,7 @@ fn diagnostic_analysis_unclosed_form_and_printform_tokens() {
 
     let filler = format!("\tPRINTFORML {}\n", "あ".repeat(60)).repeat(75);
     let script = format!(
-        "WAIT\n@KOJO_LONG\n{filler}\tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく%男の逸物。\n\tPRINTFORMW %CALLNAME:TAREGT%は%CALLNAME:PLAYER%に奉仕している\n{filler}RETURN"
+        "WAIT\n@KOJO_LONG\n#DIMS NAMES, 4\n{filler}\tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく%男の逸物。\n\tPRINTFORMW %CALLNAME:TAREGT%は%CALLNAME:PLAYER%に奉仕している\n\tRESULT = FINDELEMENT(NAMES, \"x\", 0, 1, 2, 3)\n{filler}RETURN"
     );
     let game = fixture(&script);
     let mut session = AppSession::new();
@@ -191,7 +194,7 @@ fn diagnostic_analysis_unclosed_form_and_printform_tokens() {
     let unclosed = session.analyze_diagnostic(
         "error",
         "'%'が使われましたが対応する'%'が見つかりません",
-        Some(&ScriptPosition::new("test.erb", 79)),
+        Some(&ScriptPosition::new("test.erb", 80)),
     );
     assert_eq!(unclosed.category, Category::ExpressionError);
     assert!(unclosed.identifiers.iter().any(|i| i.name == "PRINTFORML" && i.kind == Kind::BuiltinInstruction));
@@ -208,27 +211,32 @@ fn diagnostic_analysis_unclosed_form_and_printform_tokens() {
     );
     let llm = unclosed.format_for_llm();
     assert!(llm.contains("Diagnostic line"));
-    assert!(llm.contains("79: \tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく%男の逸物。"));
+    assert!(llm.contains("80: \tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく%男の逸物。"));
     assert!(llm.contains("Static analysis hints / quick fixes:"));
     assert!(emuera_llm::estimate_tokens(&llm) <= 2_600, "tokens={}", emuera_llm::estimate_tokens(&llm));
 
     let typo = session.analyze_diagnostic(
         "error",
         "Identifier not found: \"TAREGT\"は解釈できない識別子です",
-        Some(&ScriptPosition::new("test.erb", 80)),
+        Some(&ScriptPosition::new("test.erb", 81)),
     );
     assert_eq!(typo.category, Category::UnknownIdentifier);
-    assert!(typo.identifiers.iter().any(|i| i.name == "TAREGT" && i.kind == Kind::Unknown && i.candidates.iter().any(|c| c == "TARGET")));
+    assert_eq!(typo.identifiers[0].name, "TAREGT");
+    assert_eq!(typo.identifiers[0].candidates[0], "TARGET");
     assert!(typo.identifiers.iter().any(|i| i.name == "CALLNAME" && i.kind == Kind::BuiltinVariable));
     assert!(!typo.identifiers.iter().any(|i| i.name.contains("奉仕")));
     assert_eq!(typo.quick_fixes[0].kind, Fix::Rename);
-    let target_fix = typo.quick_fixes.iter()
-        .find(|f| f.kind == Fix::Rename && f.label.ends_with("TARGET"))
-        .expect("TARGET candidate quick fix");
     assert_eq!(
-        target_fix.edit.as_ref().unwrap().replacement,
+        typo.quick_fixes[0].edit.as_ref().unwrap().replacement,
         "\tPRINTFORMW %CALLNAME:TARGET%は%CALLNAME:PLAYER%に奉仕している"
     );
+
+    let str_find = session.analyze_diagnostic(
+        "error",
+        "FINDELEMENT関数の引数が多すぎます",
+        Some(&ScriptPosition::new("test.erb", 82)),
+    );
+    assert!(str_find.signature.unwrap().summary.contains("NAMES は文字列配列のため最大5引数"));
 }
 
 fn assert_loaded(snapshot: &SessionSnapshot) {

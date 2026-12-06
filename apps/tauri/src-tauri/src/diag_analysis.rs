@@ -669,6 +669,10 @@ fn matches_filename(file: &str, loader_filename: &str) -> bool {
 }
 
 fn declaration(line: &str) -> Option<(&str, IdentifierKind)> {
+    declaration_with_type(line).map(|(name, kind, _)| (name, kind))
+}
+
+fn declaration_with_type(line: &str) -> Option<(&str, IdentifierKind, bool)> {
     let line = line.split_once(';').map_or(line, |(code, _)| code);
     let mut words = line.trim_start().strip_prefix('#')?.split(|c: char| c.is_whitespace()
         || matches!(c, ',' | '=' | '(')).filter(|word| !word.is_empty());
@@ -677,9 +681,9 @@ fn declaration(line: &str) -> Option<(&str, IdentifierKind)> {
         "DIM" | "DIMS" => {
             let name = words.find(|word| !["CONST", "REF", "STATIC", "DYNAMIC", "GLOBAL", "SAVEDATA", "CHARADATA"]
                 .iter().any(|kw| word.eq_ignore_ascii_case(kw)))?;
-            Some((name, IdentifierKind::UserVariable))
+            Some((name, IdentifierKind::UserVariable, directive == "DIMS"))
         }
-        "DEFINE" => Some((words.next()?, IdentifierKind::Macro)),
+        "DEFINE" => Some((words.next()?, IdentifierKind::Macro, false)),
         _ => None,
     }
 }
@@ -766,7 +770,9 @@ fn ranked_candidates<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> Ve
     }
     let limit = if query.len() <= 2 { 0 } else { query.len().div_ceil(5).min(4) };
     let mut candidate = Vec::new();
-    let mut row = Vec::new();
+    let mut prev_prev = Vec::new();
+    let mut prev = Vec::new();
+    let mut curr = Vec::new();
     let mut matches = Vec::new();
     for other in names {
         if name == other || (other.is_ascii() && query.len().abs_diff(other.len()) > limit) {
@@ -774,7 +780,7 @@ fn ranked_candidates<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> Ve
         }
         candidate.clear();
         candidate.extend(other.chars().flat_map(char::to_uppercase).take(query.len() + limit + 1));
-        if let Some(distance) = edit_distance(&query, &candidate, limit, &mut row)
+        if let Some(distance) = edit_distance(&query, &candidate, limit, &mut prev_prev, &mut prev, &mut curr)
             && is_identifier(other)
         {
             matches.push((distance, query.len().abs_diff(candidate.len()), other));
@@ -786,7 +792,15 @@ fn ranked_candidates<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> Ve
         .take(5).map(str::to_owned).collect()
 }
 
-fn edit_distance(a: &[char], b: &[char], limit: usize, row: &mut Vec<usize>) -> Option<usize> {
+/// Optimal String Alignment (Damerau-Levenshtein with adjacent transpositions at cost 1).
+fn edit_distance(
+    a: &[char],
+    b: &[char],
+    limit: usize,
+    prev_prev: &mut Vec<usize>,
+    prev: &mut Vec<usize>,
+    curr: &mut Vec<usize>,
+) -> Option<usize> {
     if a.len().abs_diff(b.len()) > limit {
         return None;
     }
@@ -795,24 +809,67 @@ fn edit_distance(a: &[char], b: &[char], limit: usize, row: &mut Vec<usize>) -> 
     let (a, b) = (&a[prefix..], &b[prefix..]);
     let suffix = a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count();
     let (a, b) = (&a[..a.len() - suffix], &b[..b.len() - suffix]);
-    row.clear();
-    row.extend(0..=b.len());
-    for (i, a) in a.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        let mut best = row[0];
-        for (j, b) in b.iter().enumerate() {
-            let old = row[j + 1];
-            row[j + 1] = (diagonal + usize::from(a != b)).min(old + 1).min(row[j] + 1);
-            diagonal = old;
-            best = best.min(row[j + 1]);
+    if a.is_empty() {
+        return (b.len() <= limit).then_some(b.len());
+    }
+    if b.is_empty() {
+        return (a.len() <= limit).then_some(a.len());
+    }
+    prev.clear();
+    prev.extend(0..=b.len());
+    prev_prev.clear();
+    prev_prev.extend(0..=b.len());
+    curr.resize(b.len() + 1, 0);
+    for i in 1..=a.len() {
+        curr[0] = i;
+        let mut best = i;
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut val = (prev[j - 1] + cost).min(prev[j] + 1).min(curr[j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                val = val.min(prev_prev[j - 2] + 1);
+            }
+            curr[j] = val;
+            best = best.min(val);
         }
-        if best > limit {
+        // A transposition on the next row can lower the minimum by 1, so only prune above limit + 1.
+        if best > limit + 1 {
             return None;
         }
+        std::mem::swap(prev_prev, prev);
+        std::mem::swap(prev, curr);
     }
-    let distance = row[b.len()];
+    let distance = prev[b.len()];
     (distance <= limit).then_some(distance)
+}
+
+fn first_call_arg_ident<'a>(line: &'a str, tokens: &[Token<'a>], fn_name: &str) -> Option<&'a str> {
+    let token = tokens.iter().find(|t| t.usage == Usage::Call && t.name.eq_ignore_ascii_case(fn_name))?;
+    let after_paren = line[token.offset + token.name.len()..].trim_start().strip_prefix('(')?.trim_start();
+    let end = after_paren.char_indices().find(|&(_, ch)| !identifier_char(ch))
+        .map_or(after_paren.len(), |(i, _)| i);
+    let arg = &after_paren[..end];
+    is_identifier(arg).then_some(arg)
+}
+
+fn resolve_var_is_str(
+    name: &str,
+    game: Option<&RuntimeGame>,
+    private_declarations: &[(&str, usize, bool)],
+    ic_var: bool,
+) -> Option<bool> {
+    if let Some(code) = VariableCode::from_name(name, ic_var) {
+        return Some(code.is_str());
+    }
+    if let Some(def) = game.and_then(|game| {
+        game.var_data.user_def_defs.iter().chain(&game.var_data.user_def_chara_defs)
+            .find(|def| same_name(&def.name, name, ic_var))
+    }) {
+        return Some(def.is_str);
+    }
+    private_declarations.iter()
+        .find(|(declared, _, _)| same_name(declared, name, ic_var))
+        .map(|(_, _, is_str)| *is_str)
 }
 
 fn replacement_for(
@@ -870,8 +927,8 @@ pub(crate) fn analyze<'game>(
         function_excerpt(file, &lines, i, start, end, name));
     let private_declarations: Vec<_> = span.into_iter().flat_map(|(start, end, _)| start..end)
         .filter_map(|i| {
-            let (name, kind) = declaration(lines[i])?;
-            (kind == IdentifierKind::UserVariable).then_some((name, i))
+            let (name, kind, is_str) = declaration_with_type(lines[i])?;
+            (kind == IdentifierKind::UserVariable).then_some((name, i, is_str))
         }).collect();
     let idents = game.map(|game| &game.idents);
     let ic_var = idents.is_none_or(|idents| idents.ic_variable());
@@ -915,7 +972,7 @@ pub(crate) fn analyze<'game>(
             Some(game.program.get_label(id))
         });
         let lexical_declaration = source.as_ref().and_then(|(file, _)| {
-            let (_, i) = private_declarations.iter().find(|(declared, i)| {
+            let (_, i, _) = private_declarations.iter().find(|(declared, i, _)| {
                 same_name(name, declared, ic_var)
                     && !(primary && detail.category == DiagnosticCategory::NameConflict && index == Some(*i))
             })?;
@@ -991,13 +1048,25 @@ pub(crate) fn analyze<'game>(
             ic_var, &read, conflict_origin.as_ref(), &mut identifiers);
     }
 
-    let signature = if detail.category == DiagnosticCategory::ArgumentCount && !message.trim_start().starts_with("関数@") {
+    let mut signature = if detail.category == DiagnosticCategory::ArgumentCount && !message.trim_start().starts_with("関数@") {
         detail.name.map(|name| (name, detail.usage))
             .or_else(|| tokens.first().map(|token| (token.name, Usage::Instruction)))
             .and_then(|(name, usage)| signature(name, usage))
     } else {
         None
     };
+    if let Some(sig) = &mut signature
+        && matches!(sig.name.as_str(), "FINDELEMENT" | "FINDLASTELEMENT")
+        && let Some(arg) = first_call_arg_ident(current, &tokens, &sig.name)
+        && let Some(is_str) = resolve_var_is_str(arg, game, &private_declarations, ic_var)
+    {
+        let note = if is_str {
+            format!("（第1引数 {arg} は文字列配列のため最大5引数）")
+        } else {
+            format!("（第1引数 {arg} は整数配列のため最大4引数）")
+        };
+        sig.summary.push_str(&note);
+    }
     if let Some(sig) = &signature
         && let Some(ident) = identifiers.iter_mut().find(|ident| ident.name.eq_ignore_ascii_case(&sig.name))
         && ident.kind == IdentifierKind::Unknown
@@ -1134,5 +1203,19 @@ mod tests {
         let raw = "PRINTL これはそのまま表示される文章";
         let raw_names: Vec<_> = line_tokens(raw).into_iter().map(|t| t.name).collect();
         assert_eq!(raw_names, ["PRINTL"]);
+    }
+
+    #[test]
+    fn damerau_levenshtein_ranks_transpositions_ahead_of_two_edits() {
+        let candidates = ranked_candidates("TAREGT", ["TALENT", "TARGET"].into_iter());
+        assert_eq!(candidates, ["TARGET", "TALENT"]);
+
+        // Ensure multi-edit pruning at `limit + 1` doesn't miss transpositions right at `limit`.
+        let mut pp = Vec::new();
+        let mut p = Vec::new();
+        let mut c = Vec::new();
+        let a: Vec<char> = "XBA".chars().collect();
+        let b: Vec<char> = "YAB".chars().collect();
+        assert_eq!(edit_distance(&a, &b, 2, &mut pp, &mut p, &mut c), Some(2));
     }
 }

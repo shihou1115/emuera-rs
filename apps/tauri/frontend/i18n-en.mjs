@@ -852,4 +852,6 @@ export const EN = {
   "「{0}」の定義: {1}": "Definition of \"{0}\": {1}",
   "閉じられていない '{0}' を削除": "Remove unclosed '{0}'",
   "文字として表示するため '\\{0}' にエスケープ": "Escape as '\\{0}' to print literally",
+  "目安: 通常 512〜1024 / 思考オン・診断用途は 2048 以上（診断・構造化出力時は自動で底上げ）":
+    "Guide: 512–1024 normally / 2048+ for reasoning or diagnostics (raised automatically for diagnostics and structured JSON)",
 };

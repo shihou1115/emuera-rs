@@ -148,4 +148,8 @@ test("new diagnostic UI strings are in EN", () => {
   assert.equal(translateWith(en, "「VAR」の定義: ERB/A.ERB:10"), "Definition of \"VAR\": ERB/A.ERB:10");
   assert.equal(translateWith(en, "閉じられていない '%' を削除"), "Remove unclosed '%'");
   assert.equal(translateWith(en, "文字として表示するため '\\%' にエスケープ"), "Escape as '\\%' to print literally");
+  assert.equal(
+    translateWith(en, "目安: 通常 512〜1024 / 思考オン・診断用途は 2048 以上（診断・構造化出力時は自動で底上げ）"),
+    "Guide: 512–1024 normally / 2048+ for reasoning or diagnostics (raised automatically for diagnostics and structured JSON)",
+  );
 });

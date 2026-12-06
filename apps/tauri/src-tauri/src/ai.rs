@@ -1296,10 +1296,16 @@ impl AiHub {
         &self, spec: &AiRequest<'_>, instruction: &str, schema: serde_json::Value,
         fallback: impl FnOnce() -> Option<serde_json::Value>,
     ) -> AiCallOutcome<serde_json::Value> {
+        let (min_plain, min_reasoning) = if matches!(spec.feature, "analyze_debug_trace" | "update_story_bookmark") {
+            (2048, 4096)
+        } else {
+            (1024, 2048)
+        };
         self.infer(spec, instruction, |client, mut request, cancel| async move {
             request.response_format = Some(ResponseFormat::JsonSchema {
                 name: spec.feature.into(), schema: schema.clone(), strict: true,
             });
+            request.max_tokens = structured_max_tokens(client.config(), min_plain, min_reasoning);
             let started = Instant::now();
             let mut warnings = Vec::new();
             let result = async {
@@ -1384,12 +1390,7 @@ impl AiHub {
                     schema: diagnostic_schema(),
                     strict: true,
                 });
-                let floor = if matches!(client.config().reasoning_effort, None | Some(ReasoningEffort::None)) {
-                    2048
-                } else {
-                    4096
-                };
-                request.max_tokens = Some(client.config().max_tokens.unwrap_or(0).max(floor));
+                request.max_tokens = structured_max_tokens(client.config(), 2048, 4096);
                 let mut warnings = Vec::new();
                 let result = client.chat_json_collecting_warnings(request, |_| Ok(()), Some(&cancel), &mut warnings).await
                     .map_err(|error| InferError::with_warnings(error, warnings))?;
@@ -1857,6 +1858,17 @@ impl AiHub {
     }
 }
 
+/// Minimum output token budget for structured JSON responses so reasoning or longer
+/// payloads are not truncated by the 512-token chat default, while keeping larger user overrides.
+pub(crate) fn structured_max_tokens(config: &LlmConfig, min_non_reasoning: u32, min_reasoning: u32) -> Option<u32> {
+    let floor = if matches!(config.reasoning_effort, None | Some(ReasoningEffort::None)) {
+        min_non_reasoning
+    } else {
+        min_reasoning
+    };
+    Some(config.max_tokens.unwrap_or(0).max(floor))
+}
+
 /// System instruction of `explain_diagnostic` for the requested UI language.
 pub(crate) fn diagnostic_instruction(ui_lang: Option<&str>) -> String {
     let (_, language) = explanation_language(ui_lang);
@@ -2219,6 +2231,18 @@ mod tests {
         assert!(instruction.contains("{file, line_start, line_end, original, replacement}"), "{instruction}");
         assert!(instruction.contains("emuera-rs") && instruction.contains("verbatim"));
         assert!(instruction.contains("PRINTFORM*/DATAFORM") && instruction.contains("unclosed %"));
+    }
+
+    #[test]
+    fn structured_max_tokens_applies_floor_and_keeps_higher_user_values() {
+        let mut cfg = LlmConfig { max_tokens: Some(512), reasoning_effort: Some(ReasoningEffort::None), ..LlmConfig::default() };
+        assert_eq!(structured_max_tokens(&cfg, 1024, 2048), Some(1024));
+        assert_eq!(structured_max_tokens(&cfg, 2048, 4096), Some(2048));
+        cfg.reasoning_effort = Some(ReasoningEffort::Low);
+        assert_eq!(structured_max_tokens(&cfg, 1024, 2048), Some(2048));
+        assert_eq!(structured_max_tokens(&cfg, 2048, 4096), Some(4096));
+        cfg.max_tokens = Some(8192);
+        assert_eq!(structured_max_tokens(&cfg, 2048, 4096), Some(8192));
     }
 
     #[test]
