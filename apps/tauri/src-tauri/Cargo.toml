@@ -17,6 +17,7 @@ reqwest = { workspace = true }
 flate2 = { workspace = true }
 crc32fast = "1"
 sha2 = "0.10"
+encoding_rs = { workspace = true }
 emuera-core = { path = "../../../crates/emuera-core" }
 emuera-content = { path = "../../../crates/emuera-content" }
 emuera-console = { path = "../../../crates/emuera-console" }

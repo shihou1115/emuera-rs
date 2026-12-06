@@ -928,6 +928,7 @@ dependencies = [
  "emuera-data",
  "emuera-llm",
  "emuera-runtime",
+ "encoding_rs",
  "flate2",
  "mimalloc",
  "reqwest",

@@ -1,4 +1,4 @@
-use std::{cell::Cell, ffi::OsString, fs, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{cell::Cell, collections::BTreeSet, ffi::OsString, fs, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 use emuera_console::{CbgViewSnapshot, DisplayLine, FrontendEvent, SoundCommand, TooltipSettings};
 use emuera_core::{Config, RgbColor, ScriptPosition, Warning, decode_era_bytes, encode_era_str};
@@ -131,6 +131,12 @@ pub struct SessionSnapshot {
     /// EM+EE SETBGIMAGE layers and HTML_PRINT_ISLAND lines currently shown.
     pub bg_images: Vec<emuera_console::BackgroundImageLayer>,
     pub html_island: Vec<DisplayLine>,
+    /// v0.1.8 Track B: bumped on every patch apply / undo, reset on load_game.
+    #[serde(default)]
+    pub source_revision: u64,
+    /// v0.1.8 Track B: game-relative files written since the last load / reload.
+    #[serde(default)]
+    pub dirty_sources: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -250,6 +256,10 @@ pub struct AppSession {
     bg_color: Option<RgbColor>,
     tooltip: Option<TooltipSettings>,
     cbg: CbgViewSnapshot,
+    /// Bumped on every successful apply / undo, and reset to 0 on load_game.
+    source_revision: u64,
+    /// Game-relative files written since the last load/reload (normalized, sorted).
+    dirty_sources: BTreeSet<String>,
 }
 
 impl Default for AppSession {
@@ -259,6 +269,7 @@ impl Default for AppSession {
             debug_mode: false, error: None, warnings: Vec::new(), warnings_sent: Cell::new(0), anime_timer_ms: 0,
             load_seq: 0, session_epoch: 0, mouse_pos: (0, 0), client_width: None, client_height: None, step_budget: 50_000,
             outcome: None, await_until: None, quit: false, bg_color: None, tooltip: None, cbg: CbgViewSnapshot::default(),
+            source_revision: 0, dirty_sources: BTreeSet::new(),
         }
     }
 }
@@ -414,6 +425,7 @@ impl AppSession {
             quit: self.quit, error: self.error.clone(), warnings: self.warnings.clone(),
             bg_images: self.process.as_ref().map(|p| p.console().bg_images().to_vec()).unwrap_or_default(),
             html_island: self.process.as_ref().map(|p| p.console().html_island().to_vec()).unwrap_or_default(),
+            source_revision: self.source_revision, dirty_sources: self.dirty_sources.iter().cloned().collect(),
         }
     }
 
@@ -447,6 +459,9 @@ impl AppSession {
         self.tooltip = None;
         self.cbg = CbgViewSnapshot::default();
         self.load_seq = self.load_seq.saturating_add(1);
+        self.source_revision = 0;
+        self.dirty_sources.clear();
+        crate::patch_apply::on_game_loaded(&game_dir);
 
         match RuntimeGame::load_with_options(&game_dir, save_dir, debug_mode, false, false, &mut self.warnings) {
             Ok(mut game) => {
@@ -1694,5 +1709,42 @@ mod scene_text_tests {
         let (scene, _) = scene_text_from(&lines);
         assert_eq!(scene.lines().count(), SCENE_MAX_LINES);
         assert!(scene.ends_with("行39"));
+    }
+}
+
+// ---- v0.1.8 Track B ----
+impl AppSession {
+    /// The resolved game directory (after `emuera_core::resolve_game_dir`).
+    pub fn game_dir(&self) -> Option<&Path> { self.game_dir.as_deref() }
+
+    pub fn save_dir(&self) -> Option<&Path> { self.save_dir.as_deref() }
+
+    pub fn source_revision(&self) -> u64 { self.source_revision }
+
+    pub fn dirty_sources(&self) -> &BTreeSet<String> { &self.dirty_sources }
+
+    /// `UseLanguage` of the loaded game (the default config when none is loaded).
+    pub fn use_language(&self) -> emuera_core::UseLanguage {
+        self.process.as_ref().map_or_else(|| Config::default().use_language, |p| p.game().config.use_language)
+    }
+
+    /// `Program::generation` of the loaded program (0 when none is loaded).
+    pub fn program_generation(&self) -> u64 {
+        self.process.as_ref().map_or(0, |p| p.game().program.generation())
+    }
+
+    /// Records files written by a patch apply / undo and bumps `source_revision`.
+    pub fn note_sources_written(&mut self, files: impl IntoIterator<Item = String>) -> u64 {
+        self.dirty_sources.extend(files);
+        self.source_revision = self.source_revision.saturating_add(1);
+        self.source_revision
+    }
+
+    /// [`AppSession::analyze_diagnostic`] with a caller-provided source reader, so a batch can share
+    /// one read per file. `read` must behave like [`AppSession::read_game_source_file`].
+    pub fn analyze_diagnostic_with_reader(
+        &self, message: &str, position: Option<&ScriptPosition>, read: impl Fn(&str) -> Option<(String, String)>,
+    ) -> crate::diag_analysis::DiagnosticAnalysis {
+        crate::diag_analysis::analyze(message, position, self.game_dir.as_deref(), self.process.as_ref().map(Process::game), read)
     }
 }

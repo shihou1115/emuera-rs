@@ -476,3 +476,19 @@ table.watch th, table.watch td { border: 1px solid var(--line); padding: 4px 6px
 .language-picker-body { line-height: 1.7; color: var(--text-2); font-size: 13px; }
 .language-picker-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); justify-content: stretch; }
 .language-picker-choices > button { width: 100%; padding: 6px 10px; font-size: 14px; white-space: nowrap; }
+
+/* v0.1.8 B */
+.diag-pos[data-file], .diag-list .diag-pos, .warning-summary-positions .diag-pos { cursor: pointer; }
+.diag-pos[data-file]:hover, .diag-list .diag-pos:hover, .warning-summary-positions .diag-pos:hover { color: var(--accent); text-decoration: underline; }
+.warning-summary-positions .diag-pos { display: inline; }
+.diag-qf-badge { display: inline-block; margin: 0 6px 4px 0; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--accent); border: 1px solid var(--accent); white-space: nowrap; }
+.diag-qf-badge[hidden] { display: none; }
+.diag-qf-filter { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-2); margin-left: auto; margin-right: 8px; white-space: nowrap; }
+.diag-patch { margin-top: 6px; }
+.diag-patch-status { margin: 4px 0; font-size: 12px; color: var(--text-2); }
+.diag-patch-status:empty { display: none; }
+.diag-patch-bases, .diag-patch-files { list-style: none; margin: 4px 0; padding: 0; font-size: 12px; }
+.diag-patch-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.diag-patch-skipped, .diag-reload-hint { margin: 4px 0; font-size: 12px; color: var(--warn); }
+.diag-unified .diag-hunk { color: var(--accent); }
+.diag-unified .diag-file { color: var(--text-3); }

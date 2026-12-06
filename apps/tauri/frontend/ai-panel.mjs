@@ -3,7 +3,10 @@
 import { showRemoteConfirmDialog, showLlmDialog } from "./dialogs.mjs";
 import { renderCircuitBanner, renderErrorBanner, renderWarningBadges } from "./dialogs-llm.mjs";
 import { currentLanguage } from "./i18n.mjs";
-import { renderExplanation, renderQuickFixes } from "./diag-explain.mjs";
+import {
+  QUICK_FIX_FILTER_LABEL, createBadgeStore, createPatchControls, createSourceOpener, diagnosticKey,
+  explanationPatchEdits, hasApplicableEdits, quickFixBadgeText, quickFixToPatchEdit, renderExplanation, renderQuickFixes,
+} from "./diag-explain.mjs";
 import { isLoopbackUrl, isUnsafeForAiAuto, nextRequestId, callWithRemoteConfirm } from "./ui.mjs";
 
 function canSendAutoSubtitle(config) {
@@ -107,6 +110,21 @@ export function createAiPanel({
   const aiRequests = new Map();
   const diagnosticControls = new WeakMap();
   const diagnosticRelated = new WeakMap();
+  // v0.1.8 B: quick-fix badges (analyze_diagnostics_batch), the "クイック修正ありのみ" filter and patch apply.
+  const currentEpoch = () => { const s = getState?.(); return s?.epoch ?? s?.snapshot?.epoch ?? null; };
+  const badgeStore = createBadgeStore();
+  const badgeEntries = new Map();
+  const badgeQueue = new Map();
+  let badgeFlushScheduled = false;
+  let badgeFilterOn = false;
+  let badgeFilterInstalled = false;
+  let filterScheduled = false;
+  const scheduleFilter = () => {
+    if (filterScheduled) return;
+    filterScheduled = true;
+    Promise.resolve().then(() => { filterScheduled = false; applyBadgeFilter(); });
+  };
+  const openSourceLocation = createSourceOpener({ invoke, getEpoch: currentEpoch, toast });
   let selectedText = "";
   let chipText = "";
   let activeTab = "term";
@@ -458,7 +476,7 @@ export function createAiPanel({
    */
   function diagnosticAiControls(d, related = []) {
     diagnosticRelated.set(d, Array.isArray(related) ? related : []);
-    if (diagnosticControls.has(d)) return diagnosticControls.get(d);
+    if (diagnosticControls.has(d)) { scheduleFilter(); return diagnosticControls.get(d); }
     const make = (tag, text) => {
       const element = doc.createElement(tag);
       element.textContent = text;
@@ -498,10 +516,21 @@ export function createAiPanel({
       analysisBody.replaceChildren(...renderQuickFixes(doc, data, (text) => guarded(async () => {
         await win.navigator.clipboard.writeText(text);
         toast("置換後のテキストをコピーしました", 3000);
-      })));
+      }), (fix) => patchControls([quickFixToPatchEdit(fix.edit)], "quick_fix", fix.label || d.message).root));
     }));
-    controls.append(explain, cancel, card, analysis);
+    const badge = make("span", "");
+    badge.className = "diag-qf-badge";
+    badge.hidden = true;
+    controls.append(badge, explain, cancel, card, analysis);
     controls.addEventListener("mousedown", keepInputFocus);
+    const key = diagnosticKey(d);
+    badgeEntries.delete(key);
+    badgeEntries.set(key, { d, badge, controls });
+    if (badgeEntries.size > 2000) badgeEntries.delete(badgeEntries.keys().next().value);
+    badgeQueue.set(key, d);
+    installBadgeFilter();
+    scheduleBadges();
+    scheduleFilter();
     let patch = "";
     explain.addEventListener("click", async () => {
       explain.disabled = copy.disabled = true;
@@ -520,6 +549,9 @@ export function createAiPanel({
           const rendered = renderExplanation(doc, data, { preClass: "ai-result" });
           patch = rendered.patch;
           result.append(...rendered.nodes);
+          if (hasApplicableEdits(data)) {
+            result.append(patchControls(explanationPatchEdits(data), "llm_explanation", d.message).root);
+          }
           renderWarningBadges(doc, warningsHost, outcome?.warnings);
           copy.disabled = !patch;
         },
@@ -534,6 +566,80 @@ export function createAiPanel({
     }));
     diagnosticControls.set(d, controls);
     return controls;
+  }
+
+  function patchControls(edits, origin, label) {
+    return createPatchControls(doc, {
+      invoke, getEpoch: currentEpoch, edits, origin, label, notify: (text) => toast(text, 3000),
+      onChange: (result) => refreshQuickFixBadges(result?.source_revision),
+    });
+  }
+
+  function scheduleBadges(delay = 0) {
+    if (badgeFlushScheduled || !badgeQueue.size) return;
+    badgeFlushScheduled = true;
+    const run = () => { badgeFlushScheduled = false; flushBadges(); };
+    if (win?.setTimeout) win.setTimeout(run, delay);
+    else Promise.resolve().then(run);
+  }
+
+  /** Requests badge counts for queued diagnostics; skipped items are re-requested on a later tick. */
+  async function flushBadges() {
+    const epoch = currentEpoch();
+    if (epoch == null || !badgeQueue.size) return;
+    const items = [...badgeQueue].slice(0, 500).map(([key, d]) => ({
+      key, level: String(d.level ?? ""), message: String(d.message ?? ""), position: d.position ?? null,
+    }));
+    let result;
+    try { result = await invoke("analyze_diagnostics_batch", { request: { epoch, items } }); }
+    catch { return; /* badges are optional (older backend / stale epoch) */ }
+    if (result?.epoch != null && result.epoch !== currentEpoch()) return;
+    for (const entry of badgeStore.accept(result)) {
+      badgeQueue.delete(entry.key);
+      const target = badgeEntries.get(entry.key);
+      if (!target) continue;
+      const count = Number(entry.quick_fix_count) || 0;
+      target.badge.textContent = count > 0 ? quickFixBadgeText(count) : "";
+      target.badge.hidden = count === 0;
+      target.controls.dataset.quickFixes = String(count);
+    }
+    applyBadgeFilter();
+    if (result?.truncated) scheduleBadges(50);
+  }
+
+  /** After apply / undo: counts of older revisions are stale, so every badge is requested again. */
+  function refreshQuickFixBadges(revision) {
+    if (revision != null) badgeStore.invalidate(revision);
+    for (const [key, { d }] of badgeEntries) badgeQueue.set(key, d);
+    scheduleBadges();
+  }
+
+  function installBadgeFilter() {
+    if (badgeFilterInstalled) return;
+    const title = $("diag-title");
+    if (!title?.parentNode) return;
+    badgeFilterInstalled = true;
+    const label = doc.createElement("label");
+    label.className = "diag-qf-filter";
+    const box = doc.createElement("input");
+    box.type = "checkbox";
+    const text = doc.createElement("span");
+    text.textContent = QUICK_FIX_FILTER_LABEL;
+    label.append(box, text);
+    box.addEventListener("change", () => { badgeFilterOn = !!box.checked; applyBadgeFilter(); });
+    if (title.after) title.after(label);
+    else title.parentNode.append(label);
+  }
+
+  /** Hides diagnostic rows without quick fixes while the filter is on (rows with unknown counts stay). */
+  function applyBadgeFilter() {
+    for (const { controls } of badgeEntries.values()) {
+      let row = controls.parentNode;
+      while (row && !String(row.className ?? "").split(/\s+/).includes("diag-item")) row = row.parentNode;
+      if (!row) continue;
+      const count = controls.dataset.quickFixes;
+      row.hidden = badgeFilterOn && count !== undefined && Number(count) === 0;
+    }
   }
 
   syncChoiceFilter();
@@ -585,6 +691,11 @@ export function createAiPanel({
       selectionChip.classList.add("hidden");
     },
     diagnosticAiControls,
+    /** v0.1.8 B: opens `file:line` in the external editor (app.mjs click delegation). */
+    openSourceLocation,
+    refreshQuickFixBadges,
+    /** Re-applies the "クイック修正ありのみ" filter after the diagnostics list was rebuilt. */
+    applyQuickFixFilter: () => applyBadgeFilter(),
     isChannelRequestActive(channel, requestId) {
       const request = aiRequests.get(channel);
       return !!request && request.id === requestId && !request.abort.signal.aborted;
