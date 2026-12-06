@@ -869,6 +869,7 @@ dependencies = [
  "quick-xml",
  "rustc-hash",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
