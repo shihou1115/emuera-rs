@@ -143,4 +143,9 @@ test("new diagnostic UI strings are in EN", () => {
   assert.equal(translateWith(en, "確信度: 高"), "Confidence: high");
   assert.equal(translateWith(en, "AI の指定: 3 行目"), "AI said: line 3");
   assert.equal(translateWith(en, "同じ原因と思われる警告 4 件"), "4 more warnings that look like the same cause");
+  assert.equal(translateWith(en, "「FINDELEMENT」の引数仕様"), "Arguments of \"FINDELEMENT\"");
+  assert.equal(translateWith(en, "「TAREGT」の綴り違いの可能性: TARGET"), "Possible typo for \"TAREGT\": TARGET");
+  assert.equal(translateWith(en, "「VAR」の定義: ERB/A.ERB:10"), "Definition of \"VAR\": ERB/A.ERB:10");
+  assert.equal(translateWith(en, "閉じられていない '%' を削除"), "Remove unclosed '%'");
+  assert.equal(translateWith(en, "文字として表示するため '\\%' にエスケープ"), "Escape as '\\%' to print literally");
 });

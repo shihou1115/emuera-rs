@@ -411,7 +411,9 @@ test("diagnostic AI explanation sends the same-cause group and renders verified 
       original: "CALL FOO", replacement: "CALL FOO2", status: "matched" }],
     unified_diff: "--- a/ERB/A.ERB\n+++ b/ERB/A.ERB\n",
   };
-  const { panel, calls } = aiPanelHarness((cmd) => cmd === "explain_diagnostic" ? { ok: true, data } : {});
+  const { panel, calls } = aiPanelHarness((cmd) => cmd === "explain_diagnostic"
+    ? { ok: true, data, warnings: [{ code: "llm.warning.context_truncated", fallback_ja: "コンテキストを短縮しました" }] }
+    : {});
   const d = { level: "Warn", message: "未定義の関数 FOO", position: { filename: "ERB/A.ERB", line_no: 3 } };
   const related = [{ message: "未定義の関数 FOO", position: { filename: "ERB/B.ERB", line_no: 8 } }];
   panel.diagnosticAiControls(d, []);
@@ -422,6 +424,7 @@ test("diagnostic AI explanation sends the same-cause group and renders verified 
   assert.deepEqual(args.position, d.position);
   assert.match(controls.textContent, /スクリプトを修正確信度: 中/);
   assert.match(controls.textContent, /ERB\/A\.ERB:3照合済み-CALL FOO\n\+CALL FOO2\n/);
+  assert.match(controls.textContent, /⚠ コンテキストを短縮しました/);
   assert.equal(button(controls, "パッチをコピー").disabled, false);
 });
 

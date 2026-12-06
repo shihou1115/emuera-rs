@@ -4,12 +4,15 @@ use std::{collections::{BTreeMap, HashSet}, fmt::Write, fs, path::{Path, PathBuf
 
 use emuera_core::ScriptPosition;
 use emuera_data::VariableCode;
+use emuera_llm::{estimate_tokens, trim_head_to_token_budget, trim_to_token_budget};
 use emuera_runtime::{DefinedNameType, RuntimeGame};
 use serde::{Deserialize, Serialize};
 
 const MAX_EXCERPT_LINES: usize = 120;
 const MAX_EXCERPT_CHARS: usize = 6_000;
 const MAX_LLM_CHARS: usize = 8_000;
+const MAX_LLM_TOKENS: usize = 2_600;
+const MAX_LLM_EXCERPT_TOKENS: usize = 1_800;
 const MAX_IDENTIFIERS: usize = 32;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -93,6 +96,7 @@ pub enum QuickFixKind {
     Rename,
     ShowDefinition,
     Signature,
+    Syntax,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -107,8 +111,18 @@ impl DiagnosticAnalysis {
     pub fn format_for_llm(&self) -> String {
         let mut text = format!("Diagnostic category: {:?}\n", self.category);
         if let Some(file) = &self.resolved_file {
+            let file = file.replace('\\', "/");
             let line = self.line.unwrap_or_default();
             let _ = writeln!(text, "Source: {file}:{line}");
+        }
+        if let (Some(function), Some(line_no)) = (&self.function, self.line)
+            && let Some(diag_line) = find_numbered_line(&function.text, line_no)
+        {
+            let bounded = trim_head_to_token_budget(diag_line, 600);
+            let _ = writeln!(
+                text,
+                "Diagnostic line (exact line reported by the error; leading \"N: \" is the line number):\n{bounded}"
+            );
         }
         if let Some(sig) = &self.signature {
             let max = sig.max_args.map_or_else(|| "unbounded".into(), |n| n.to_string());
@@ -123,20 +137,97 @@ impl DiagnosticAnalysis {
                 let _ = write!(text, "{}:{} {}", def.file, def.line, truncate_chars(&def.text, 96));
             }
             let _ = writeln!(text, " | {}", truncate_chars(&ident.candidates.join(", "), 96));
-            if text.chars().count() >= 1_900 {
+            if text.chars().count() >= 1_900 || estimate_tokens(&text) >= 1_400 {
                 break;
             }
         }
+        if !self.quick_fixes.is_empty() {
+            text.push_str("Static analysis hints / quick fixes:\n");
+            let mut hint_chars = 0usize;
+            for fix in self.quick_fixes.iter().take(5) {
+                let mut entry = format!("- {}", truncate_chars(&fix.label, 128));
+                if let Some(edit) = &fix.edit {
+                    let _ = write!(entry, " -> {}", truncate_chars(&edit.replacement, 200));
+                }
+                entry.push('\n');
+                let len = entry.chars().count();
+                if hint_chars + len > 600 && hint_chars > 0 {
+                    break;
+                }
+                text.push_str(&entry);
+                hint_chars += len;
+            }
+        }
         let excerpt = self.function.as_ref().map_or_else(String::new, |function| {
-            format!("\nEnclosing function: @{} (lines {}–{})\n{}",
-                truncate_chars(&function.name, 48), function.start_line, function.end_line, function.text)
+            let prefix_tokens = estimate_tokens(text.trim_end());
+            let header = format!("\nEnclosing function: @{} (lines {}–{})\n",
+                truncate_chars(&function.name, 48), function.start_line, function.end_line);
+            let excerpt_budget = MAX_LLM_TOKENS
+                .saturating_sub(prefix_tokens + estimate_tokens(&header))
+                .min(MAX_LLM_EXCERPT_TOKENS);
+            let window = focused_function_excerpt(function, self.line, self.category, excerpt_budget);
+            if window.is_empty() {
+                String::new()
+            } else {
+                format!("{header}{window}")
+            }
         });
         let excerpt = truncate_chars(&excerpt, MAX_LLM_CHARS);
         let prefix_budget = MAX_LLM_CHARS - excerpt.chars().count();
-        let mut text = truncate_chars(text.trim_end(), prefix_budget).to_owned();
-        text.push_str(excerpt);
-        text
+        let mut out = truncate_chars(text.trim_end(), prefix_budget).to_owned();
+        out.push_str(excerpt);
+        if estimate_tokens(&out) > MAX_LLM_TOKENS {
+            out = trim_to_token_budget(&out, MAX_LLM_TOKENS);
+        }
+        out
     }
+}
+
+fn is_numbered_line(entry: &str, line_no: usize) -> bool {
+    let digits = entry.split_once(':').map(|(n, _)| n).unwrap_or("");
+    digits.parse::<usize>().ok() == Some(line_no)
+}
+
+fn find_numbered_line(text: &str, line_no: usize) -> Option<&str> {
+    text.lines().find(|entry| is_numbered_line(entry, line_no))
+}
+
+fn focused_function_excerpt(
+    function: &FunctionExcerpt,
+    line: Option<usize>,
+    category: DiagnosticCategory,
+    token_budget: usize,
+) -> String {
+    if token_budget < 16 {
+        return String::new();
+    }
+    let lines: Vec<&str> = function.text.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let Some(idx) = line.and_then(|line_no| lines.iter().position(|entry| is_numbered_line(entry, line_no))) else {
+        return trim_to_token_budget(&function.text, token_budget);
+    };
+    let radius = if category == DiagnosticCategory::ExpressionError { 12 } else { 20 };
+    let center = trim_head_to_token_budget(lines[idx], token_budget);
+    let mut tokens_left = token_budget.saturating_sub(estimate_tokens(&center));
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    let mut left = idx.saturating_sub(radius)..idx;
+    let mut right = (idx + 1)..(idx + 1 + radius).min(lines.len());
+    for side in [true, false].into_iter().cycle() {
+        let next = if side { left.next_back().or_else(|| right.next()) }
+            else { right.next().or_else(|| left.next_back()) };
+        let Some(i) = next else { break };
+        let cost = estimate_tokens(lines[i]) + 1;
+        if cost > tokens_left {
+            if i < idx { left = 0..0; } else { right = 0..0; }
+            continue;
+        }
+        tokens_left -= cost;
+        if i < idx { before.push(lines[i]); } else { after.push(lines[i]); }
+    }
+    before.into_iter().rev().chain([center.as_str()]).chain(after).collect::<Vec<_>>().join("\n")
 }
 
 fn truncate_chars(text: &str, limit: usize) -> &str {
@@ -171,7 +262,7 @@ fn classify_message(message: &str) -> MessageDetail<'_> {
         "\"は解釈できない識別子です", "\"は解釈できない命令または識別子です",
         "\"はこの関数中では定義されていません",
     ].iter().find_map(|suffix| message.split_once(suffix)) {
-        (UnknownIdentifier, name.split_once('"').map(|(_, name)| name), Usage::Value)
+        (UnknownIdentifier, name.rsplit_once('"').map(|(_, name)| name), Usage::Value)
     } else if let Some((name, _)) = [" の定義が見つかりません", "の定義が見つかりません"]
         .iter().find_map(|suffix| message.strip_prefix("プライベート変数")?.split_once(suffix))
     {
@@ -208,6 +299,7 @@ fn classify_message(message: &str) -> MessageDetail<'_> {
         (NameConflict, Some(name), Usage::Value)
     } else if ["式が異常です", "式が不正です", "式が空", "式ではありません",
         "比較演算子が連続", "に対応する')'が見つかりません", "に対応する']'が見つかりません",
+        "対応する'%'が見つかりません", "対応する'}'が見つかりません", "エスケープ文字\\の後に文字がありません",
     ].iter().any(|part| message.contains(part)) {
         (ExpressionError, None, Usage::Value)
     } else {
@@ -231,9 +323,196 @@ struct Token<'a> {
     usage: Usage,
 }
 
-fn line_tokens(line: &str) -> Vec<Token<'_>> {
-    let mut tokens: Vec<Token<'_>> = Vec::new();
+fn is_form_str_instruction(name: &str) -> bool {
+    [
+        "PRINTFORM", "PRINTFORML", "PRINTFORMW", "PRINTFORMN",
+        "PRINTFORMK", "PRINTFORMKL", "PRINTFORMKW",
+        "PRINTFORMD", "PRINTFORMDL", "PRINTFORMDW",
+        "PRINTSINGLEFORM", "PRINTSINGLEFORMK", "PRINTSINGLEFORMD",
+        "PRINTFORMC", "PRINTFORMLC", "PRINTFORMCK", "PRINTFORMLCK", "PRINTFORMCD", "PRINTFORMLCD",
+        "PRINTPLAINFORM", "REUSELASTLINE", "PUTFORM", "STRLENFORM", "STRLENFORMU",
+        "DRAWLINEFORM", "DATAFORM", "DEBUGPRINTFORM", "DEBUGPRINTFORML", "THROW", "ENCODETOUNI",
+    ].iter().any(|instruction| name.eq_ignore_ascii_case(instruction))
+}
+
+fn is_raw_str_instruction(name: &str) -> bool {
+    [
+        "PRINT", "PRINTL", "PRINTW", "PRINTN",
+        "PRINTK", "PRINTKL", "PRINTKW",
+        "PRINTD", "PRINTDL", "PRINTDW",
+        "PRINTSINGLE", "PRINTSINGLEK", "PRINTSINGLED",
+        "PRINTC", "PRINTLC", "PRINTCK", "PRINTLCK", "PRINTCD", "PRINTLCD",
+        "PRINTPLAIN", "CUSTOMDRAWLINE", "DATA", "DEBUGPRINT", "DEBUGPRINTL",
+    ].iter().any(|instruction| name.eq_ignore_ascii_case(instruction))
+}
+
+fn leading_instruction(line: &str) -> Option<(Token<'_>, usize)> {
     let mut chars = line.char_indices().peekable();
+    while let Some(&(offset, ch)) = chars.peek() {
+        if !ch.is_whitespace() {
+            if !identifier_char(ch) {
+                return None;
+            }
+            while chars.next_if(|&(_, ch)| identifier_char(ch)).is_some() {}
+            let end = chars.peek().map_or(line.len(), |&(i, _)| i);
+            let name = &line[offset..end];
+            return is_identifier(name)
+                .then_some((Token { name, offset, usage: Usage::Instruction }, end));
+        }
+        chars.next();
+    }
+    None
+}
+
+fn skip_quoted_string_in(slice: &str, start_after_quote: usize) -> usize {
+    let mut chars = slice[start_after_quote..].char_indices();
+    while let Some((offset, ch)) = chars.next() {
+        if ch == '\\' {
+            chars.next();
+        } else if ch == '"' {
+            return start_after_quote + offset + '"'.len_utf8();
+        }
+    }
+    slice.len()
+}
+
+fn scan_delimited_span(slice: &str, start_after_open: usize, close: char) -> Option<usize> {
+    let mut index = start_after_open;
+    while index < slice.len() {
+        let ch = slice[index..].chars().next()?;
+        let next = index + ch.len_utf8();
+        if ch == '"' {
+            index = skip_quoted_string_in(slice, next);
+        } else if ch == close {
+            return Some(index);
+        } else {
+            index = next;
+        }
+    }
+    None
+}
+
+fn scan_yen_at_cond(slice: &str, start_after_at: usize) -> Option<usize> {
+    let mut index = start_after_at;
+    while index < slice.len() {
+        let ch = slice[index..].chars().next()?;
+        let next = index + ch.len_utf8();
+        if ch == '"' {
+            index = skip_quoted_string_in(slice, next);
+        } else if ch == '?' {
+            return Some(index);
+        } else {
+            index = next;
+        }
+    }
+    None
+}
+
+enum FormEvent<'a> {
+    Expr(&'a str, usize),
+    Unclosed(char, usize),
+}
+
+fn visit_form_slice<'a>(
+    slice: &'a str,
+    base: usize,
+    stop_at_quote: bool,
+    mut on_event: impl FnMut(FormEvent<'a>),
+) -> usize {
+    let mut in_yen_at = false;
+    let mut index = 0usize;
+    while index < slice.len() {
+        let Some(ch) = slice[index..].chars().next() else { break };
+        let next = index + ch.len_utf8();
+        match ch {
+            '"' if stop_at_quote => return next,
+            '\\' => match slice[next..].chars().next() {
+                Some('@') => {
+                    let after_at = next + '@'.len_utf8();
+                    if in_yen_at {
+                        in_yen_at = false;
+                        index = after_at;
+                    } else if let Some(q_idx) = scan_yen_at_cond(slice, after_at) {
+                        on_event(FormEvent::Expr(&slice[after_at..q_idx], base + after_at));
+                        in_yen_at = true;
+                        index = q_idx + '?'.len_utf8();
+                    } else {
+                        index = after_at;
+                    }
+                }
+                Some(esc) => index = next + esc.len_utf8(),
+                None => return slice.len(),
+            },
+            '%' => {
+                if let Some(close_idx) = scan_delimited_span(slice, next, '%') {
+                    on_event(FormEvent::Expr(&slice[next..close_idx], base + next));
+                    index = close_idx + '%'.len_utf8();
+                } else {
+                    on_event(FormEvent::Unclosed('%', base + index));
+                    return slice.len();
+                }
+            }
+            '{' => {
+                if let Some(close_idx) = scan_delimited_span(slice, next, '}') {
+                    on_event(FormEvent::Expr(&slice[next..close_idx], base + next));
+                    index = close_idx + '}'.len_utf8();
+                } else {
+                    on_event(FormEvent::Unclosed('{', base + index));
+                    return slice.len();
+                }
+            }
+            _ => index = next,
+        }
+    }
+    slice.len()
+}
+
+fn find_unclosed_form_delimiter(line: &str, open: char) -> Option<usize> {
+    if let Some((first, first_end)) = leading_instruction(line)
+        && is_form_str_instruction(first.name)
+    {
+        let mut found = None;
+        visit_form_slice(&line[first_end..], first_end, false, |event| {
+            if let FormEvent::Unclosed(ch, offset) = event
+                && ch == open
+                && found.is_none()
+            {
+                found = Some(offset);
+            }
+        });
+        return found;
+    }
+    let mut index = 0usize;
+    while index < line.len() {
+        if line[index..].starts_with("@\"") {
+            let start = index + 2;
+            let mut found = None;
+            let consumed = visit_form_slice(&line[start..], start, true, |event| {
+                if let FormEvent::Unclosed(ch, offset) = event
+                    && ch == open
+                    && found.is_none()
+                {
+                    found = Some(offset);
+                }
+            });
+            if found.is_some() {
+                return found;
+            }
+            index = start + consumed;
+            continue;
+        }
+        let Some(ch) = line[index..].chars().next() else { break };
+        let next = index + ch.len_utf8();
+        if ch == ';' {
+            break;
+        }
+        index = if ch == '"' { skip_quoted_string_in(line, next) } else { next };
+    }
+    None
+}
+
+fn tokenize_expr_slice<'a>(slice: &'a str, base_offset: usize, line: &'a str, tokens: &mut Vec<Token<'a>>) {
+    let mut chars = slice.char_indices().peekable();
     while let Some((offset, ch)) = chars.next() {
         if ch == ';' {
             break;
@@ -248,25 +527,47 @@ fn line_tokens(line: &str) -> Vec<Token<'_>> {
             }
         } else if identifier_char(ch) {
             while chars.next_if(|&(_, ch)| identifier_char(ch)).is_some() {}
-            let end = chars.peek().map_or(line.len(), |&(i, _)| i);
-            let name = &line[offset..end];
+            let end = chars.peek().map_or(slice.len(), |&(i, _)| i);
+            let name = &slice[offset..end];
             if !is_identifier(name) {
                 continue;
             }
-            let usage = if tokens.is_empty() && line[..offset].trim().is_empty() {
+            let full_offset = base_offset + offset;
+            let full_end = base_offset + end;
+            let usage = if tokens.is_empty() && line[..full_offset].trim().is_empty() {
                 Usage::Instruction
-            } else if line[..offset].trim() == "@"
+            } else if line[..full_offset].trim() == "@"
                 || (tokens.len() == 1 && tokens[0].usage == Usage::Instruction
-                && is_static_call(tokens[0].name) && line[tokens[0].offset + tokens[0].name.len()..offset].trim().is_empty())
-                || line[end..].trim_start().starts_with('(')
+                && is_static_call(tokens[0].name) && line[tokens[0].offset + tokens[0].name.len()..full_offset].trim().is_empty())
+                || line[full_end..].trim_start().starts_with('(')
             {
                 Usage::Call
             } else {
                 Usage::Value
             };
-            tokens.push(Token { name, offset, usage });
+            tokens.push(Token { name, offset: full_offset, usage });
         }
     }
+}
+
+fn line_tokens(line: &str) -> Vec<Token<'_>> {
+    let mut tokens: Vec<Token<'_>> = Vec::new();
+    if let Some((first, first_end)) = leading_instruction(line) {
+        if is_raw_str_instruction(first.name) {
+            tokens.push(first);
+            return tokens;
+        }
+        if is_form_str_instruction(first.name) {
+            tokens.push(first);
+            visit_form_slice(&line[first_end..], first_end, false, |event| {
+                if let FormEvent::Expr(expr, offset) = event {
+                    tokenize_expr_slice(expr, offset, line, &mut tokens);
+                }
+            });
+            return tokens;
+        }
+    }
+    tokenize_expr_slice(line, 0, line, &mut tokens);
     tokens
 }
 
@@ -518,18 +819,25 @@ fn replacement_for(
     original: &str, tokens: &[Token<'_>], name: &str, candidate: &str, usage: Usage, ignore_case: bool,
 ) -> Option<String> {
     // Formatted text can contain both literal text and identifiers, including inside quotes.
-    // Only emit an edit for an ordinary source token in a compatible syntactic position.
+    // On `is_form_str_instruction` lines `tokens` only covers `%...%` / `{...}` / `\@ ... ?`
+    // expressions plus the leading instruction, so replacing a non-instruction token is safe.
+    let is_form_instr = tokens.first().is_some_and(|token| {
+        token.usage == Usage::Instruction && is_form_str_instruction(token.name)
+    });
     if original.trim_start().starts_with(['@', '#', '$']) || original.contains("@\"")
-        || tokens.first().is_some_and(|token| {
+        || (!is_form_instr && tokens.first().is_some_and(|token| {
             let instruction = token.name.to_ascii_uppercase();
             instruction.starts_with("PRINT") || instruction.contains("FORM") || instruction.starts_with("DATA")
-        })
+        }))
     {
         return None;
     }
     let mut matching = tokens.iter().filter(|t| same_name(t.name, name, ignore_case));
     let token = matching.next()?;
-    if matching.next().is_some() || (usage == Usage::Call && token.usage != Usage::Call) {
+    if matching.next().is_some()
+        || (is_form_instr && token.usage == Usage::Instruction)
+        || (usage == Usage::Call && token.usage != Usage::Call)
+    {
         return None;
     }
     if usage == Usage::Value && token.usage == Usage::Instruction
@@ -699,6 +1007,34 @@ pub(crate) fn analyze<'game>(
     }
 
     let mut quick_fixes = Vec::new();
+    let unclosed_delim = if message.contains("対応する'%'が見つかりません") {
+        Some('%')
+    } else if message.contains("対応する'}'が見つかりません") {
+        Some('{')
+    } else {
+        None
+    };
+    if let Some(open) = unclosed_delim
+        && let Some(offset) = find_unclosed_form_delimiter(current, open)
+        && let (Some((file, _)), Some(line_no)) = (&source, line)
+    {
+        let mut removed = current.to_owned();
+        removed.remove(offset);
+        // Translation key: 閉じられていない '{0}' を削除
+        quick_fixes.push(QuickFix {
+            kind: QuickFixKind::Syntax,
+            label: format!("閉じられていない '{open}' を削除"),
+            edit: Some(QuickFixEdit { file: file.clone(), line: line_no, original: current.into(), replacement: removed }),
+        });
+        let mut escaped = current.to_owned();
+        escaped.insert(offset, '\\');
+        // Translation key: 文字として表示するため '\{0}' にエスケープ
+        quick_fixes.push(QuickFix {
+            kind: QuickFixKind::Syntax,
+            label: format!("文字として表示するため '\\{open}' にエスケープ"),
+            edit: Some(QuickFixEdit { file: file.clone(), line: line_no, original: current.into(), replacement: escaped }),
+        });
+    }
     if let Some(sig) = &signature {
         // Translation key: 「{0}」の引数仕様
         quick_fixes.push(QuickFix { kind: QuickFixKind::Signature, label: format!("「{}」の引数仕様", sig.name), edit: None });
@@ -768,4 +1104,35 @@ fn function_excerpt(file: &str, lines: &[&str], index: usize, start: usize, end:
     }
     let text = before.into_iter().rev().chain([center]).chain(after).collect::<Vec<_>>().join("\n");
     FunctionExcerpt { name: name.into(), file: file.into(), start_line: start + 1, end_line: end, text }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locates_unclosed_form_delimiters_past_escaped_and_paired_spans() {
+        let escaped_and_paired = r#"PRINTFORML 100\%、%CALLNAME%の\@ DAY % 2 == 0 ? 昼 # 夜 \@%男の逸物"#;
+        let offset = find_unclosed_form_delimiter(escaped_and_paired, '%').unwrap();
+        assert_eq!(&escaped_and_paired[offset..], "%男の逸物");
+
+        let unclosed_brace = "PRINTFORML {STRLENS(\"}\")}%CALLNAME%{FLAG:0";
+        let brace_offset = find_unclosed_form_delimiter(unclosed_brace, '{').unwrap();
+        assert_eq!(&unclosed_brace[brace_offset..], "{FLAG:0");
+
+        let form_literal = "LOCALS = @\"ok %CALLNAME%\" + @\"bad %oops\"";
+        let str_offset = find_unclosed_form_delimiter(form_literal, '%').unwrap();
+        assert_eq!(&form_literal[str_offset..], "%oops\"");
+    }
+
+    #[test]
+    fn line_tokens_ignores_prose_on_form_and_raw_print_lines() {
+        let form = "PRINTFORML ぎゅぶぎゅぶと音を立て%CALLNAME:TARGET%{LOCAL + 1}%未閉じ";
+        let names: Vec<_> = line_tokens(form).into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["PRINTFORML", "CALLNAME", "TARGET", "LOCAL"]);
+
+        let raw = "PRINTL これはそのまま表示される文章";
+        let raw_names: Vec<_> = line_tokens(raw).into_iter().map(|t| t.name).collect();
+        assert_eq!(raw_names, ["PRINTL"]);
+    }
 }

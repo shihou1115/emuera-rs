@@ -1855,15 +1855,22 @@ impl AiHub {
 pub(crate) fn diagnostic_instruction(ui_lang: Option<&str>) -> String {
     let (_, language) = explanation_language(ui_lang);
     format!(concat!(
-        "Explain the ERB diagnostic in {language}. The game runs on emuera-rs, a Rust port of the Emuera engine, ",
-        "so a diagnostic may also come from an engine incompatibility while the game script is correct. ",
+        "Explain the ERB diagnostic in {language}. ",
+        "Base summary and root_cause strictly on the diagnostic message, the exact Diagnostic line, and the provided static analysis; ",
+        "never invent causes not present on that line (such as EOF or missing double quotes). ",
+        "ERB syntax note: in PRINTFORM*/DATAFORM instructions, the argument is an unquoted format string (not \"...\") ",
+        "where %expr% interpolates a string expression, {{expr}} interpolates an integer expression, ",
+        "and literal % or {{ must be escaped as \\% or \\{{. ",
+        "The game runs on emuera-rs (a Rust port of Emuera). ",
         "Return only JSON with: summary and root_cause (strings in {language}); ",
-        "fix_location: \"script\", \"config\", \"engine\" (an emuera-rs incompatibility; describe the engine-side issue in root_cause) ",
-        "or \"ignorable\" (harmless; say why); confidence: \"low\", \"medium\" or \"high\"; ",
+        "fix_location: \"script\" when the diagnostic line has an ERB error (such as an unclosed % or {{, unknown name/typo, wrong argument count, or invalid expression); ",
+        "\"config\" for settings/compatibility options; ",
+        "\"engine\" ONLY when the line is demonstrably valid ERB in original Emuera and emuera-rs rejected it incompatibly (never choose \"engine\" merely because a line is long or contains variable expansions; describe the engine issue in root_cause); ",
+        "\"ignorable\" (harmless; say why); confidence: \"low\", \"medium\" or \"high\"; ",
         "edits: an array of {{file, line_start, line_end, original, replacement}} where file is the game-relative path shown in the context, ",
         "line_start and line_end are the 1-based inclusive lines of original, original is copied verbatim from the given source lines ",
         "(without the leading \"N: \" line numbers) and replacement is the text that replaces those lines; ",
-        "make each edit the smallest change that fixes the problem, one edit per location; ",
+        "make each edit the smallest change that fixes the problem, one edit per location (including related diagnostics when the same fix applies); ",
         "return an empty edits array when unsure, when the source lines are not given, or when fix_location is engine or ignorable; ",
         "patch_snippet: the fixed code as a short snippet (empty when there are no edits); ",
         "cautions: an array of strings in {language}."), language = language)
@@ -2205,6 +2212,7 @@ mod tests {
         let instruction = diagnostic_instruction(Some("en"));
         assert!(instruction.contains("{file, line_start, line_end, original, replacement}"), "{instruction}");
         assert!(instruction.contains("emuera-rs") && instruction.contains("verbatim"));
+        assert!(instruction.contains("PRINTFORM*/DATAFORM") && instruction.contains("unclosed %"));
     }
 
     #[test]

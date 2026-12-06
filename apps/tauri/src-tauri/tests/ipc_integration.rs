@@ -175,6 +175,62 @@ fn diagnostic_excerpt_bounds_keep_the_diagnostic_line() {
     assert!(analysis.format_for_llm().chars().count() <= 8000);
 }
 
+#[test]
+fn diagnostic_analysis_unclosed_form_and_printform_tokens() {
+    use emuera_core::ScriptPosition;
+    use emuera_tauri::diag_analysis::{DiagnosticCategory as Category, IdentifierKind as Kind, QuickFixKind as Fix};
+
+    let filler = format!("\tPRINTFORML {}\n", "あ".repeat(60)).repeat(75);
+    let script = format!(
+        "WAIT\n@KOJO_LONG\n{filler}\tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく%男の逸物。\n\tPRINTFORMW %CALLNAME:TAREGT%は%CALLNAME:PLAYER%に奉仕している\n{filler}RETURN"
+    );
+    let game = fixture(&script);
+    let mut session = AppSession::new();
+    assert_loaded(&session.load_game(game.0.clone(), None, false));
+
+    let unclosed = session.analyze_diagnostic(
+        "error",
+        "'%'が使われましたが対応する'%'が見つかりません",
+        Some(&ScriptPosition::new("test.erb", 79)),
+    );
+    assert_eq!(unclosed.category, Category::ExpressionError);
+    assert!(unclosed.identifiers.iter().any(|i| i.name == "PRINTFORML" && i.kind == Kind::BuiltinInstruction));
+    assert!(!unclosed.identifiers.iter().any(|i| i.name.contains("ぎゅぶ") || i.name.contains("男の逸物")));
+    assert_eq!(unclosed.quick_fixes.len(), 2);
+    assert!(unclosed.quick_fixes.iter().all(|f| f.kind == Fix::Syntax));
+    assert_eq!(
+        unclosed.quick_fixes[0].edit.as_ref().unwrap().replacement,
+        "\tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく男の逸物。"
+    );
+    assert_eq!(
+        unclosed.quick_fixes[1].edit.as_ref().unwrap().replacement,
+        "\tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく\\%男の逸物。"
+    );
+    let llm = unclosed.format_for_llm();
+    assert!(llm.contains("Diagnostic line"));
+    assert!(llm.contains("79: \tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく%男の逸物。"));
+    assert!(llm.contains("Static analysis hints / quick fixes:"));
+    assert!(emuera_llm::estimate_tokens(&llm) <= 2_600, "tokens={}", emuera_llm::estimate_tokens(&llm));
+
+    let typo = session.analyze_diagnostic(
+        "error",
+        "Identifier not found: \"TAREGT\"は解釈できない識別子です",
+        Some(&ScriptPosition::new("test.erb", 80)),
+    );
+    assert_eq!(typo.category, Category::UnknownIdentifier);
+    assert!(typo.identifiers.iter().any(|i| i.name == "TAREGT" && i.kind == Kind::Unknown && i.candidates.iter().any(|c| c == "TARGET")));
+    assert!(typo.identifiers.iter().any(|i| i.name == "CALLNAME" && i.kind == Kind::BuiltinVariable));
+    assert!(!typo.identifiers.iter().any(|i| i.name.contains("奉仕")));
+    assert_eq!(typo.quick_fixes[0].kind, Fix::Rename);
+    let target_fix = typo.quick_fixes.iter()
+        .find(|f| f.kind == Fix::Rename && f.label.ends_with("TARGET"))
+        .expect("TARGET candidate quick fix");
+    assert_eq!(
+        target_fix.edit.as_ref().unwrap().replacement,
+        "\tPRINTFORMW %CALLNAME:TARGET%は%CALLNAME:PLAYER%に奉仕している"
+    );
+}
+
 fn assert_loaded(snapshot: &SessionSnapshot) {
     assert!(snapshot.loaded && snapshot.error.is_none(), "{:?}\n{:?}", snapshot.error, snapshot.warnings);
 }

@@ -847,4 +847,9 @@ export const EN = {
   "置換後をコピー": "Copy replacement",
   "置換後のテキストをコピーしました": "Replacement text copied",
   "同じ原因と思われる警告 {0} 件": "{0} more warnings that look like the same cause",
+  "「{0}」の引数仕様": "Arguments of \"{0}\"",
+  "「{0}」の綴り違いの可能性: {1}": "Possible typo for \"{0}\": {1}",
+  "「{0}」の定義: {1}": "Definition of \"{0}\": {1}",
+  "閉じられていない '{0}' を削除": "Remove unclosed '{0}'",
+  "文字として表示するため '\\{0}' にエスケープ": "Escape as '\\{0}' to print literally",
 };

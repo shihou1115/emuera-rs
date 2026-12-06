@@ -471,11 +471,13 @@ export function createAiPanel({
     const copy = make("button", "パッチをコピー");
     const card = make("details", "");
     const result = make("div", "");
+    const warningsHost = make("div", "");
+    warningsHost.className = "diag-ai-warnings llm-warning-badges";
     const feedback = make("p", "");
     feedback.setAttribute("role", "status");
     cancel.disabled = copy.disabled = card.hidden = true;
     card.className = "ai-diag-result";
-    card.append(make("summary", "AI 解析 (推定)"), result, feedback, copy);
+    card.append(make("summary", "AI 解析 (推定)"), result, warningsHost, feedback, copy);
     // Static analysis (no LLM): loaded the first time it is expanded.
     const analysis = make("details", "");
     const analysisBody = make("div", "");
@@ -506,17 +508,19 @@ export function createAiPanel({
       cancel.disabled = card.hidden = false;
       card.open = true;
       result.replaceChildren();
+      warningsHost.replaceChildren();
       const related = diagnosticRelated.get(d) ?? [];
       await runAi(d, "explain_diagnostic", "explain_diagnostic", {
         level: d.level, message: d.message, position: d.position ?? null, ui_lang: currentLanguage(),
         ...(related.length ? { related } : {}),
       }, {
         output: feedback,
-        onData: (data) => {
+        onData: (data, outcome) => {
           feedback.textContent = "";
           const rendered = renderExplanation(doc, data, { preClass: "ai-result" });
           patch = rendered.patch;
           result.append(...rendered.nodes);
+          renderWarningBadges(doc, warningsHost, outcome?.warnings);
           copy.disabled = !patch;
         },
       });
