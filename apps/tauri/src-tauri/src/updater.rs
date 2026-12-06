@@ -1296,6 +1296,83 @@ mod tests {
     }
 
     #[test]
+    fn v0_1_7_release_zip_with_bundled_demo_extracts_and_plans_root_files() {
+        let top = "emuera-rs-v0.1.7-windows-x64";
+        let root_files: [(&str, &[u8]); 7] = [
+            ("emuera-tauri.exe", b"MZ-tauri-v0.1.7"),
+            ("emuera-cli.exe", b"MZ-cli-v0.1.7"),
+            ("README.md", b"# emuera-rs"),
+            ("README.ja.md", b"# emuera-rs ja"),
+            ("LICENSE", b"license"),
+            ("LLM_GUIDE.md", b"llm guide"),
+            ("COMFYUI_GUIDE.md", b"comfyui guide"),
+        ];
+        let demo_files = [
+            "README.md",
+            "mock_playtest.json",
+            "CSV/ABL.CSV",
+            "CSV/BASE.CSV",
+            "CSV/CFLAG.CSV",
+            "CSV/CHARA0.CSV",
+            "CSV/CHARA1.CSV",
+            "CSV/CHARA2.CSV",
+            "CSV/CHARA3.CSV",
+            "CSV/CSTR.CSV",
+            "CSV/GAMEBASE.CSV",
+            "CSV/MARK.CSV",
+            "CSV/TALENT.CSV",
+            "ERB/00_LLM.ERH",
+            "ERB/PARAM.ERB",
+            "ERB/SYSTEM.ERB",
+            "ERB/TALK.ERB",
+            "ERB/UTIL.ERB",
+        ];
+        let mut names = Vec::new();
+        for (name, _) in &root_files {
+            names.push(format!("{top}/{name}"));
+        }
+        for rel in &demo_files {
+            names.push(format!("{top}/examples/llm-demo/{rel}"));
+        }
+        let demo_data = b"demo file".as_slice();
+        let entries: Vec<(&str, &[u8], bool)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let data = root_files.get(i).map_or(demo_data, |(_, d)| *d);
+                (name.as_str(), data, true)
+            })
+            .collect();
+        assert_eq!(entries.len(), 25);
+        assert!(entries.len() <= MAX_ZIP_ENTRIES);
+
+        // Nested examples/llm-demo/* entries (including the demo README.md) are skipped
+        // without clashing with the root README.md; only the 7 root files remain.
+        let files = extract_release_zip(&build_test_zip(&entries)).unwrap();
+        assert_eq!(files.len(), root_files.len());
+        for ((name, data), (expected_name, expected_data)) in files.iter().zip(root_files.iter()) {
+            assert_eq!(name, expected_name);
+            assert_eq!(data.as_slice(), *expected_data);
+        }
+        assert!(files.iter().all(|(name, _)| !name.contains('/')));
+
+        let base = std::env::temp_dir().join(format!("emuera-upd-v017-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let plan = plan_replacements(&base.join("emuera-tauri.exe"), files).unwrap();
+        let planned: Vec<_> = plan.iter().map(|(n, _, _)| n.as_str()).collect();
+        assert_eq!(
+            planned,
+            ["emuera-tauri.exe", "emuera-cli.exe", "README.md", "README.ja.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md"]
+        );
+        for (_, target, _) in &plan {
+            assert_eq!(target.parent(), Some(base.as_path()));
+        }
+        assert_eq!(plan[2].2, b"# emuera-rs");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn plan_replacements_protects_game_readme_and_cleanup_removes_backups() {
         let base = std::env::temp_dir().join(format!("emuera-upd-unit-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);

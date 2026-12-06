@@ -1,0 +1,134 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check version consistency
+        id: tag
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            # Tag build: v<version> must match Cargo.toml and tauri.conf.json.
+            tag="$(python scripts/package-release.py check-version --tag "${GITHUB_REF_NAME}")"
+          else
+            # workflow_dispatch dry run: name artifacts after the workspace version.
+            tag="$(python scripts/package-release.py check-version)"
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "Release tag: ${tag}"
+
+  build-windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p emuera-tauri -p emuera-cli
+      - name: Package Windows ZIP
+        shell: bash
+        run: python scripts/package-release.py package --platform windows --tag "${TAG}" --bin-dir target/release --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emuera-rs-windows-x64
+          path: |
+            dist/emuera-rs-${{ env.TAG }}-windows-x64.zip
+            dist/emuera-rs-${{ env.TAG }}-windows-x64.zip.sha256
+          if-no-files-found: error
+
+  build-linux:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages for Tauri
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev pkg-config fonts-noto-cjk
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p emuera-tauri -p emuera-cli
+      - name: Package Linux tar.gz
+        run: python scripts/package-release.py package --platform linux --tag "${TAG}" --bin-dir target/release --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emuera-rs-linux-x64
+          path: |
+            dist/emuera-rs-${{ env.TAG }}-linux-x64.tar.gz
+            dist/emuera-rs-${{ env.TAG }}-linux-x64.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    needs: [version, build-windows, build-linux]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify checksums and assemble SHA256SUMS.txt
+        id: sums
+        working-directory: dist
+        run: |
+          zip="emuera-rs-${TAG}-windows-x64.zip"
+          tgz="emuera-rs-${TAG}-linux-x64.tar.gz"
+          sha256sum -c "${zip}.sha256" "${tgz}.sha256"
+          cat "${zip}.sha256" "${tgz}.sha256" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "zip_sha256=$(cut -d' ' -f1 "${zip}.sha256")" >> "${GITHUB_OUTPUT}"
+      - name: Build release notes
+        id: notes
+        run: python scripts/package-release.py release-notes --tag "${TAG}" --zip-sha256 "${{ steps.sums.outputs.zip_sha256 }}" --out release-notes.md
+      - name: Create draft release
+        run: |
+          extra=()
+          if [[ "${{ steps.notes.outputs.generate_notes }}" == "true" ]]; then
+            extra+=(--generate-notes)
+          fi
+          gh release create "${TAG}" --draft --verify-tag --title "${TAG}" --notes-file release-notes.md "${extra[@]}" \
+            "dist/emuera-rs-${TAG}-windows-x64.zip" \
+            "dist/emuera-rs-${TAG}-linux-x64.tar.gz" \
+            dist/SHA256SUMS.txt

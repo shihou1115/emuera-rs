@@ -9,6 +9,7 @@ Rust-based refactoring and full-compatibility port of **Emuera 1824 + 私家改�
 - **Windows (source checkout)**: Double-click **`launch.bat`** in the repository root to start the app. On the first run, it automatically builds the release binary (`cargo build --release -p emuera-tauri`, requires Rust) and opens the GUI. You can also drag and drop a game folder (containing `CSV/` and `ERB/`) onto `launch.bat`, or run `launch.bat <game_dir>`. For debug mode (`--debug`), use `launch-debug.bat`.
 - **Windows (prebuilt release)**: Download and extract `emuera-rs-v*-windows-x64.zip` from [GitHub Releases](https://github.com/shihou1115/emuera-rs/releases), then double-click `emuera-tauri.exe` and choose your game folder (requires Microsoft Edge WebView2 Runtime, preinstalled on Windows 10/11).
 - **Linux**: Run `./launch.sh [game_dir]` after installing the required packages (see [Linux](#linux) below).
+- **Try the bundled demo**: Release packages (from v0.1.7) include the LLM demo variant **Cafe Hidamari** (喫茶ひだまり) in `examples/llm-demo/`. Click **Play Demo (Cafe Hidamari)** in the launcher to open it, or open `examples/llm-demo` as the game folder in a source checkout. Core conversations and menus work offline without LLM/ComfyUI (scene illustration `[112]` shows setup guidance and a sample prompt when ComfyUI is disabled); see [`examples/llm-demo/README.md`](examples/llm-demo/README.md).
 
 ## Architecture Overview
 
@@ -27,15 +28,16 @@ See [`docs/COMFYUI_GUIDE.md`](docs/COMFYUI_GUIDE.md) for the Japanese How-To gui
 - `crates/emuera-console`: Headless virtual console (`VirtualConsole`), `PRINT*` / `BAR` / `DRAWLINE` formatting, button parsing, `HTML_PRINT` parser/layout, line log, style & `StringMeasure` abstraction, and `serde`-serializable `FrontendEvent` types.
 - `crates/emuera-runtime`: Step/yield VM (`Process`, `SystemStateCode`), execution and character ops, debug commands, legacy text & binary save/load, and async ERB `LLM_*` state/memory.
 - `crates/emuera-llm`: OpenAI-compatible HTTP LLM client (chat, streaming, embeddings, structured output), send-policy & request scheduler, ComfyUI workflow/image generation client, and Danbooru tag/prompt helpers.
-- `crates/emuera-cli`: Headless CLI tool (`inspect`, `check`, `eval`, `run`, `ai-playtest`, `replay`).
+- `crates/emuera-cli`: Headless CLI tool (`inspect`, `check`, `eval`, `run`, `ai-playtest`, `replay`, `bench`).
 - `apps/tauri/src-tauri` (with `apps/tauri/frontend`): Tauri 2 desktop GUI (WebView2/WebKitGTK HTML console, native menus, IPC session management, AI assist / ComfyUI integration, story bookmark sidecar storage, and Windows self-updater).
 
 ## Interface language
 
-The app's own interface (menus, dialogs, settings, messages) is available in Japanese and English.
+The app's own interface (menus, dialogs, settings, messages) is available in five languages:
+日本語 (Japanese), English, 简体中文 (Simplified Chinese), 繁體中文 (Traditional Chinese) and 한국어 (Korean).
 The first start asks which one to use; change it later in *Settings → Language / 言語*. The game's
-text is never translated. English strings live in `apps/tauri/frontend/i18n-en.mjs`, keyed by the
-Japanese text (`{0}`, `{1}`… for values filled in at run time).
+text is never translated. Translations live in `apps/tauri/frontend/i18n-{en,zh-cn,zh-tw,ko}.mjs`,
+keyed by the Japanese text (`{0}`, `{1}`… for values filled in at run time).
 
 ## Build & Test
 
