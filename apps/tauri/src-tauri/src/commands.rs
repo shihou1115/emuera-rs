@@ -670,10 +670,48 @@ pub async fn get_llm_traces(hub: State<'_, AiHub>) -> SessionResult<Vec<LlmTrace
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn get_llm_circuit_status(hub: State<'_, AiHub>) -> SessionResult<LlmCircuitStatus> {
+    Ok(hub.circuit_status())
+}
+
+/// Closes the consecutive-failure circuit breaker so background live subtitles resume.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn reset_llm_circuit(hub: State<'_, AiHub>) -> SessionResult<LlmCircuitStatus> {
+    Ok(hub.reset_circuit())
+}
+
+/// Takes the `.llm_mem.json` load/save/parse warnings raised by the game since the last call.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn take_llm_warnings(host: State<'_, SessionHost>, hub: State<'_, AiHub>) -> SessionResult<Vec<crate::ui_error::UiMessage>> {
+    take_llm_warnings_with_host(&host, &hub)
+}
+
+pub fn take_llm_warnings_with_host(host: &SessionHost, hub: &AiHub) -> SessionResult<Vec<crate::ui_error::UiMessage>> {
+    let warnings = host.call(|session| Ok(session.process_mut().map(|process| process.take_llm_warnings()).unwrap_or_default()))?;
+    let messages: Vec<_> = warnings.iter().map(crate::ui_error::runtime_warning_message).collect();
+    hub.record_runtime_warnings(&messages);
+    Ok(messages)
+}
+
+/// Grouped summary of LLM warnings: memory sidecar problems, trace warnings and trace errors.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_llm_warning_summary(host: State<'_, SessionHost>, hub: State<'_, AiHub>) -> SessionResult<WarningSummary> {
+    take_llm_warnings_with_host(&host, &hub)?;
+    Ok(hub.warning_summary())
+}
+
+/// Groups identical / repeated diagnostics supplied by the frontend.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn summarize_warnings(items: Vec<crate::ui_error::WarningInput>) -> SessionResult<WarningSummary> {
+    Ok(WarningSummary { total: items.len(), groups: crate::ui_error::group_warnings(&items) })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 #[allow(clippy::too_many_arguments)]
 pub async fn explain_diagnostic(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
     level: String, message: String, position: Option<ScriptPosition>, allow_remote: Option<bool>, confirm_token: Option<String>,
+    ui_lang: Option<String>,
 ) -> SessionResult<AiCallOutcome<DiagnosticExplanation>> {
     let snapshot = host.call(move |session| Ok(session.snapshot_diagnostic_context(position.as_ref(), 8)))?;
     let config = get_llm_config(app).await?;
@@ -684,8 +722,27 @@ pub async fn explain_diagnostic(
     let outcome = hub.explain_diagnostic(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
         config: &config, id: &request_id, feature: "explain_diagnostic", epoch: snapshot.epoch,
         allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref(), context: &context, redact: &[path.as_ref()],
-    }).await;
+    }, ui_lang.as_deref()).await;
     reconcile_ai_outcome(&host, outcome)
+}
+
+/// Outcome of a background request skipped because the circuit breaker is open.
+pub fn circuit_paused_outcome<T>(epoch: u64, status: &LlmCircuitStatus) -> AiCallOutcome<T> {
+    let message = crate::ui_error::UiMessage::new(
+        "llm.circuit.paused",
+        vec![status.consecutive_failures.to_string()],
+        format!("LLM への接続に {} 回続けて失敗したため、リアルタイム字幕を一時停止しました", status.consecutive_failures),
+    );
+    let mut outcome = AiCallOutcome::empty(epoch).fail(message.fallback_ja.clone());
+    outcome.circuit_paused = true;
+    outcome.error_detail = Some(status.last_error.clone().map_or_else(
+        || crate::ui_error::UiErrorDetail {
+            kind: emuera_llm::LlmErrorKind::ConnectionRefused, message: message.clone(),
+            recovery: Some(crate::ui_error::RecoveryAction::Retry), retryable: true,
+        },
+        |mut detail| { detail.message = message.clone(); detail },
+    ));
+    outcome
 }
 
 /// Hands the MASTER's names to the hub so `mask_sensitive` can mask them in prompts.
@@ -756,6 +813,10 @@ pub async fn translate_text(
         outcome.data = Some(TranslationResult { source_text, translated_text: String::new(),
             total_lines: snapshot.total_lines, model: String::new(), elapsed_ms: 0, unchanged: false });
         return Ok(outcome);
+    }
+    // Background live subtitles stop after repeated transient failures until the user resumes.
+    if subtitle && hub.circuit_paused() {
+        return Ok(circuit_paused_outcome(snapshot.epoch, &hub.circuit_status()));
     }
     let context = format!("Target language: {target}\nCharacter names: {}\nSource:\n{source_text}", snapshot.glossary_names.join(", "));
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
@@ -1916,6 +1977,9 @@ pub async fn generate_comfyui_image_with_config(
                 fallback_used: drafted.fallback_used,
                 epoch: drafted.epoch,
                 error: drafted.error,
+                warnings: drafted.warnings,
+                error_detail: drafted.error_detail,
+                circuit_paused: drafted.circuit_paused,
             });
         };
         req.prompt = prompt_data.prompt;

@@ -3,7 +3,7 @@ use std::time::Instant;
 use serde::{Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::{CancelToken, ChatMessage, ChatRequest, ChatUsage, LlmClient, LlmError};
+use crate::{CancelToken, ChatMessage, ChatRequest, ChatUsage, LlmClient, LlmError, LlmWarning, LlmWarningKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResponseFormat {
@@ -32,6 +32,13 @@ pub struct StructuredResponse<T> {
     pub model: String,
     pub usage: Option<ChatUsage>,
     pub elapsed_ms: u64,
+    /// Non-fatal conditions (JSON-mode fallback, retries, truncation, schema repair).
+    pub warnings: Vec<LlmWarning>,
+}
+
+/// Parses JSON from a model reply: the whole text, a fenced code block, or the first object.
+pub fn parse_json_lenient(text: &str) -> Result<Value, String> {
+    parse_json(text).map_err(|e| e.to_string())
 }
 
 fn parse_json(text: &str) -> Result<Value, serde_json::Error> {
@@ -65,7 +72,9 @@ impl LlmClient {
         V: Fn(&Value) -> Result<(), String>,
     {
         let started = Instant::now();
-        let mut response = self.chat_cancellable(request.clone(), cancel).await?;
+        let first = self.chat_with_warnings(request.clone(), cancel).await?;
+        let mut warnings = first.warnings;
+        let mut response = first.response;
         let validate = |raw: &str| {
             let json = parse_json(raw).map_err(|e| e.to_string())?;
             validator(&json)?;
@@ -75,15 +84,22 @@ impl LlmClient {
         let (value, validated_json, retries) = match validate(&response.content) {
             Ok((value, json)) => (value, json, 0),
             Err(error) => {
+                warnings.push(LlmWarning::new(
+                    LlmWarningKind::SchemaRepair,
+                    format!("構造化出力が検証に失敗したため修正を依頼しました: {error}"),
+                ));
                 request.messages.push(ChatMessage::assistant(response.content));
                 request.messages.push(ChatMessage::user(format!(
                     "Return only valid JSON matching the requested schema. Correct this error: {error}"
                 )));
-                response = self.chat_cancellable(request, cancel).await?;
+                let repaired = self.chat_with_warnings(request, cancel).await?;
+                warnings.extend(repaired.warnings);
+                response = repaired.response;
                 let (value, json) = validate(&response.content).map_err(LlmError::ValidationFailed)?;
                 (value, json, 1)
             }
         };
+        warnings.dedup();
         Ok(StructuredResponse {
             value,
             raw: response.content,
@@ -92,6 +108,20 @@ impl LlmClient {
             model: response.model,
             usage: response.usage,
             elapsed_ms: started.elapsed().as_millis() as u64,
+            warnings,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lenient_json_parsing_extracts_fenced_and_embedded_objects() {
+        assert_eq!(parse_json_lenient(r#"{"a":1}"#).unwrap(), json!({"a": 1}));
+        assert_eq!(parse_json_lenient("```json\n{\"a\":2}\n```").unwrap(), json!({"a": 2}));
+        assert_eq!(parse_json_lenient("Sure: {\"a\":3} done").unwrap(), json!({"a": 3}));
+        assert!(parse_json_lenient("no json here").is_err());
     }
 }

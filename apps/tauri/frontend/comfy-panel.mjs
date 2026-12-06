@@ -11,12 +11,42 @@ export function scenePromptStatus(data) {
   return style ? `${base}（形式: ${style}）` : base;
 }
 
+/** Short status line for a classified ComfyUI failure (`LlmErrorKind`). */
+export function comfyErrorHint(kind) {
+  switch (kind) {
+    case "timeout": return "ComfyUI の画像生成がタイムアウトしました";
+    case "connection_refused": return "ComfyUI に接続できません（起動しているか確認してください）";
+    case "model_not_found": return "ComfyUI のモデルまたはノードが見つかりません";
+    default: return "ComfyUI でエラーが発生しました";
+  }
+}
+
 export function createComfyPanel({
   doc, $, invoke, getAssetBaseUrl, isLoaded, runAi, isChannelRequestActive, guarded, toast,
 }) {
   let comfyImages = [];
   let selectedComfyId = null;
   let comfyRead = 0;
+
+  // ComfyUI の構造化エラー (タイムアウト / 接続拒否 / モデル・ノード未検出) を画像タブ内に表示する。
+  let comfyErrorHost = null;
+  function comfyErrorArea() {
+    if (!comfyErrorHost) {
+      comfyErrorHost = doc.createElement("div");
+      comfyErrorHost.className = "comfy-error-area";
+      ($("ai-image") ?? $("ai-image-status")?.parentNode)?.prepend(comfyErrorHost);
+    }
+    return comfyErrorHost;
+  }
+  /** `runAi` error hook: shows the banner with ComfyUI recovery buttons next to the image tools. */
+  function onComfyError(detail, result, renderInto) {
+    if (!renderInto) return false;
+    renderInto(comfyErrorArea());
+    const status = $("ai-image-status");
+    if (status && detail?.message?.code?.startsWith("comfy.")) status.textContent = comfyErrorHint(detail.kind);
+    return true;
+  }
+  function clearComfyError() { comfyErrorHost?.replaceChildren(); }
 
   function onComfyProgress(payload) {
     if (!payload) return;
@@ -90,7 +120,9 @@ export function createComfyPanel({
     const hint = $("ai-image-hint").value.trim() || null;
     return runAi("image", "generate_scene_prompt", "generate_scene_prompt", { instruction: hint }, {
       output: $("ai-image-status"),
+      onError: onComfyError,
       onData: (data) => {
+        clearComfyError();
         draftedPrompt = { prompt: data.prompt ?? "", summary_ja: data.summary_ja ?? null };
         $("ai-image-prompt").value = data.prompt ?? "";
         if (data.negative) $("ai-image-negative").value = data.negative;
@@ -111,7 +143,9 @@ export function createComfyPanel({
       auto_prompt: false,
     }, {
       output: $("ai-image-status"),
+      onError: onComfyError,
       onData: (img) => {
+        clearComfyError();
         const summary = draftedPrompt?.prompt === prompt ? draftedPrompt.summary_ja : null;
         const item = (!img.summary_ja && summary) ? { ...img, summary_ja: summary } : img;
         upsertComfyImage(item);

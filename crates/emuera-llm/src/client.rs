@@ -52,6 +52,43 @@ pub enum LlmError {
     Parse(String),
     #[error("I/Oエラー: {0}")]
     Io(String),
+    /// The model returned no message text; typically the reasoning trace used up `max_tokens`.
+    #[error("応答本文が空です（推論トークンが出力上限を消費した可能性があります: finish_reason={}, reasoning={reasoning_chars} 文字）", finish_reason.as_deref().unwrap_or("-"))]
+    EmptyContent { finish_reason: Option<String>, reasoning_chars: usize },
+}
+
+/// Category of a non-fatal condition noticed while serving a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmWarningKind {
+    /// The backend rejected `response_format`; JSON was requested by instruction instead.
+    ResponseFormatFallback,
+    /// The reply stopped at the output token limit (`finish_reason = length`).
+    OutputTruncated,
+    /// Transient failures were retried before the request succeeded.
+    Retried,
+    /// The first structured reply failed validation and a corrected reply was requested.
+    SchemaRepair,
+}
+
+/// A non-fatal condition that callers must surface instead of ignoring.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LlmWarning {
+    pub kind: LlmWarningKind,
+    pub message: String,
+}
+
+impl LlmWarning {
+    pub fn new(kind: LlmWarningKind, message: impl Into<String>) -> Self {
+        Self { kind, message: message.into() }
+    }
+}
+
+/// A chat reply together with the warnings raised while producing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatResult {
+    pub response: ChatResponse,
+    pub warnings: Vec<LlmWarning>,
 }
 
 impl LlmError {
@@ -79,7 +116,20 @@ impl LlmError {
                 }
             }
             Self::Io(_) => LlmErrorKind::Io,
+            Self::EmptyContent { .. } => LlmErrorKind::EmptyContent,
         }
+    }
+
+    /// Whether the backend rejected the request because it does not support `response_format`
+    /// (JSON mode / JSON schema). Such requests can be retried with an instruction instead.
+    pub fn is_response_format_unsupported(&self) -> bool {
+        let Self::Api { status: 400 | 422, message } = self else { return false };
+        let lower = message.to_ascii_lowercase();
+        lower.contains("response_format")
+            || lower.contains("json_schema")
+            || lower.contains("json_object")
+            || lower.contains("structured output")
+            || lower.contains("grammar")
     }
 
     /// Returns whether retrying the same request after a delay has a reasonable chance to succeed.
@@ -396,22 +446,46 @@ impl LlmClient {
         self.chat_cancellable(request, None).await
     }
 
+    /// Sends a chat request. A rejected `response_format` is reported as an error; use
+    /// [`Self::chat_with_warnings`] to fall back to a JSON instruction with an explicit warning.
     pub async fn chat_cancellable(&self, request: ChatRequest, cancel: Option<&CancelToken>) -> Result<ChatResponse, LlmError> {
         cancellable(cancel, async {
             self.resolve_client(request.profile.as_deref())?
-                .chat_inner(request, None::<&mut fn(StreamChunk)>, cancel).await
+                .chat_inner(request, None::<&mut fn(StreamChunk)>, cancel, false, &mut Vec::new()).await
         }).await
     }
 
-    pub async fn chat_stream<F>(&self, request: ChatRequest, cancel: Option<&CancelToken>, mut on_chunk: F) -> Result<ChatResponse, LlmError>
-    where F: FnMut(StreamChunk) {
-        cancellable(cancel, async {
+    /// Like [`Self::chat_cancellable`], but falls back to an instruction when the backend rejects
+    /// `response_format` and returns every warning (fallback, retries, truncation) with the reply.
+    pub async fn chat_with_warnings(&self, request: ChatRequest, cancel: Option<&CancelToken>) -> Result<ChatResult, LlmError> {
+        let mut warnings = Vec::new();
+        let response = cancellable(cancel, async {
             self.resolve_client(request.profile.as_deref())?
-                .chat_inner(request, Some(&mut on_chunk), cancel).await
-        }).await
+                .chat_inner(request, None::<&mut fn(StreamChunk)>, cancel, true, &mut warnings).await
+        }).await?;
+        Ok(ChatResult { response, warnings })
     }
 
-    async fn chat_inner(&self, request: ChatRequest, on_chunk: Option<&mut impl FnMut(StreamChunk)>, cancel: Option<&CancelToken>) -> Result<ChatResponse, LlmError> {
+    pub async fn chat_stream<F>(&self, request: ChatRequest, cancel: Option<&CancelToken>, on_chunk: F) -> Result<ChatResponse, LlmError>
+    where F: FnMut(StreamChunk) {
+        self.chat_stream_with_warnings(request, cancel, on_chunk).await.map(|result| result.response)
+    }
+
+    /// Streaming variant of [`Self::chat_with_warnings`].
+    pub async fn chat_stream_with_warnings<F>(&self, request: ChatRequest, cancel: Option<&CancelToken>, mut on_chunk: F) -> Result<ChatResult, LlmError>
+    where F: FnMut(StreamChunk) {
+        let mut warnings = Vec::new();
+        let response = cancellable(cancel, async {
+            self.resolve_client(request.profile.as_deref())?
+                .chat_inner(request, Some(&mut on_chunk), cancel, true, &mut warnings).await
+        }).await?;
+        Ok(ChatResult { response, warnings })
+    }
+
+    async fn chat_inner(
+        &self, request: ChatRequest, on_chunk: Option<&mut impl FnMut(StreamChunk)>, cancel: Option<&CancelToken>,
+        allow_format_fallback: bool, warnings: &mut Vec<LlmWarning>,
+    ) -> Result<ChatResponse, LlmError> {
         let model = request
             .model
             .as_deref()
@@ -436,51 +510,76 @@ impl LlmClient {
             ));
         }
 
+        let temperature = request.temperature.or(self.config.temperature);
+        let max_tokens = request.max_tokens.or(self.config.max_tokens);
+        let reasoning_effort = request.reasoning_effort.or(self.config.reasoning_effort);
         let payload = ApiChatRequest {
             model: &model,
             messages: &messages,
             stream: on_chunk.is_some(),
             response_format: request.response_format.as_ref(),
-            temperature: request.temperature.or(self.config.temperature),
-            max_tokens: request.max_tokens.or(self.config.max_tokens),
-            reasoning_effort: request.reasoning_effort.or(self.config.reasoning_effort),
+            temperature,
+            max_tokens,
+            reasoning_effort,
         };
 
         let started = Instant::now();
-        let resp = self.post_json("/chat/completions", &payload).await?;
+        let fallback_format = request.response_format.as_ref().filter(|_| allow_format_fallback);
+        let (resp, retries) = match (self.post_json_retrying("/chat/completions", &payload, cancel).await, fallback_format) {
+            (Err(error), Some(format)) if error.is_response_format_unsupported() => {
+                warnings.push(LlmWarning::new(
+                    LlmWarningKind::ResponseFormatFallback,
+                    format!("接続先が response_format（JSON 出力指定）に対応していないため、指示文による JSON 抽出に切り替えました: {error}"),
+                ));
+                let mut fallback_messages = messages.clone();
+                fallback_messages.push(ChatMessage::system(json_fallback_instruction(format)));
+                let fallback = ApiChatRequest { messages: &fallback_messages, response_format: None, ..payload };
+                self.post_json_retrying("/chat/completions", &fallback, cancel).await?
+            }
+            (result, _) => result?,
+        };
+        if retries > 0 {
+            warnings.push(LlmWarning::new(
+                LlmWarningKind::Retried,
+                format!("一時的なエラーのため {retries} 回再試行してから応答を受け取りました"),
+            ));
+        }
         let is_json = resp.headers().get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/json"));
-        if !is_json && let Some(on_chunk) = on_chunk {
-            return crate::stream::read_stream(self, resp, model, started, cancel, on_chunk).await;
-        }
-        let body = resp.text().await.map_err(|e| self.http_error(e))?;
-        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let response = if !is_json && let Some(on_chunk) = on_chunk {
+            crate::stream::read_stream(self, resp, model, started, cancel, on_chunk).await?
+        } else {
+            let body = resp.text().await.map_err(|e| self.http_error(e))?;
+            let elapsed_ms = started.elapsed().as_millis() as u64;
 
-        let parsed: ApiChatResponse = serde_json::from_str(&body)
-            .map_err(|e| LlmError::Parse(format!("/chat/completions のJSON解析に失敗しました: {e}")))?;
-        let choice = parsed.choices.into_iter().next().ok_or_else(|| {
-            LlmError::Parse("レスポンスに choices[0] が含まれていません".into())
-        })?;
-        let msg = choice.message.unwrap_or_default();
-        let response = ChatResponse {
-            model: parsed
-                .model
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(model),
-            content: extract_content(&msg.content),
-            reasoning_content: msg.reasoning_content,
-            finish_reason: choice.finish_reason,
-            usage: parsed.usage,
-            elapsed_ms,
+            let parsed: ApiChatResponse = serde_json::from_str(&body)
+                .map_err(|e| LlmError::Parse(format!("/chat/completions のJSON解析に失敗しました: {e}")))?;
+            let choice = parsed.choices.into_iter().next().ok_or_else(|| {
+                LlmError::Parse("レスポンスに choices[0] が含まれていません".into())
+            })?;
+            let msg = choice.message.unwrap_or_default();
+            let response = ChatResponse {
+                model: parsed
+                    .model
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(model),
+                content: extract_content(&msg.content),
+                reasoning_content: msg.reasoning_content,
+                finish_reason: choice.finish_reason,
+                usage: parsed.usage,
+                elapsed_ms,
+            };
+            if let Some(on_chunk) = on_chunk {
+                on_chunk(StreamChunk {
+                    delta_content: response.content.clone(),
+                    delta_reasoning: response.reasoning_content.clone(),
+                    finish_reason: response.finish_reason.clone(),
+                });
+            }
+            response
         };
-        if let Some(on_chunk) = on_chunk {
-            on_chunk(StreamChunk {
-                delta_content: response.content.clone(),
-                delta_reasoning: response.reasoning_content.clone(),
-                finish_reason: response.finish_reason.clone(),
-            });
-        }
+        check_response_content(&response, warnings)?;
         Ok(response)
     }
 
@@ -489,34 +588,46 @@ impl LlmClient {
     }
 
     pub(crate) async fn post_json(&self, path: &str, payload: &impl Serialize) -> Result<reqwest::Response, LlmError> {
+        self.post_json_retrying(path, payload, None).await.map(|(resp, _)| resp)
+    }
+
+    /// POSTs `payload`, retrying [`LlmError::is_retryable`] failures up to [`MAX_RETRIES`] times
+    /// with exponential backoff (or a capped `Retry-After`). The waits abort immediately when
+    /// `cancel` fires. Returns the response and the number of retries that were needed.
+    pub(crate) async fn post_json_retrying(
+        &self, path: &str, payload: &impl Serialize, cancel: Option<&CancelToken>,
+    ) -> Result<(reqwest::Response, u32), LlmError> {
         self.check_send_policy()?;
         let url = format!("{}{path}", self.base_url);
-        let mut attempt = 0;
+        let mut retries = 0;
         loop {
-            attempt += 1;
+            if let Some(error) = cancel.and_then(CancelToken::error) {
+                return Err(error);
+            }
             let sent = self.apply_auth(self.http.post(&url)).json(payload).send().await;
-            let resp = match sent {
-                Ok(resp) => resp,
-                // The server is not accepting connections yet (e.g. LM Studio still loading).
-                Err(error) if error.is_connect() && attempt < MAX_ATTEMPTS => {
-                    tokio::time::sleep(retry_delay(attempt, None)).await;
-                    continue;
+            let (error, retry_after) = match sent {
+                Ok(resp) if resp.status().is_success() => return Ok((resp, retries)),
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(parse_retry_after);
+                    let body = resp.text().await.map_err(|e| self.http_error(e))?;
+                    (self.parse_api_error(status, &body), retry_after)
                 }
-                Err(error) => return Err(self.http_error(error)),
+                // A client-side timeout already used the whole time budget: do not multiply it.
+                Err(error) if error.is_timeout() => return Err(self.http_error(error)),
+                Err(error) => (self.http_error(error), None),
             };
-            let status = resp.status();
-            if status.is_success() {
-                return Ok(resp);
+            if retries >= MAX_RETRIES || !error.is_retryable() {
+                return Err(error);
             }
-            if is_transient_status(status.as_u16()) && attempt < MAX_ATTEMPTS {
-                let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.trim().parse::<u64>().ok());
-                tokio::time::sleep(retry_delay(attempt, retry_after)).await;
-                continue;
-            }
-            let body = resp.text().await.map_err(|e| self.http_error(e))?;
-            return Err(self.parse_api_error(status.as_u16(), &body));
+            retries += 1;
+            let delay = retry_delay(retries, retry_after);
+            cancellable(cancel, async {
+                tokio::time::sleep(delay).await;
+                Ok(())
+            }).await?;
         }
     }
 
@@ -575,20 +686,31 @@ impl LlmClient {
     }
 }
 
-/// Requests are retried this many times in total on connection refusal or a transient status.
-const MAX_ATTEMPTS: u32 = 3;
+/// Retries after the first attempt for connection refusal, 429, 5xx and other transient failures.
+const MAX_RETRIES: u32 = 2;
 /// Longest wait honoured from a `Retry-After` header.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(5);
 
-/// 429 (rate limited), 502/503/504 (server busy, starting or behind an overloaded proxy).
-fn is_transient_status(status: u16) -> bool {
-    matches!(status, 429 | 502 | 503 | 504)
+/// `Retry-After` in delta-seconds (HTTP-dates are ignored and fall back to the backoff).
+fn parse_retry_after(value: &str) -> Option<u64> {
+    value.trim().parse::<u64>().ok()
 }
 
-fn retry_delay(attempt: u32, retry_after_secs: Option<u64>) -> Duration {
+/// Delay before retry number `retry` (1-based): 0.5 s, 1.5 s, … or the capped `Retry-After`.
+fn retry_delay(retry: u32, retry_after_secs: Option<u64>) -> Duration {
     match retry_after_secs {
         Some(secs) => Duration::from_secs(secs).min(MAX_RETRY_AFTER),
-        None => Duration::from_millis(500 * 3u64.pow(attempt - 1)),
+        None => Duration::from_millis(500 * 3u64.pow(retry.saturating_sub(1))),
+    }
+}
+
+/// Instruction that replaces `response_format` on backends that reject it.
+fn json_fallback_instruction(format: &ResponseFormat) -> String {
+    match format {
+        ResponseFormat::JsonObject => "Respond with only one valid JSON object. Do not add any other text or code fences.".into(),
+        ResponseFormat::JsonSchema { schema, .. } => format!(
+            "Respond with only one valid JSON object that matches this JSON schema. Do not add any other text or code fences.\nSchema: {schema}"
+        ),
     }
 }
 
@@ -671,6 +793,22 @@ struct ApiChoiceMessage {
     reasoning_content: Option<String>,
 }
 
+/// Detects an empty reply whose output budget went to reasoning, and records truncation.
+fn check_response_content(response: &ChatResponse, warnings: &mut Vec<LlmWarning>) -> Result<(), LlmError> {
+    let truncated = response.finish_reason.as_deref() == Some("length");
+    let reasoning_chars = response.reasoning_content.as_deref().map_or(0, |text| text.trim().chars().count());
+    if response.content.trim().is_empty() && (truncated || reasoning_chars > 0) {
+        return Err(LlmError::EmptyContent { finish_reason: response.finish_reason.clone(), reasoning_chars });
+    }
+    if truncated {
+        warnings.push(LlmWarning::new(
+            LlmWarningKind::OutputTruncated,
+            "応答が最大トークン数で打ち切られました（最大トークン数を増やすか推論レベルを下げてください）",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn extract_content(val: &serde_json::Value) -> String {
     match val {
         serde_json::Value::String(s) => s.clone(),
@@ -714,12 +852,18 @@ mod tests {
     async fn spawn_mock_server(
         responses: Vec<(&'static str, String)>,
     ) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
+        spawn_mock_server_with_headers(responses.into_iter().map(|(status, body)| (status, "", body)).collect()).await
+    }
+
+    async fn spawn_mock_server_with_headers(
+        responses: Vec<(&'static str, &'static str, String)>,
+    ) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let recorded_bg = Arc::clone(&recorded);
         tokio::spawn(async move {
-            for (status_line, json_body) in responses {
+            for (status_line, extra_headers, json_body) in responses {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
@@ -770,7 +914,7 @@ mod tests {
                     body,
                 });
                 let resp = format!(
-                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
                     json_body.len(),
                     json_body
                 );
@@ -806,6 +950,112 @@ mod tests {
         assert_eq!(retry_delay(1, None), Duration::from_millis(500));
         assert_eq!(retry_delay(2, None), Duration::from_millis(1500));
         assert_eq!(retry_delay(1, Some(60)), MAX_RETRY_AFTER);
+        assert_eq!(retry_delay(1, Some(0)), Duration::ZERO);
+        assert_eq!(parse_retry_after(" 2 "), Some(2));
+        assert_eq!(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), None);
+    }
+
+    fn ok_body(content: &str) -> String {
+        serde_json::json!({
+            "model": "m", "choices": [{ "finish_reason": "stop", "message": { "content": content } }]
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn retries_honor_retry_after_record_a_warning_and_stop_after_two_retries() {
+        let (base_url, reqs) = spawn_mock_server_with_headers(vec![
+            ("429 Too Many Requests", "Retry-After: 0\r\n", r#"{"error":{"message":"slow down"}}"#.into()),
+            ("500 Internal Server Error", "", "{}".into()),
+            ("200 OK", "", ok_body("ok")),
+            ("503 Service Unavailable", "", "{}".into()),
+            ("503 Service Unavailable", "", "{}".into()),
+            ("503 Service Unavailable", "", "{}".into()),
+        ])
+        .await;
+        let client = LlmClient::new(LlmConfig { base_url, model: "m".into(), ..LlmConfig::default() }).unwrap();
+        let result = client.chat_with_warnings(ChatRequest::new(vec![ChatMessage::user("hi")]), None).await.unwrap();
+        assert_eq!(result.response.content, "ok");
+        assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.warnings[0].kind, LlmWarningKind::Retried);
+        assert_eq!(reqs.lock().unwrap().len(), 3);
+        let error = client.chat(ChatRequest::new(vec![ChatMessage::user("hi")])).await.unwrap_err();
+        assert_eq!(error.kind(), LlmErrorKind::ServerError);
+        assert_eq!(reqs.lock().unwrap().len(), 6, "one attempt plus two retries");
+    }
+
+    #[tokio::test]
+    async fn cancel_aborts_the_backoff_wait_immediately() {
+        let (base_url, reqs) = spawn_mock_server_with_headers(vec![
+            ("503 Service Unavailable", "Retry-After: 5\r\n", "{}".into()),
+        ])
+        .await;
+        let client = LlmClient::new(LlmConfig { base_url, model: "m".into(), ..LlmConfig::default() }).unwrap();
+        let cancel = CancelToken::new();
+        let canceller = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            canceller.cancel();
+        });
+        let started = Instant::now();
+        let error = client.chat_cancellable(ChatRequest::new(vec![ChatMessage::user("hi")]), Some(&cancel)).await.unwrap_err();
+        assert_eq!(error, LlmError::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert_eq!(reqs.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn empty_content_after_reasoning_is_an_explicit_error_and_truncation_warns() {
+        let empty = serde_json::json!({
+            "model": "m",
+            "choices": [{ "finish_reason": "length", "message": { "content": "", "reasoning_content": "long thought" } }]
+        })
+        .to_string();
+        let truncated = serde_json::json!({
+            "model": "m", "choices": [{ "finish_reason": "length", "message": { "content": "partial" } }]
+        })
+        .to_string();
+        let (base_url, _) = spawn_mock_server(vec![("200 OK", empty), ("200 OK", truncated)]).await;
+        let client = LlmClient::new(LlmConfig { base_url, model: "m".into(), ..LlmConfig::default() }).unwrap();
+        let error = client.chat(ChatRequest::new(vec![ChatMessage::user("hi")])).await.unwrap_err();
+        assert_eq!(error, LlmError::EmptyContent { finish_reason: Some("length".into()), reasoning_chars: 12 });
+        assert_eq!(error.kind(), LlmErrorKind::EmptyContent);
+        assert!(!error.is_retryable());
+        assert!(error.to_string().contains("推論トークン"));
+        let result = client.chat_with_warnings(ChatRequest::new(vec![ChatMessage::user("hi")]), None).await.unwrap();
+        assert_eq!(result.response.content, "partial");
+        assert_eq!(result.warnings.iter().map(|w| w.kind).collect::<Vec<_>>(), [LlmWarningKind::OutputTruncated]);
+    }
+
+    #[tokio::test]
+    async fn unsupported_response_format_falls_back_with_a_warning_only_when_allowed() {
+        let rejected = r#"{"error":{"message":"'response_format.type' must be 'text'"}}"#;
+        let (base_url, reqs) = spawn_mock_server(vec![
+            ("400 Bad Request", rejected.into()),
+            ("200 OK", ok_body("```json\n{\"a\":1}\n```")),
+            ("400 Bad Request", rejected.into()),
+        ])
+        .await;
+        let client = LlmClient::new(LlmConfig { base_url, model: "m".into(), ..LlmConfig::default() }).unwrap();
+        let mut request = ChatRequest::new(vec![ChatMessage::user("hi")]);
+        request.response_format = Some(ResponseFormat::JsonSchema {
+            name: "t".into(), schema: serde_json::json!({"type": "object"}), strict: true,
+        });
+        let result = client.chat_with_warnings(request.clone(), None).await.unwrap();
+        assert_eq!(result.warnings[0].kind, LlmWarningKind::ResponseFormatFallback);
+        assert!(result.warnings[0].message.contains("response_format"));
+        {
+            let log = reqs.lock().unwrap();
+            let fallback: serde_json::Value = serde_json::from_str(&log[1].body).unwrap();
+            assert!(fallback.get("response_format").is_none());
+            let last = fallback["messages"].as_array().unwrap().last().unwrap().clone();
+            assert_eq!(last["role"], "system");
+            assert!(last["content"].as_str().unwrap().contains("JSON schema"));
+        }
+        let error = client.chat_cancellable(request, None).await.unwrap_err();
+        assert!(error.is_response_format_unsupported(), "plain chat reports the rejection: {error:?}");
+        assert!(!LlmError::Api { status: 400, message: "bad".into() }.is_response_format_unsupported());
+        assert!(!LlmError::Api { status: 500, message: "response_format".into() }.is_response_format_unsupported());
     }
 
     #[tokio::test]
@@ -981,6 +1231,7 @@ mod tests {
             (LlmError::Parse("invalid JSON at line 1".into()), LlmErrorKind::Parse, false),
             (LlmError::Parse("応答が空です".into()), LlmErrorKind::EmptyContent, false),
             (LlmError::Io("permission denied".into()), LlmErrorKind::Io, false),
+            (LlmError::EmptyContent { finish_reason: None, reasoning_chars: 3 }, LlmErrorKind::EmptyContent, false),
         ];
 
         for (err, expected_kind, expected_retryable) in cases {

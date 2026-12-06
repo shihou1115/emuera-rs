@@ -3,6 +3,38 @@
 import { nextRequestId } from "./ui.mjs";
 import { MAX_GROUP, MAX_FKEY } from "./macros.mjs";
 import { el, openModal, tabs, aiPrompt } from "./dialogs-modal.mjs";
+import { currentLanguage } from "./i18n.mjs";
+import { filterTraces, redactSecrets, renderWarningBadges, tracesToText, uiMessageText } from "./dialogs-llm.mjs";
+
+const TRACE_FILTERS = [["all", "すべて"], ["error", "エラーのみ"], ["warning", "警告のみ"]];
+const LEVEL_NAMES = { Error: "エラー", Warn: "警告", Info: "情報", Fatal: "致命的" };
+
+function normalizeWarningText(text) {
+  return String(text ?? "").trim().replace(/\d+/g, "#").replace(/\s+/g, " ");
+}
+
+/**
+ * Groups identical / repeated diagnostics (numbers such as line numbers are ignored), most
+ * frequent first. Mirrors `group_warnings` in ui_error.rs for lists the frontend already holds.
+ */
+export function groupWarnings(items) {
+  const groups = new Map();
+  for (const item of items ?? []) {
+    const level = item.level ?? "Warn";
+    const source = item.source ?? "";
+    const key = `${level}|${source}|${normalizeWarningText(item.message)}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, level, source, sample: String(item.message ?? "").trim(), count: 0, positions: [] };
+      groups.set(key, group);
+    }
+    group.count++;
+    const position = typeof item.position === "string" ? item.position.trim()
+      : item.position?.filename ? `${item.position.filename}:${item.position.line_no}` : "";
+    if (position && group.positions.length < 5 && !group.positions.includes(position)) group.positions.push(position);
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count);
+}
 
 // ------------------------------------------------------------------ Debug model
 
@@ -70,7 +102,7 @@ export function createClipboardModel(invoke, writeClipboard) {
 
 // ------------------------------------------------------------------ DebugDialog
 
-export function showDebugDialog({ doc, invoke, invokeAi, onError }) {
+export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard, uiLang }) {
   const model = createDebugModel(invoke);
   const m = openModal(doc, "デバッグウィンドウ", { wide: true, onClose: () => {
     watchAi.cancel();
@@ -82,6 +114,8 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError }) {
     return typeof result?.ok === "boolean" ? result : { ok: true, data: result };
   });
   const guard = (f) => async (...a) => { try { await f(...a); } catch (e) { onError?.(e); } };
+  const copyText = (text) => (writeClipboard ?? ((t) => doc.defaultView?.navigator?.clipboard?.writeText(t)))(text);
+  const language = () => uiLang ?? currentLanguage();
 
   const tbody = el(doc, "tbody");
   const drawWatch = () => {
@@ -142,28 +176,95 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError }) {
       el(doc, "ul", {}, ...(data.suggested_watches ?? []).map((w) => watchItem(w, "ウォッチに追加")))),
   });
   const llmRows = el(doc, "ul", { class: "ai-details", role: "status" });
+  const llmStatus = el(doc, "p", { class: "llm-trace-status", role: "status" });
   let traceRead = 0;
+  let traceEntries = [];
+  let traceFilter = "all";
+  const filterSel = el(doc, "select", { "aria-label": "トレースの絞り込み", class: "llm-trace-filter" },
+    ...TRACE_FILTERS.map(([value, label]) => el(doc, "option", { value, text: label })));
+  const drawTraces = () => {
+    const entries = filterTraces(traceEntries, traceFilter);
+    llmRows.replaceChildren(...entries.map((t) => {
+      const badges = el(doc, "div", { class: "llm-warning-badges" });
+      renderWarningBadges(doc, badges, t.warnings);
+      return el(doc, "li", { class: t.error ? "llm-trace llm-trace-error" : "llm-trace" },
+        el(doc, "strong", { text: [t.feature, t.profile, t.model, `${t.elapsed_ms} ms`].join(" / ") }),
+        el(doc, "span", { class: "ai-origin", text: t.is_remote ? "リモート" : "ローカル" }),
+        t.fallback_reason && el(doc, "p", { text: t.fallback_reason }),
+        t.error && el(doc, "p", { text: t.error }),
+        t.error_detail && el(doc, "p", { class: "llm-trace-cause",
+          text: `原因: ${t.error_detail.kind} — ${uiMessageText(t.error_detail.message)}` }),
+        badges.children.length ? badges : null,
+        el(doc, "details", {}, el(doc, "summary", { text: "詳細" }),
+          ...[["プロンプト要約", t.prompt_summary], ["生の応答", t.raw_snippet], ["検証済みの応答", t.validated_snippet]]
+            .map(([label, value]) => el(doc, "div", {}, el(doc, "strong", { text: label }),
+              el(doc, "pre", { class: "logbox", text: redactSecrets(value ?? "") })))));
+    }));
+    if (!traceEntries.length) llmRows.textContent = "LLM トレースはありません";
+    else if (!entries.length) llmRows.textContent = "条件に合うトレースはありません";
+  };
+  filterSel.addEventListener("change", () => { traceFilter = filterSel.value; drawTraces(); });
   const readTraces = guard(async () => {
     const read = ++traceRead;
     const entries = await invoke("get_llm_traces", {});
     if (read !== traceRead) return;
-    llmRows.replaceChildren(...entries.map((t) => el(doc, "li", {},
-      el(doc, "strong", { text: [t.feature, t.profile, t.model, `${t.elapsed_ms} ms`].join(" / ") }),
-      el(doc, "span", { class: "ai-origin", text: t.is_remote ? "リモート" : "ローカル" }),
-      t.fallback_reason && el(doc, "p", { text: t.fallback_reason }),
-      t.error && el(doc, "p", { text: t.error }),
-      el(doc, "details", {}, el(doc, "summary", { text: "詳細" }),
-        ...[["プロンプト要約", t.prompt_summary], ["生の応答", t.raw_snippet], ["検証済みの応答", t.validated_snippet]]
-          .map(([label, value]) => el(doc, "div", {}, el(doc, "strong", { text: label }),
-            el(doc, "pre", { class: "logbox", text: value ?? "" })))))));
-    if (!entries.length) llmRows.textContent = "LLM トレースはありません";
+    traceEntries = Array.isArray(entries) ? entries : [];
+    drawTraces();
+  });
+  const copyTraces = guard(async () => {
+    await copyText(tracesToText(filterTraces(traceEntries, traceFilter)));
+    llmStatus.textContent = "トレースをマスクしてコピーしました";
+  });
+
+  // 警告サマリー: 同じ警告をまとめて件数を表示し、AI 解説（UI 言語）とパッチのコピーを 1 クリックで行う。
+  const summaryRows = el(doc, "ul", { class: "ai-details warning-summary", role: "status" });
+  const summaryStatus = el(doc, "p", { role: "status" });
+  const explainGroup = (group, out) => guard(async () => {
+    out.replaceChildren(el(doc, "p", { text: "AI 解説を取得中…" }));
+    const result = await requestAi("explain_diagnostic",
+      { level: group.level, message: group.sample, position: null, ui_lang: language() });
+    if (!result?.ok) {
+      out.replaceChildren(el(doc, "p", { text: result?.error_detail ? uiMessageText(result.error_detail.message) : (result?.error ?? "AI 解説に失敗しました") }));
+      return;
+    }
+    const data = result.data ?? {};
+    const patch = data.patch_snippet ?? "";
+    const copy = el(doc, "button", { type: "button", text: "パッチをコピー", disabled: !patch,
+      onclick: guard(async () => { await copyText(patch); summaryStatus.textContent = "パッチをコピーしました"; }) });
+    out.replaceChildren(el(doc, "p", { text: "概要 " + (data.summary ?? "") }),
+      el(doc, "p", { text: "原因 " + (data.root_cause ?? "") }),
+      el(doc, "pre", { class: "logbox", text: patch }),
+      el(doc, "p", { text: "注意点 " + (Array.isArray(data.cautions) ? data.cautions.join(" / ") : (data.cautions ?? "")) }),
+      copy);
+  });
+  const readSummary = guard(async () => {
+    const summary = await invoke("get_llm_warning_summary", {});
+    const groups = Array.isArray(summary?.groups) ? summary.groups : [];
+    summaryStatus.textContent = groups.length ? `警告 ${summary.total ?? groups.length} 件（${groups.length} 種類）` : "";
+    summaryRows.replaceChildren(...groups.map((group) => {
+      const out = el(doc, "div", { class: "warning-summary-ai" });
+      return el(doc, "li", {},
+        el(doc, "strong", { text: `${LEVEL_NAMES[group.level] ?? group.level} ×${group.count}` }),
+        group.source && el(doc, "span", { class: "ai-origin", text: group.source }),
+        el(doc, "p", { text: group.sample }),
+        group.positions?.length ? el(doc, "span", { text: group.positions.join(", ") }) : null,
+        el(doc, "button", { type: "button", text: "AI 解説", onclick: explainGroup(group, out) }),
+        out);
+    }));
+    if (!groups.length) summaryRows.textContent = "警告はありません";
   });
   m.body.appendChild(tabs(doc, [
     { title: "変数ウォッチ", content: watchPane, onShow: refresh },
     { title: "トレース", content: el(doc, "div", {}, traceAi.root, traceEl), onShow: refresh },
     { title: "コンソール", content: consolePane, onShow: refresh },
-    { title: "LLM トレース", content: el(doc, "div", {}, el(doc, "button",
-      { type: "button", text: "更新", onclick: readTraces }), llmRows), onShow: readTraces },
+    { title: "LLM トレース", content: el(doc, "div", {},
+      el(doc, "div", { class: "row" }, filterSel,
+        el(doc, "button", { type: "button", text: "トレースをコピー", onclick: copyTraces }),
+        el(doc, "button", { type: "button", text: "更新", onclick: readTraces })),
+      llmStatus, llmRows), onShow: readTraces },
+    { title: "警告サマリー", content: el(doc, "div", {},
+      el(doc, "button", { type: "button", text: "再集計", onclick: readSummary }), summaryStatus, summaryRows),
+      onShow: readSummary },
   ]).root);
   m.foot.append(el(doc, "button", { type: "button", text: "閉じる", onclick: m.close }));
   return { model, modal: m };

@@ -1,0 +1,338 @@
+// llm_error_ux.test.mjs — structured LLM error banners, warning badges, circuit breaker and diagnostic trace UX.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  RECOVERY_LABELS, recoveryActionsFor, errorBannerModel, renderErrorBanner, renderWarningBadges,
+  renderCircuitBanner, redactSecrets, filterTraces, tracesToText, uiMessageText,
+} from "./dialogs-llm.mjs";
+import { groupWarnings, showDebugDialog } from "./dialogs-debug.mjs";
+import { comfyErrorHint } from "./comfy-panel.mjs";
+import { createAiPanel } from "./ai-panel.mjs";
+
+class El {
+  constructor(tag, doc) {
+    this.tagName = tag.toUpperCase();
+    this.doc = doc;
+    this.children = [];
+    this.listeners = new Map();
+    this.dataset = {};
+    this.style = {};
+    this.value = "";
+    this.className = "";
+    this.ownText = "";
+    this.classList = {
+      contains: (name) => this.className.split(" ").includes(name),
+      toggle: (name, force = !this.classList.contains(name)) => {
+        const names = this.className.split(" ").filter((n) => n && n !== name);
+        if (force) names.push(name);
+        this.className = names.join(" ");
+      },
+      add: (...names) => names.forEach((name) => this.classList.toggle(name, true)),
+      remove: (...names) => names.forEach((name) => this.classList.toggle(name, false)),
+    };
+  }
+  get textContent() { return this.ownText + this.children.map((child) => child.textContent).join(""); }
+  set textContent(text) { this.replaceChildren(); this.ownText = String(text ?? ""); }
+  get lastChild() { return this.children.at(-1); }
+  appendChild(child) { this.append(child); return child; }
+  append(...children) { for (const child of children) { child.parentNode = this; this.children.push(child); } }
+  prepend(child) { child.parentNode = this; this.children.unshift(child); }
+  removeChild(child) { this.children.splice(this.children.indexOf(child), 1); child.parentNode = null; }
+  remove() { this.parentNode?.removeChild(this); }
+  replaceChildren(...children) { while (this.lastChild) this.lastChild.remove(); this.ownText = ""; this.append(...children); }
+  setAttribute(key, value) { this[key] = ["disabled", "hidden"].includes(key) ? true : value; }
+  addEventListener(name, listener) {
+    const listeners = this.listeners.get(name) ?? [];
+    listeners.push(listener);
+    this.listeners.set(name, listeners);
+  }
+  removeEventListener() {}
+  dispatch(name, event = {}) {
+    return Promise.all((this.listeners.get(name) ?? []).map((fn) =>
+      fn({ target: this, preventDefault() {}, stopPropagation() {}, ...event })));
+  }
+  click() { if (!this.disabled) return this.dispatch("click"); }
+  contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
+  closest() { return null; }
+  focus() { this.doc.activeElement = this; }
+  findAll(predicate) {
+    return this.children.flatMap((child) => [...(predicate(child) ? [child] : []), ...child.findAll(predicate)]);
+  }
+  querySelectorAll(selector) {
+    if (selector.startsWith(".")) return this.findAll((node) => node.classList.contains(selector.slice(1)));
+    return [];
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0]; }
+}
+
+function testDocument() {
+  const doc = {};
+  doc.createElement = (tag) => new El(tag, doc);
+  doc.createTextNode = (text) => Object.assign(doc.createElement("#text"), { textContent: text });
+  doc.body = doc.createElement("body");
+  doc.getElementById = (id) => doc.body.findAll((node) => node.id === id)[0];
+  return doc;
+}
+
+const buttons = (root) => root.findAll((n) => n.tagName === "BUTTON");
+const button = (root, label) => {
+  const found = buttons(root).filter((n) => n.textContent === label).at(-1);
+  assert.ok(found, `button ${label}`);
+  return found;
+};
+
+const timeoutDetail = {
+  kind: "timeout", retryable: true, recovery: "retry",
+  message: { code: "llm.error.timeout", params: ["timed out"], fallback_ja: "リクエストがタイムアウトしました: timed out" },
+};
+
+test("recovery actions follow the detail and keep the Japanese labels", () => {
+  assert.deepEqual(RECOVERY_LABELS, {
+    retry: "再試行", open_llm_settings: "LLM 接続設定を開く", refresh_models: "モデル一覧を再取得",
+    switch_offline: "一時オフライン", open_comfy_settings: "ComfyUI 設定を開く",
+  });
+  assert.deepEqual(recoveryActionsFor(timeoutDetail), ["retry", "switch_offline"]);
+  assert.deepEqual(recoveryActionsFor({ kind: "model_not_found", retryable: false, recovery: "refresh_models",
+    message: { code: "llm.error.model_not_found" } }), ["refresh_models", "open_llm_settings"]);
+  assert.deepEqual(recoveryActionsFor({ kind: "connection_refused", retryable: true, recovery: "open_comfy_settings",
+    message: { code: "comfy.error.connection_refused" } }), ["open_comfy_settings", "retry"]);
+  assert.deepEqual(recoveryActionsFor(null), []);
+  assert.equal(errorBannerModel({ ok: false, error: "x" }), null);
+  assert.equal(errorBannerModel({ error_detail: timeoutDetail }).text, "リクエストがタイムアウトしました: timed out");
+  assert.equal(uiMessageText({ code: "only.code" }), "only.code");
+});
+
+test("error banner renders the cause and 1-click recovery buttons that call their handlers", async () => {
+  const doc = testDocument();
+  const host = doc.createElement("div");
+  const calls = [];
+  const banner = renderErrorBanner(doc, host, { error_detail: timeoutDetail }, {
+    retry: () => calls.push("retry"), switch_offline: () => calls.push("offline"),
+  });
+  assert.equal(banner.role, "alert");
+  assert.equal(banner.dataset.kind, "timeout");
+  assert.match(host.textContent, /タイムアウト/);
+  assert.deepEqual(buttons(host).map((b) => b.textContent), ["再試行", "一時オフライン", "閉じる"]);
+  await button(host, "再試行").click();
+  assert.deepEqual(calls, ["retry"]);
+  assert.equal(host.children.length, 0, "the banner closes when an action runs");
+  renderErrorBanner(doc, host, { error_detail: timeoutDetail }, {});
+  assert.deepEqual(buttons(host).map((b) => b.textContent), ["閉じる"], "actions without a handler are hidden");
+  await button(host, "閉じる").click();
+  assert.equal(host.children.length, 0);
+});
+
+test("warning badges merge duplicates and circuit banner resumes", async () => {
+  const doc = testDocument();
+  const host = doc.createElement("div");
+  const fallback = { code: "llm.warning.response_format_fallback", params: [], fallback_ja: "JSON 抽出に切り替えました" };
+  assert.equal(renderWarningBadges(doc, host, [fallback, fallback, { code: "llm.warning.context_truncated", fallback_ja: "省略しました" }]), 2);
+  assert.deepEqual(host.children.map((b) => b.textContent), ["⚠ JSON 抽出に切り替えました ×2", "⚠ 省略しました"]);
+  assert.equal(host.children[0].dataset.code, "llm.warning.response_format_fallback");
+  assert.equal(renderWarningBadges(doc, host, undefined), 0);
+
+  let resumed = 0;
+  assert.equal(renderCircuitBanner(doc, host, { paused: false }), null);
+  renderCircuitBanner(doc, host, { paused: true, failures: 3 }, () => resumed++);
+  assert.match(host.textContent, /3 回続けて失敗/);
+  await button(host, "字幕を再開").click();
+  assert.equal(resumed, 1);
+  renderCircuitBanner(doc, host, { offline: true }, () => resumed++);
+  assert.ok(button(host, "オンラインに戻す"));
+});
+
+test("traces are filtered and copied with secrets redacted", () => {
+  const traces = [
+    { feature: "translate", elapsed_ms: 5, error: "HTTP 401: bad key sk-live-123456", raw_snippet: "Bearer abcdefghij",
+      error_detail: { kind: "unauthorized", message: { fallback_ja: "認証に失敗しました" } } },
+    { feature: "explain_term", elapsed_ms: 3, warnings: [{ code: "llm.warning.output_truncated", fallback_ja: "打ち切り" }],
+      prompt_summary: '{"api_key": "plain-secret-value"}' },
+    { feature: "filter_choices", elapsed_ms: 1 },
+  ];
+  assert.deepEqual(filterTraces(traces, "error").map((t) => t.feature), ["translate"]);
+  assert.deepEqual(filterTraces(traces, "warning").map((t) => t.feature), ["explain_term"]);
+  assert.equal(filterTraces(traces).length, 3);
+  assert.deepEqual(filterTraces(null), []);
+  const text = tracesToText(traces, ["filter_choices-secret"]);
+  for (const secret of ["sk-live-123456", "abcdefghij", "plain-secret-value"]) assert.ok(!text.includes(secret), secret);
+  assert.match(text, /error_kind: unauthorized/);
+  assert.match(text, /warning: 打ち切り/);
+  assert.equal(redactSecrets("token=abc123 my-key", ["my-key"]), "token=<redacted> <redacted>");
+});
+
+test("groupWarnings folds repeated diagnostics ignoring numbers", () => {
+  const groups = groupWarnings([
+    { level: "Warn", message: "未定義の変数 A:1", position: { filename: "A.ERB", line_no: 10 } },
+    { level: "Error", message: "構文エラー" },
+    { level: "Warn", message: "未定義の変数 A:22", position: "A.ERB:12" },
+    { level: "Warn", message: "未定義の変数  A:3", position: { filename: "A.ERB", line_no: 10 } },
+  ]);
+  assert.equal(groups.length, 2);
+  assert.deepEqual({ ...groups[0], key: undefined }, {
+    key: undefined, level: "Warn", source: "", sample: "未定義の変数 A:1", count: 3, positions: ["A.ERB:10", "A.ERB:12"],
+  });
+  assert.deepEqual(groupWarnings(undefined), []);
+});
+
+test("debug dialog filters the AI trace viewer and copies a redacted trace", async () => {
+  const doc = testDocument();
+  const copied = [];
+  const { modal } = showDebugDialog({
+    doc, writeClipboard: async (text) => copied.push(text),
+    invoke: async (cmd) => {
+      if (cmd === "get_llm_traces") return [
+        { feature: "失敗機能", elapsed_ms: 9, is_remote: true, error: "HTTP 401 sk-secret-777777",
+          error_detail: { kind: "unauthorized", message: { fallback_ja: "認証に失敗しました" } } },
+        { feature: "警告機能", elapsed_ms: 2, warnings: [{ code: "llm.warning.output_truncated", fallback_ja: "打ち切られました" }] },
+      ];
+      return {};
+    },
+    invokeAi: async () => ({ ok: true, data: {} }),
+  });
+  await button(modal.body, "LLM トレース").click();
+  assert.match(modal.body.textContent, /原因: unauthorized — 認証に失敗しました/);
+  assert.match(modal.body.textContent, /⚠ 打ち切られました/);
+  const [filter] = modal.body.findAll((n) => n["aria-label"] === "トレースの絞り込み");
+  filter.value = "warning";
+  await filter.dispatch("change");
+  assert.ok(!modal.body.textContent.includes("失敗機能"));
+  assert.ok(modal.body.textContent.includes("警告機能"));
+  filter.value = "error";
+  await filter.dispatch("change");
+  assert.ok(modal.body.textContent.includes("失敗機能") && !modal.body.textContent.includes("警告機能"));
+  await button(modal.body, "トレースをコピー").click();
+  assert.equal(copied.length, 1);
+  assert.ok(copied[0].includes("失敗機能") && !copied[0].includes("sk-secret-777777"));
+  assert.match(modal.body.textContent, /マスクしてコピーしました/);
+});
+
+test("warning summary groups warnings, explains in the UI language and copies the patch", async () => {
+  const doc = testDocument();
+  const copied = [];
+  const aiCalls = [];
+  const { modal } = showDebugDialog({
+    doc, uiLang: "zh-TW", writeClipboard: async (text) => copied.push(text),
+    invoke: async (cmd) => cmd === "get_llm_warning_summary"
+      ? { total: 3, groups: [{ key: "k", level: "Warn", source: "llm_memory", sample: "LLM メモリが壊れています", count: 3, positions: ["a.json"] }] }
+      : {},
+    invokeAi: async (cmd, args) => {
+      aiCalls.push([cmd, args]);
+      return { ok: true, data: { summary: "摘要", root_cause: "原因", patch_snippet: "PRINTL fixed", cautions: ["注意"] } };
+    },
+  });
+  await button(modal.body, "警告サマリー").click();
+  assert.match(modal.body.textContent, /警告 3 件（1 種類）/);
+  assert.match(modal.body.textContent, /警告 ×3/);
+  await button(modal.body, "AI 解説").click();
+  assert.deepEqual(aiCalls, [["explain_diagnostic",
+    { level: "Warn", message: "LLM メモリが壊れています", position: null, ui_lang: "zh-TW" }]]);
+  assert.match(modal.body.textContent, /概要 摘要原因 原因PRINTL fixed注意点 注意/);
+  await button(modal.body, "パッチをコピー").click();
+  assert.deepEqual(copied, ["PRINTL fixed"]);
+  await button(modal.body, "再集計").click();
+  assert.match(modal.body.textContent, /警告 ×3/);
+});
+
+test("comfy error hints name the classified cause", () => {
+  assert.match(comfyErrorHint("timeout"), /タイムアウト/);
+  assert.match(comfyErrorHint("connection_refused"), /接続できません/);
+  assert.match(comfyErrorHint("model_not_found"), /モデルまたはノード/);
+  assert.match(comfyErrorHint("api"), /エラー/);
+});
+
+function aiPanelHarness(handler) {
+  const doc = testDocument();
+  const elements = new Map();
+  const $ = (id) => {
+    if (!elements.has(id)) {
+      const element = doc.createElement(id === "ai-drawer" ? "aside" : "div");
+      element.id = id;
+      elements.set(id, element);
+      doc.body.append(element);
+    }
+    return elements.get(id);
+  };
+  const calls = [];
+  const toasts = [];
+  const invoke = async (cmd, args) => {
+    calls.push([cmd, args]);
+    return handler(cmd, args);
+  };
+  const state = { snapshot: { loaded: true }, pending: { input_type: "IntValue" }, busy: false, console: { version: 1 } };
+  const panel = createAiPanel({
+    doc, win: null, $, invoke, viewport: doc.createElement("div"), viewportBox: doc.createElement("div"),
+    input: doc.createElement("input"), getState: () => state, plainLog: () => "", focusInput() {},
+    toast: (message) => toasts.push(message), guarded: (fn) => fn(),
+  });
+  return { doc, $, panel, calls, toasts };
+}
+
+test("AI panel shows a structured error banner whose retry re-runs the request", async () => {
+  let attempt = 0;
+  const { $, panel, calls, toasts } = aiPanelHarness((cmd) => {
+    if (cmd !== "explain_term") return {};
+    attempt++;
+    return attempt === 1
+      ? { ok: false, error: "timed out", error_detail: timeoutDetail, warnings: [], circuit_paused: false }
+      : { ok: true, data: { text: "説明" }, warnings: [{ code: "llm.warning.output_truncated", fallback_ja: "打ち切り" }] };
+  });
+  const output = $("ai-term-result");
+  await panel.runAi("term", "explain_term", "explain_term", { selected_text: "語" }, {
+    output, onData: (data) => { output.textContent = data.text; },
+  });
+  const drawer = $("ai-drawer");
+  assert.equal(output.textContent, "timed out");
+  assert.deepEqual(toasts, ["timed out"]);
+  assert.match(drawer.textContent, /リクエストがタイムアウトしました/);
+  await button(drawer, "再試行").click();
+  assert.equal(calls.filter(([cmd]) => cmd === "explain_term").length, 2);
+  assert.equal(output.textContent, "説明");
+  assert.ok(!drawer.textContent.includes("タイムアウト"), "success clears the banner");
+  assert.match(drawer.textContent, /⚠ 打ち切り/);
+  assert.equal($("ai-status").textContent, "完了（警告あり）");
+});
+
+test("AI panel pauses on an open circuit and resumes via reset_llm_circuit", async () => {
+  const { $, panel, calls } = aiPanelHarness((cmd) => {
+    if (cmd === "translate_text") return { ok: false, circuit_paused: true, error: "一時停止",
+      error_detail: { kind: "server_error", retryable: true, recovery: "retry",
+        message: { code: "llm.circuit.paused", params: ["3"], fallback_ja: "リアルタイム字幕を一時停止しました" } } };
+    if (cmd === "reset_llm_circuit") return { paused: false, consecutive_failures: 0, threshold: 3 };
+    return {};
+  });
+  await panel.runAi("subtitle", "translate_text", "translate", { since_line: 0 }, { output: $("ai-subtitle-result"), automatic: true });
+  assert.deepEqual(panel.llmPauseState(), { circuitPaused: true, offline: false, failures: 3 });
+  const drawer = $("ai-drawer");
+  assert.match(drawer.textContent, /3 回続けて失敗/);
+  await button(drawer, "字幕を再開").click();
+  assert.ok(calls.some(([cmd]) => cmd === "reset_llm_circuit"));
+  assert.deepEqual(panel.llmPauseState(), { circuitPaused: false, offline: false, failures: 0 });
+  assert.ok(!drawer.textContent.includes("続けて失敗"));
+});
+
+test("AI panel offline switch stops automatic requests until resumed", async () => {
+  const { $, panel } = aiPanelHarness((cmd) => cmd === "explain_term"
+    ? { ok: false, error: "refused", error_detail: { kind: "connection_refused", retryable: true, recovery: "switch_offline",
+      message: { code: "llm.error.connection_refused", fallback_ja: "サーバーに接続できませんでした" } } }
+    : {});
+  await panel.runAi("term", "explain_term", "explain_term", {}, { output: $("ai-term-result") });
+  const drawer = $("ai-drawer");
+  await button(drawer, "一時オフライン").click();
+  assert.equal(panel.llmPauseState().offline, true);
+  assert.match(drawer.textContent, /一時オフライン中/);
+  await button(drawer, "オンラインに戻す").click();
+  assert.equal(panel.llmPauseState().offline, false);
+});
+
+test("diagnostic AI explanation sends the UI language", async () => {
+  const { panel, calls } = aiPanelHarness((cmd) => cmd === "explain_diagnostic"
+    ? { ok: true, data: { summary: "s", root_cause: "r", patch_snippet: "p", cautions: [] } }
+    : {});
+  const controls = panel.diagnosticAiControls({ level: "Warn", message: "msg", position: null });
+  await button(controls, "AI 解説").click();
+  const [, args] = calls.find(([cmd]) => cmd === "explain_diagnostic");
+  assert.equal(args.ui_lang, "ja");
+  assert.equal(args.message, "msg");
+});
