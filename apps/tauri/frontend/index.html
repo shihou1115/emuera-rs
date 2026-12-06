@@ -28,6 +28,7 @@
       <button type="button" id="search-mode-ai" aria-pressed="false">AI 意味</button>
       <input type="search" id="search-input" placeholder="ログを検索" autocomplete="off" spellcheck="false" aria-label="ログを検索">
       <button type="button" id="search-run-ai" hidden>検索</button>
+      <button type="button" id="search-regex" class="icon search-regex" aria-pressed="false" title="正規表現で検索" aria-label="正規表現で検索">.*</button>
       <span id="search-count" class="search-count" aria-live="polite"></span>
       <button type="button" id="search-prev" class="icon" title="前の一致 (Enter)" aria-label="前の一致">↑</button>
       <button type="button" id="search-next" class="icon" title="次の一致 (Shift+Enter)" aria-label="次の一致">↓</button>
@@ -139,6 +140,7 @@
     <header class="diag-head">
       <span id="diag-title" class="diag-title">警告・エラー</span>
       <div class="diag-actions">
+        <button type="button" id="diag-history" title="パッチ適用履歴を表示">パッチ履歴…</button>
         <button type="button" id="diag-copy">コピー</button>
         <button type="button" id="diag-clear">クリア</button>
         <button type="button" id="diag-close" class="icon" title="閉じる (Esc)" aria-label="閉じる">×</button>

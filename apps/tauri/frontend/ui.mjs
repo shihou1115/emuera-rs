@@ -114,13 +114,48 @@ export function clampZoom(z) {
   return Math.min(ZOOM_STEPS[ZOOM_STEPS.length - 1], Math.max(ZOOM_STEPS[0], n));
 }
 
-/** Indices of `texts` containing `query` (case-insensitive). */
-export function findMatches(texts, query) {
-  const q = String(query ?? "").toLowerCase();
-  if (!q) return [];
-  const out = [];
-  texts.forEach((t, i) => { if (String(t ?? "").toLowerCase().includes(q)) out.push(i); });
-  return out;
+/** Status text shown in the search bar when the regular expression does not compile. */
+export const SEARCH_REGEX_INVALID = "正規表現が無効です";
+
+/**
+ * Line matcher for the log search: `{ test, error }`. Plain mode is a case-insensitive substring
+ * test; `regex` mode compiles `query` case-insensitively. An invalid pattern never throws: `test` is
+ * null and `error` is SEARCH_REGEX_INVALID. An empty query gives `{ test: null, error: null }`.
+ */
+export function compileSearchMatcher(query, { regex = false } = {}) {
+  const raw = String(query ?? "");
+  if (!raw) return { test: null, error: null };
+  if (!regex) {
+    const q = raw.toLowerCase();
+    return { test: (text) => String(text ?? "").toLowerCase().includes(q), error: null };
+  }
+  let re;
+  try { re = new RegExp(raw, "i"); } catch { return { test: null, error: SEARCH_REGEX_INVALID }; }
+  return { test: (text) => re.test(String(text ?? "")), error: null };
+}
+
+/**
+ * Indices of matching lines plus the compile error, if any. `texts` is an array, or
+ * `{ count, textAt(i) }` so a virtualized renderer can be searched without touching the DOM.
+ */
+export function findLogMatches(texts, query, { regex = false } = {}) {
+  const { test, error } = compileSearchMatcher(query, { regex });
+  if (!test) return { indices: [], error };
+  const count = Array.isArray(texts) ? texts.length : Number(texts?.count) || 0;
+  const textAt = Array.isArray(texts) ? (i) => texts[i] : (i) => texts.textAt(i);
+  const indices = [];
+  for (let i = 0; i < count; i++) if (test(textAt(i))) indices.push(i);
+  return { indices, error: null };
+}
+
+/** Indices of `texts` containing `query` (case-insensitive); `{ regex: true }` treats it as a pattern. */
+export function findMatches(texts, query, { regex = false } = {}) {
+  return findLogMatches(texts, query, { regex }).indices;
+}
+
+/** "m / n 件" for the search bar (m is 1-based), "0 件" with no hits. */
+export function searchCountText(current, total) {
+  return total > 0 ? `${current + 1} / ${total} 件` : "0 件";
 }
 
 /** "たった今" / "N分前" / "N時間前" / "N日前" / "YYYY/MM/DD" for the launcher. */

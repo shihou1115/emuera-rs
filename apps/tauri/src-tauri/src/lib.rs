@@ -10,6 +10,7 @@ pub mod sidecar;
 pub mod recent;
 pub mod session;
 pub mod ui_error;
+pub mod ui_state;
 pub mod updater;
 
 use commands::*;
@@ -397,6 +398,7 @@ pub fn run() {
         .manage(UiState::default())
         .manage(ai::AiHub::default())
         .manage(updater::UpdaterState::default())
+        .manage(ui_state::UiStateStore::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -428,9 +430,14 @@ pub fn run() {
                     _ => Color(32, 32, 32, 255),
                 };
                 let _ = window.set_background_color(Some(bg));
+                // v0.1.8 E: restore the saved window geometry (clamped to the connected monitors).
+                if let Ok(dir) = handle.path().app_data_dir() {
+                    ui_state::restore_main_window(&window, &app.state::<ui_state::UiStateStore>(), dir);
+                }
             }
             Ok(())
         })
+        .on_window_event(ui_state::on_window_event)
         .on_menu_event(|app, event| {
             let _ = app.emit(MENU_EVENT, event.id().0.clone());
         })
@@ -569,6 +576,8 @@ pub fn run() {
             apply_update,
             cancel_update,
             open_release_page,
+            ui_state::get_ui_state,
+            ui_state::save_ui_state,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Emuera");

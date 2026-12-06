@@ -12,8 +12,9 @@ import { createDomLocalizer, askLanguage, savedLanguage, saveLanguage, t } from 
 import { showConfigDialog, showDebugDialog, showClipboardDialog, showMacroDialog, showLlmDialog, showRemoteConfirmDialog, showUpdateDialog } from "./dialogs.mjs";
 import {
   LEVEL_LABEL, diagnosticsSummary, diagnosticsText, formatPosition,
-  waitChip, resolveAppShortcut, stepZoom, clampZoom, findMatches, relativeTime,
+  waitChip, resolveAppShortcut, stepZoom, clampZoom, findLogMatches, searchCountText, relativeTime,
 } from "./ui.mjs";
+import { showPatchHistoryDialog } from "./dialogs-patch-history.mjs";
 import {
   callWithRemoteConfirm, detectInvoke, detectListen, defaultTimers,
   PRIMITIVE_KIND_MOUSE, PRIMITIVE_KIND_WHEEL, PRIMITIVE_KIND_KEY,
@@ -146,6 +147,14 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   let searchHits = [];
   let searchIdx = -1;
   let semanticSearch = false;
+  let searchRegex = false;
+  let searchError = "";
+  let patchHistory = null; // the open パッチ適用履歴 dialog ({ refresh, close }), if any
+  let zoomTouched = false;
+  // Commands added in v0.1.8 E are optional: an older backend (or a test double) may not know them.
+  const softInvoke = (cmd, args) => {
+    try { return Promise.resolve(invoke(cmd, args)).catch(() => undefined); } catch { return Promise.resolve(undefined); }
+  };
 
   const macros = createMacroController(invoke);
   const sound = createSoundPlayer({
@@ -171,6 +180,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       if (n.kind === "error") toast(`エラー: ${n.message}`, 10000);
       else if (n.kind === "quit") { sound.stopAll(); toast("ゲームが終了しました", 0); }
       else if (n.kind === "sound") sound.handle(n.cmd);
+      else if (n.kind === "erb-reloaded") patchHistory?.refresh().catch(() => {});
       else if (n.kind === "diagnostics") { renderDiagnostics(); diagBadge.classList.add("pulse"); win.setTimeout(() => diagBadge.classList.remove("pulse"), 1200); }
     },
   });
@@ -527,10 +537,35 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   }
   diagBadge.addEventListener("click", () => toggleDiagnostics());
   // v0.1.8 B: `file:line` (.diag-pos) opens the external editor; "再読込" after a patch reloads ERB.
-  doc.addEventListener?.("click", (e) => handleDiagClick(e, {
-    open: (file, line) => guarded(() => aiPanel.openSourceLocation(file, line)),
-    reload: (mode) => guarded(() => ctrl.reloadErb(mode)),
-  }));
+  const reloadErbAndToast = (mode) => guarded(async () => {
+    const result = await ctrl.reloadErb(mode);
+    if (result?.message) toast(result.message, 10000);
+    return result;
+  });
+  const openSourceLocation = (file, line) => guarded(() => aiPanel.openSourceLocation(file, line));
+  doc.addEventListener?.("click", (e) => handleDiagClick(e, { open: openSourceLocation, reload: reloadErbAndToast }));
+  // v0.1.8 E: パッチ適用履歴 (list / undo, one-click reload). Refreshed on every `erb-reloaded`.
+  let patchHistoryOpening = null;
+  async function openPatchHistory() {
+    if (patchHistory) { await patchHistory.refresh(); return patchHistory; }
+    if (patchHistoryOpening) return patchHistoryOpening; // a second click while the first load runs
+    patchHistoryOpening = createPatchHistory().finally(() => { patchHistoryOpening = null; });
+    return patchHistoryOpening;
+  }
+  async function createPatchHistory() {
+    const dialog = await showPatchHistoryDialog({
+      doc,
+      invoke,
+      getEpoch: () => ctrl.state.epoch ?? ctrl.state.snapshot?.epoch ?? null,
+      onReload: reloadErbAndToast,
+      onOpenLocation: openSourceLocation,
+      onClose: () => { if (patchHistory === dialog) patchHistory = null; },
+      notify: (text) => toast(text, 3000),
+    });
+    patchHistory = dialog;
+    return dialog;
+  }
+  $("diag-history")?.addEventListener("click", () => guarded(openPatchHistory));
   $("diag-close").addEventListener("click", () => toggleDiagnostics(false));
   $("diag-clear").addEventListener("click", () => ctrl.clearDiagnostics());
   $("diag-copy").addEventListener("click", () => guarded(async () => {
@@ -548,10 +583,22 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     if (semanticSearch) return;
     const prevCurrent = searchHits[searchIdx];
     clearSearchMarks();
+    searchError = "";
     const q = searchInput.value;
-    if (!q) { searchIdx = -1; $("search-count").textContent = ""; return; }
-    const rows = [...(renderer?.rows() ?? [])];
-    searchHits = findMatches(rows.map((r) => r.textContent), q).map((i) => rows[i]);
+    if (!q) {
+      searchIdx = -1;
+      $("search-count").textContent = "";
+      searchBar.classList.remove("no-hit", "regex-error");
+      return;
+    }
+    // Match against the renderer's plain text (no DOM), so virtualized chunks stay detached;
+    // the row elements are only class-marked here and attached by revealRow() when focused.
+    const rows = renderer?.rows() ?? [];
+    const count = renderer?.rowCount?.() ?? rows.length;
+    const textAt = renderer?.rowText ? (i) => renderer.rowText(i) : (i) => rows[i]?.textContent ?? "";
+    const { indices, error } = findLogMatches({ count, textAt }, q, { regex: searchRegex });
+    searchError = error ?? "";
+    searchHits = indices.map((i) => rows[i]).filter(Boolean);
     for (const el of searchHits) el.classList.add("search-hit");
     if (keepIndex && prevCurrent && searchHits.includes(prevCurrent)) searchIdx = searchHits.indexOf(prevCurrent);
     else searchIdx = searchHits.length - 1; // start from the newest match
@@ -559,8 +606,9 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   }
   function focusHit(scroll = true) {
     const n = searchHits.length;
-    $("search-count").textContent = n ? `${searchIdx + 1} / ${n}` : "0 件";
+    $("search-count").textContent = searchError || searchCountText(searchIdx, n);
     searchBar.classList.toggle("no-hit", !!searchInput.value && n === 0);
+    searchBar.classList.toggle("regex-error", !!searchError);
     searchHits.forEach((el, i) => el.classList.toggle("search-current", i === searchIdx));
     if (scroll && n) { renderer.revealRow(searchHits[searchIdx]).scrollIntoView({ block: "center" }); updateBacklogUi(); }
   }
@@ -599,8 +647,10 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     $("search-mode-ai").setAttribute("aria-pressed", String(ai));
     $("search-run-ai").hidden = !ai;
     $("search-prev").hidden = $("search-next").hidden = ai;
+    const regexToggle = $("search-regex");
+    if (regexToggle) regexToggle.hidden = ai;
     $("search-count").textContent = "";
-    searchBar.classList.remove("no-hit");
+    searchBar.classList.remove("no-hit", "regex-error");
     if (!ai) runSearch();
     searchInput.focus();
   }
@@ -638,16 +688,25 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     if (e.key === "Enter") { e.preventDefault(); if (semanticSearch) runSemanticSearch(); else moveHit(e.shiftKey ? 1 : -1); }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeSearch(); }
   });
+  $("search-regex")?.addEventListener("click", () => {
+    searchRegex = !searchRegex;
+    $("search-regex").setAttribute("aria-pressed", String(searchRegex));
+    searchBar.classList.toggle("regex", searchRegex);
+    if (!semanticSearch) runSearch();
+    searchInput.focus();
+  });
   $("search-prev").addEventListener("click", () => moveHit(-1));
   $("search-next").addEventListener("click", () => moveHit(1));
   $("search-close").addEventListener("click", closeSearch);
 
   // ---------- zoom (CSS zoom on the stage keeps the game's pixel layout intact)
-  function setZoom(z, { announce = true } = {}) {
+  function setZoom(z, { announce = true, persist = announce } = {}) {
     const wasBottom = !isBacklog();
     zoom = clampZoom(z);
     stage.style.zoom = String(zoom);
     try { win.localStorage?.setItem(ZOOM_STORAGE_KEY, String(zoom)); } catch { /* storage unavailable */ }
+    // v0.1.8 E: ui_state.json keeps the zoom next to the window geometry (merged by the backend).
+    if (persist) { zoomTouched = true; softInvoke("save_ui_state", { state: { zoom } }); }
     sendClientSize();
     if (wasBottom) snapBottom(); else updateBacklogUi();
     if (announce) {
@@ -658,6 +717,10 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     }
   }
   try { setZoom(Number(win.localStorage?.getItem(ZOOM_STORAGE_KEY) ?? 1) || 1, { announce: false }); } catch { setZoom(1, { announce: false }); }
+  // The saved ui_state.json zoom wins over localStorage, unless the player already zoomed meanwhile.
+  softInvoke("get_ui_state", {}).then((saved) => {
+    if (!zoomTouched && typeof saved?.zoom === "number" && Number.isFinite(saved.zoom)) setZoom(saved.zoom, { announce: false });
+  });
 
   function focusInput() { if (!isTextSelected()) input.focus(); }
   function isTextSelected() { const sel = win.getSelection?.(); return !!sel && !sel.isCollapsed && viewport.contains(sel.anchorNode); }
