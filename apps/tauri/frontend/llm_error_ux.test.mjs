@@ -348,6 +348,21 @@ test("saving LLM settings tolerates a missing or failing reset_llm_circuit handl
   assert.ok(!$("ai-drawer").textContent.includes("続けて失敗"));
 });
 
+test("stale in-flight failures from before saving LLM settings do not re-open the circuit", async () => {
+  let resolveStale;
+  const stalePromise = new Promise((resolve) => { resolveStale = resolve; });
+  const { $, panel } = aiPanelHarness((cmd) => (cmd === "translate_text" ? stalePromise : {}));
+  const pending = panel.runAi("subtitle", "translate_text", "translate", { since_line: 0 }, {
+    output: $("ai-subtitle-result"), automatic: true,
+  });
+  await panel.onLlmConfigSaved({ enabled: true, model: "new-model" });
+  resolveStale(circuitOpenOutcome);
+  await pending;
+  assert.deepEqual(panel.llmPauseState(), { circuitPaused: false, offline: false, failures: 0 });
+  assert.ok(!$("ai-drawer").textContent.includes("続けて失敗"));
+  assert.equal($("ai-drawer").querySelectorAll(".llm-error-banner").length, 0);
+});
+
 test("saving LLM settings keeps the manual offline switch", async () => {
   const { $, panel } = aiPanelHarness((cmd) => cmd === "explain_term"
     ? { ok: false, error: "refused", error_detail: { kind: "connection_refused", retryable: true, recovery: "switch_offline",

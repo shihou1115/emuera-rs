@@ -104,6 +104,25 @@ pub fn counts_toward_circuit(kind: LlmErrorKind) -> bool {
         | LlmErrorKind::ServerError | LlmErrorKind::Http)
 }
 
+fn update_circuit_status(status: &mut LlmCircuitStatus, result: Result<(), &UiErrorDetail>) {
+    status.threshold = CIRCUIT_FAILURE_THRESHOLD;
+    match result {
+        Ok(()) => {
+            status.consecutive_failures = 0;
+            status.paused = false;
+            status.last_error = None;
+        }
+        Err(detail) if counts_toward_circuit(detail.kind) => {
+            status.consecutive_failures = status.consecutive_failures.saturating_add(1);
+            status.last_error = Some(detail.clone());
+            if status.consecutive_failures >= CIRCUIT_FAILURE_THRESHOLD {
+                status.paused = true;
+            }
+        }
+        Err(_) => {}
+    }
+}
+
 /// Grouped LLM warnings for the debug window.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WarningSummary {
@@ -600,9 +619,15 @@ pub struct AiHub {
     danbooru_lock: Mutex<()>,
     /// Cancel flag of the running bulk Danbooru prefetch, if one runs.
     danbooru_prefetch: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
-    circuit: Mutex<LlmCircuitStatus>,
+    circuit: Mutex<CircuitState>,
     /// Recent `.llm_mem.json` warnings taken from the game process (newest last).
     runtime_warnings: Mutex<VecDeque<UiMessage>>,
+}
+
+#[derive(Default)]
+struct CircuitState {
+    status: LlmCircuitStatus,
+    generation: u64,
 }
 
 const MAX_TRACES: usize = 50;
@@ -1009,40 +1034,40 @@ impl AiHub {
     }
 
     pub fn circuit_status(&self) -> LlmCircuitStatus {
-        self.circuit.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.circuit.lock().unwrap_or_else(|e| e.into_inner()).status.clone()
     }
 
     pub fn circuit_paused(&self) -> bool {
-        self.circuit.lock().unwrap_or_else(|e| e.into_inner()).paused
+        self.circuit.lock().unwrap_or_else(|e| e.into_inner()).status.paused
     }
 
-    /// Closes the breaker so background requests resume.
+    pub fn circuit_generation(&self) -> u64 {
+        self.circuit.lock().unwrap_or_else(|e| e.into_inner()).generation
+    }
+
+    /// Closes the consecutive-failure circuit breaker so background requests resume, advancing its
+    /// generation so stale in-flight outcomes started before reset cannot re-open it.
     pub fn reset_circuit(&self) -> LlmCircuitStatus {
         let mut circuit = self.circuit.lock().unwrap_or_else(|e| e.into_inner());
-        *circuit = LlmCircuitStatus { threshold: CIRCUIT_FAILURE_THRESHOLD, ..LlmCircuitStatus::default() };
-        circuit.clone()
+        circuit.generation = circuit.generation.wrapping_add(1);
+        circuit.status = LlmCircuitStatus { threshold: CIRCUIT_FAILURE_THRESHOLD, ..LlmCircuitStatus::default() };
+        circuit.status.clone()
     }
 
     /// Records the result of an LLM request: a success closes the breaker, a transient/offline
     /// failure counts toward it, other failures (bad config, schema errors, …) leave it as is.
     pub fn record_circuit(&self, result: Result<(), &UiErrorDetail>) {
         let mut circuit = self.circuit.lock().unwrap_or_else(|e| e.into_inner());
-        circuit.threshold = CIRCUIT_FAILURE_THRESHOLD;
-        match result {
-            Ok(()) => {
-                circuit.consecutive_failures = 0;
-                circuit.paused = false;
-                circuit.last_error = None;
-            }
-            Err(detail) if counts_toward_circuit(detail.kind) => {
-                circuit.consecutive_failures = circuit.consecutive_failures.saturating_add(1);
-                circuit.last_error = Some(detail.clone());
-                if circuit.consecutive_failures >= CIRCUIT_FAILURE_THRESHOLD {
-                    circuit.paused = true;
-                }
-            }
-            Err(_) => {}
+        update_circuit_status(&mut circuit.status, result);
+    }
+
+    /// Like [`Self::record_circuit`], ignoring outcomes whose request began before a circuit reset.
+    pub fn record_circuit_for_generation(&self, expected_generation: u64, result: Result<(), &UiErrorDetail>) {
+        let mut circuit = self.circuit.lock().unwrap_or_else(|e| e.into_inner());
+        if circuit.generation != expected_generation {
+            return;
         }
+        update_circuit_status(&mut circuit.status, result);
     }
 
     /// Keeps `.llm_mem.json` warnings taken from the game process for the warning summary.
@@ -1118,13 +1143,20 @@ impl AiHub {
         let Some((cancel, _registered)) = self.register(spec.id) else {
             return outcome.fail(DUPLICATE_REQUEST);
         };
+        let circuit_gen = self.circuit_generation();
         let started = Instant::now();
         let result = async {
             let _permit = self.scheduler.acquire(config.is_loopback(), spec.priority, Some(&cancel), spec.preemptible).await?;
             let client = LlmClient::new(config.clone())?.with_remote_confirmation();
             let request = ChatRequest::new(vec![ChatMessage::system(system), ChatMessage::user(bounded_context)]);
             let result = run(client, request, cancel.clone()).await;
-            if cancel.error() == Some(LlmError::Cancelled) { return Err(InferError::from(LlmError::Cancelled)); }
+            if cancel.error() == Some(LlmError::Cancelled) {
+                let warnings = match result {
+                    Ok(inference) => inference.warnings,
+                    Err(err) => err.warnings,
+                };
+                return Err(InferError::with_warnings(LlmError::Cancelled, warnings));
+            }
             result
         }.await;
         let mut trace = LlmTraceEntry {
@@ -1149,7 +1181,7 @@ impl AiHub {
                 outcome.warnings.extend(result.warnings.iter().map(|w| redact_message(llm_warning_message(w), &redact)));
                 outcome.ok = true;
                 outcome.data = Some(result.data);
-                self.record_circuit(Ok(()));
+                self.record_circuit_for_generation(circuit_gen, Ok(()));
             }
             Err(InferError { error, warnings }) => {
                 // Warnings raised before the failure (e.g. a response_format fallback) stay visible.
@@ -1164,7 +1196,7 @@ impl AiHub {
                     }
                     error => {
                         let detail = redact_detail(classify_llm_error(&error), &redact);
-                        self.record_circuit(Err(&detail));
+                        self.record_circuit_for_generation(circuit_gen, Err(&detail));
                         trace.error = Some(masked(&error.to_string()));
                         trace.error_detail = Some(detail.clone());
                         outcome.error.clone_from(&trace.error);
@@ -2082,5 +2114,51 @@ mod tests {
         assert_eq!(summary.groups.len(), 3);
         assert!(summary.groups.iter().any(|g| g.source == "llm_memory" && g.count == 2));
         assert!(summary.groups.iter().any(|g| g.level == "Error" && g.count == MAX_TRACES));
+    }
+
+    #[test]
+    fn stale_circuit_generation_is_ignored_after_reset() {
+        let hub = AiHub::default();
+        let stale_gen = hub.circuit_generation();
+        hub.record_circuit_for_generation(stale_gen, Err(&detail(LlmErrorKind::Timeout)));
+        assert_eq!(hub.circuit_status().consecutive_failures, 1);
+
+        let reset = hub.reset_circuit();
+        assert_eq!(reset.consecutive_failures, 0);
+        let active_gen = hub.circuit_generation();
+        assert_ne!(active_gen, stale_gen);
+
+        for _ in 0..CIRCUIT_FAILURE_THRESHOLD {
+            hub.record_circuit_for_generation(stale_gen, Err(&detail(LlmErrorKind::ServerError)));
+        }
+        assert_eq!(hub.circuit_status().consecutive_failures, 0, "stale failures must not affect reset circuit");
+        assert!(!hub.circuit_paused());
+
+        hub.record_circuit_for_generation(active_gen, Err(&detail(LlmErrorKind::ServerError)));
+        assert_eq!(hub.circuit_status().consecutive_failures, 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_infer_preserves_warnings_in_outcome_and_trace() {
+        let hub = AiHub::default();
+        let config = LlmConfig { enabled: true, ..LlmConfig::default() };
+        let request = AiRequest {
+            config: &config, feature: "draft_key_macro", id: "cancelled-fallback", epoch: 0, allow_remote: false,
+            confirm_token: None, context: "text", redact: &[], priority: LlmPriority::High, preemptible: false,
+        };
+        let outcome = hub.infer(&request, "draft", |_client, _req, cancel| async move {
+            cancel.cancel();
+            let warnings = vec![LlmWarning::new(
+                emuera_llm::LlmWarningKind::ResponseFormatFallback,
+                "fallback before cancel",
+            )];
+            Err::<Inference<serde_json::Value>, _>(InferError::with_warnings(LlmError::Http("aborted".into()), warnings))
+        }).await;
+        assert!(outcome.cancelled);
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(outcome.warnings[0].code, "llm.warning.response_format_fallback");
+        let trace = hub.traces().pop().expect("cancelled trace is recorded");
+        assert_eq!(trace.warnings.len(), 1);
+        assert_eq!(trace.warnings[0].code, "llm.warning.response_format_fallback");
     }
 }
