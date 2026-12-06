@@ -218,7 +218,7 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard
 
   // 警告サマリー: 同じ警告をまとめて件数を表示し、AI 解説（UI 言語）とパッチのコピーを 1 クリックで行う。
   const summaryRows = el(doc, "ul", { class: "ai-details warning-summary", role: "status" });
-  const summaryStatus = el(doc, "p", { role: "status" });
+  const summaryStatus = el(doc, "p", { class: "warning-summary-status", role: "status" });
   const explainGroup = (group, out) => guard(async () => {
     out.replaceChildren(el(doc, "p", { text: "AI 解説を取得中…" }));
     const result = await requestAi("explain_diagnostic",

@@ -19,7 +19,8 @@ use tauri::{
 pub const MENU_EVENT: &str = "menu-action";
 
 /// Languages currently offered in the native Settings → Language submenu.
-pub const ENABLED_MENU_LANGS: &[UiLang] = &[UiLang::En, UiLang::Ja];
+pub const ENABLED_MENU_LANGS: &[UiLang] =
+    &[UiLang::En, UiLang::Ja, UiLang::ZhCn, UiLang::ZhTw, UiLang::Ko];
 
 /// Supported UI languages for the native menu and localization tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -607,7 +608,10 @@ mod tests {
 
         assert_eq!(menu_ids.len(), 5);
         assert_eq!(native_labels.len(), 5);
-        assert_eq!(ENABLED_MENU_LANGS, &[UiLang::En, UiLang::Ja]);
+        assert_eq!(
+            ENABLED_MENU_LANGS,
+            &[UiLang::En, UiLang::Ja, UiLang::ZhCn, UiLang::ZhTw, UiLang::Ko]
+        );
     }
 
     #[test]

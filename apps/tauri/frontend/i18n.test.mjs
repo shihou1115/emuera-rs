@@ -6,6 +6,8 @@ import {
   ALL_LANGUAGES,
   LANGUAGES,
   LANG_STORAGE_KEY,
+  LANGUAGE_PICKER_PROMPT,
+  LANGUAGE_PICKER_TITLE,
   askLanguage,
   compileDictionary,
   createDomLocalizer,
@@ -19,6 +21,9 @@ import {
   translateWith,
 } from "./i18n.mjs";
 import { EN } from "./i18n-en.mjs";
+import { KO } from "./i18n-ko.mjs";
+import { ZH_CN } from "./i18n-zh-cn.mjs";
+import { ZH_TW } from "./i18n-zh-tw.mjs";
 
 const en = compileDictionary(EN);
 
@@ -68,7 +73,7 @@ test("saved and suggested language", () => {
 });
 
 test("matchSupportedLanguage covers all 5 languages and available fallbacks", () => {
-  assert.deepEqual(LANGUAGES, ["ja", "en"]);
+  assert.deepEqual(LANGUAGES, ["ja", "en", "zh-CN", "zh-TW", "ko"]);
   assert.deepEqual(ALL_LANGUAGES, ["ja", "en", "zh-CN", "zh-TW", "ko"]);
 
   // 5-language available list
@@ -91,12 +96,15 @@ test("matchSupportedLanguage covers all 5 languages and available fallbacks", ()
   assert.equal(matchSupportedLanguage(["fr-FR", "ko-KR"], ALL_LANGUAGES), "ko");
   assert.equal(matchSupportedLanguage([], ALL_LANGUAGES), "en");
 
-  // 2-language default available list (ja, en)
-  assert.equal(matchSupportedLanguage(["zh-CN"]), "en");
-  assert.equal(matchSupportedLanguage(["zh-TW"]), "en");
-  assert.equal(matchSupportedLanguage(["ko-KR"]), "en");
-  assert.equal(matchSupportedLanguage(["zh-TW", "ja-JP"]), "ja");
+  // The default available list is all 5 languages now.
+  assert.equal(matchSupportedLanguage(["zh-CN"]), "zh-CN");
+  assert.equal(matchSupportedLanguage(["zh-TW"]), "zh-TW");
+  assert.equal(matchSupportedLanguage(["ko-KR"]), "ko");
+  assert.equal(matchSupportedLanguage(["zh-TW", "ja-JP"]), "zh-TW");
   assert.equal(matchSupportedLanguage(["ja-JP"]), "ja");
+  // A 2-language list (ja, en) still falls back to English.
+  assert.equal(matchSupportedLanguage(["zh-CN"], ["ja", "en"]), "en");
+  assert.equal(matchSupportedLanguage(["ko-KR"], ["ja", "en"]), "en");
 
   // Fallback to available[0] when "en" is not in available
   assert.equal(matchSupportedLanguage(["fr-FR"], ["ja", "ko"]), "ja");
@@ -245,11 +253,12 @@ test("switching en -> registered test dictionary -> ja restores originals and in
     assert.equal(button.getAttribute("title"), "閉じる (Esc)");
     assert.equal(extraLabel.nodeValue, "未翻訳テスト語");
   } finally {
-    registerDictionary("zh-CN", null);
+    // Put the bundled Simplified Chinese dictionary back for the other tests.
+    registerDictionary("zh-CN", ZH_CN);
   }
 });
 
-test("askLanguage builds buttons for active LANGUAGES and resolves chosen language", async () => {
+test("askLanguage shows all 5 languages, focuses the suggested one and resolves the choice", async () => {
   const store = new Map();
   const win = {
     localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
@@ -260,14 +269,152 @@ test("askLanguage builds buttons for active LANGUAGES and resolves chosen langua
   const overlay = doc.body.childNodes[0];
   const box = overlay.childNodes[0];
   const foot = box.childNodes[2];
-  assert.equal(foot.childNodes.length, LANGUAGES.length);
-  assert.deepEqual(foot.childNodes.map((b) => b.textContent), ["日本語", "English"]);
+  assert.equal(foot.childNodes.length, 5);
+  assert.deepEqual(foot.childNodes.map((b) => b.textContent), ["日本語", "English", "简体中文", "繁體中文", "한국어"]);
+  assert.deepEqual(foot.childNodes.map((b) => b.dataset.lang), ["ja", "en", "zh-CN", "zh-TW", "ko"]);
   assert.equal(foot.childNodes[1].className, "primary");
   assert.equal(foot.childNodes[1].focused, true);
+  assert.equal(foot.childNodes.filter((b) => b.className === "primary").length, 1);
+  assert.match(foot.className, /language-picker-choices/);
+  // The instructions speak every language, since none has been chosen yet.
+  const body = box.childNodes[1];
+  assert.deepEqual(body.textContent.split("\n"), LANGUAGE_PICKER_PROMPT);
+  for (const sample of ["表示言語", "interface language", "界面语言", "介面語言", "인터페이스 언어"]) {
+    assert.ok(body.textContent.includes(sample), sample);
+  }
+  assert.equal(box.childNodes[0].textContent, LANGUAGE_PICKER_TITLE);
 
   foot.childNodes[0].click();
   const chosen = await promise;
   assert.equal(chosen, "ja");
   assert.equal(store.get(LANG_STORAGE_KEY), "ja");
   assert.equal(doc.body.childNodes.length, 0);
+});
+
+test("askLanguage picks a Chinese or Korean suggestion from the system language", async () => {
+  for (const [system, expected] of [["zh-TW", "zh-TW"], ["zh-Hans-CN", "zh-CN"], ["ko-KR", "ko"]]) {
+    const store = new Map();
+    const win = {
+      localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+      navigator: { languages: [system] },
+    };
+    const { doc } = miniDom(win);
+    const promise = askLanguage(doc);
+    const foot = doc.body.childNodes[0].childNodes[0].childNodes[2];
+    const suggested = foot.childNodes.find((b) => b.className === "primary");
+    assert.equal(suggested.dataset.lang, expected, system);
+    assert.equal(suggested.focused, true);
+    suggested.click();
+    assert.equal(await promise, expected);
+    assert.equal(store.get(LANG_STORAGE_KEY), expected);
+    assert.equal(savedLanguage(win), expected);
+  }
+});
+
+const TRANSLATIONS = { en: EN, "zh-CN": ZH_CN, "zh-TW": ZH_TW, ko: KO };
+const holes = (s) => (s.match(/\{\d+\}/g) ?? []).sort().join();
+
+test("all 4 translation dictionaries share exactly the same keys", () => {
+  const keys = Object.keys(EN).sort();
+  assert.ok(keys.length > 700, `EN has ${keys.length} keys`);
+  for (const [lang, dict] of Object.entries(TRANSLATIONS)) {
+    const own = Object.keys(dict).sort();
+    assert.deepEqual(own.filter((k) => !Object.hasOwn(EN, k)), [], `${lang}: keys not in EN`);
+    assert.deepEqual(keys.filter((k) => !Object.hasOwn(dict, k)), [], `${lang}: keys missing`);
+    assert.equal(own.length, keys.length, lang);
+  }
+});
+
+test("every key keeps exactly its {n} placeholders in all 4 dictionaries", () => {
+  for (const [lang, dict] of Object.entries(TRANSLATIONS)) {
+    for (const [ja, value] of Object.entries(dict)) assert.equal(holes(value), holes(ja), `${lang}: ${ja} => ${value}`);
+  }
+});
+
+test("translations are non-empty and the CJK dictionaries really translate", () => {
+  const kana = /[\u3040-\u30ff]/;
+  for (const [lang, dict] of Object.entries(TRANSLATIONS)) {
+    let translated = 0;
+    for (const [ja, value] of Object.entries(dict)) {
+      assert.equal(typeof value, "string", `${lang}: ${ja}`);
+      assert.ok(value.trim().length > 0, `${lang}: empty translation for ${ja}`);
+      if (value !== ja) translated++;
+      // No Japanese kana left in a translation (the Japanese bullet "・" is punctuation, not kana).
+      if (lang !== "en") assert.ok(!kana.test(value.replace(/[・ー]/g, "")), `${lang}: kana left in ${ja} => ${value}`);
+    }
+    // Proper nouns ("GitHub", "JSON") and kanji words shared with Chinese may stay identical; nearly all must differ.
+    const ratio = translated / Object.keys(dict).length;
+    assert.ok(ratio > 0.95, `${lang}: only ${(ratio * 100).toFixed(1)}% translated`);
+  }
+});
+
+test("Wave 2 error UX and bundled-demo strings are translated in every language", () => {
+  const samples = [
+    "デモを遊ぶ（喫茶ひだまり）",
+    "同梱のデモバリアント（喫茶ひだまり）を開きます",
+    "同梱デモが見つかりませんでした。",
+    "再試行",
+    "字幕を再開",
+    "警告サマリー",
+    "リクエストがタイムアウトしました: {0}",
+    "LLM への接続に {0} 回続けて失敗したため、リアルタイム字幕を一時停止しました。",
+  ];
+  for (const [lang, dict] of Object.entries(TRANSLATIONS)) {
+    for (const ja of samples) assert.ok(Object.hasOwn(dict, ja) && dict[ja] !== ja, `${lang}: ${ja}`);
+  }
+  assert.equal(EN["デモを遊ぶ（喫茶ひだまり）"], "Play Demo (Cafe Hidamari)");
+  const ko = compileDictionary(KO);
+  assert.equal(translateWith(ko, "警告 3 件（2 種類）"), "경고 3건 (2종류)");
+  assert.equal(translateWith(ko, "⚠ 再試行 ×2"), "⚠ 다시 시도 ×2");
+  const tw = compileDictionary(ZH_TW);
+  assert.equal(translateWith(tw, "LLM への接続に 3 回続けて失敗したため、リアルタイム字幕を一時停止しました。"), "連線 LLM 連續失敗 3 次，已暫停即時字幕。");
+});
+
+test("every static Japanese text of index.html is translated in all 4 dictionaries", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8").replace(/<!--[\s\S]*?-->/g, "");
+  const jp = /[\u3040-\u30ff\u4e00-\u9fff]/;
+  const texts = [...html.matchAll(/>([^<>]+)</g)].map((m) => m[1].trim())
+    .concat([...html.matchAll(/(?:title|placeholder|aria-label)="([^"]*)"/g)].map((m) => m[1]));
+  for (const [lang, dict] of Object.entries(TRANSLATIONS)) {
+    const compiled = compileDictionary(dict);
+    for (const text of texts.filter((s) => jp.test(s))) {
+      assert.ok(Object.hasOwn(dict, text) || translateWith(compiled, text) !== text, `${lang}: ${text}`);
+    }
+  }
+});
+
+test("the localizer round-trips ja -> en -> zh-CN -> zh-TW -> ko -> ja", () => {
+  const { doc, el, text } = miniDom();
+  const button = doc.body.appendChild(el("button"));
+  const label = button.appendChild(text("閉じる"));
+  button.setAttribute("title", "閉じる (Esc)");
+  const status = doc.body.appendChild(el("span")).appendChild(text("警告 3 件（2 種類）"));
+  const game = doc.body.appendChild(el("div", "console-viewport"));
+  const gameLine = game.appendChild(el("div")).appendChild(text("閉じる"));
+
+  const loc = createDomLocalizer(doc, "ja");
+  const seen = { ja: [label.nodeValue, button.getAttribute("title"), status.nodeValue] };
+  assert.deepEqual(seen.ja, ["閉じる", "閉じる (Esc)", "警告 3 件（2 種類）"]);
+  for (const lang of ["en", "zh-CN", "zh-TW", "ko"]) {
+    loc.setLanguage(lang);
+    const compiled = compileDictionary(TRANSLATIONS[lang]);
+    assert.equal(currentLanguage(), lang);
+    assert.equal(doc.documentElement.lang, lang);
+    assert.equal(label.nodeValue, translateWith(compiled, "閉じる"), lang);
+    assert.equal(button.getAttribute("title"), translateWith(compiled, "閉じる (Esc)"), lang);
+    assert.equal(status.nodeValue, translateWith(compiled, "警告 3 件（2 種類）"), lang);
+    assert.notEqual(label.nodeValue, "閉じる", lang);
+    assert.notEqual(status.nodeValue, "警告 3 件（2 種類）", lang);
+    assert.equal(gameLine.nodeValue, "閉じる", `${lang}: game output untouched`);
+    seen[lang] = [label.nodeValue, button.getAttribute("title"), status.nodeValue];
+    assert.equal(t("閉じる"), label.nodeValue);
+  }
+  // Each language shows its own text (no stale text left from the previous one).
+  assert.equal(new Set(Object.values(seen).map((v) => v.join("|"))).size, 5);
+  assert.equal(seen["zh-CN"][2], "警告 3 条（2 种）");
+  assert.equal(seen["zh-TW"][2], "警告 3 筆（2 種）");
+  assert.equal(seen.ko[2], "경고 3건 (2종류)");
+  loc.setLanguage("ja");
+  assert.equal(currentLanguage(), "ja");
+  assert.deepEqual([label.nodeValue, button.getAttribute("title"), status.nodeValue], seen.ja);
 });

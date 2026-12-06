@@ -63,7 +63,7 @@ fn parse_json(text: &str) -> Result<Value, serde_json::Error> {
 impl LlmClient {
     pub async fn chat_json<T, V>(
         &self,
-        mut request: ChatRequest,
+        request: ChatRequest,
         validator: V,
         cancel: Option<&CancelToken>,
     ) -> Result<StructuredResponse<T>, LlmError>
@@ -71,10 +71,26 @@ impl LlmClient {
         T: DeserializeOwned,
         V: Fn(&Value) -> Result<(), String>,
     {
+        let mut warnings = Vec::new();
+        self.chat_json_collecting_warnings(request, validator, cancel, &mut warnings).await
+    }
+
+    /// Like [`Self::chat_json`], but also pushes every warning into `warnings` as it is raised, so
+    /// callers keep them (e.g. a `response_format` fallback) when the request ultimately fails.
+    /// On success the returned [`StructuredResponse::warnings`] holds the same (deduplicated) list.
+    pub async fn chat_json_collecting_warnings<T, V>(
+        &self,
+        mut request: ChatRequest,
+        validator: V,
+        cancel: Option<&CancelToken>,
+        warnings: &mut Vec<LlmWarning>,
+    ) -> Result<StructuredResponse<T>, LlmError>
+    where
+        T: DeserializeOwned,
+        V: Fn(&Value) -> Result<(), String>,
+    {
         let started = Instant::now();
-        let first = self.chat_with_warnings(request.clone(), cancel).await?;
-        let mut warnings = first.warnings;
-        let mut response = first.response;
+        let mut response = self.chat_collecting_warnings(request.clone(), cancel, warnings).await?;
         let validate = |raw: &str| {
             let json = parse_json(raw).map_err(|e| e.to_string())?;
             validator(&json)?;
@@ -92,14 +108,13 @@ impl LlmClient {
                 request.messages.push(ChatMessage::user(format!(
                     "Return only valid JSON matching the requested schema. Correct this error: {error}"
                 )));
-                let repaired = self.chat_with_warnings(request, cancel).await?;
-                warnings.extend(repaired.warnings);
-                response = repaired.response;
+                response = self.chat_collecting_warnings(request, cancel, warnings).await?;
                 let (value, json) = validate(&response.content).map_err(LlmError::ValidationFailed)?;
                 (value, json, 1)
             }
         };
         warnings.dedup();
+        let warnings = warnings.clone();
         Ok(StructuredResponse {
             value,
             raw: response.content,

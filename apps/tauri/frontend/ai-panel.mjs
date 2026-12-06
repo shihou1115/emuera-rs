@@ -523,12 +523,26 @@ export function createAiPanel({
       if (drawer.classList.contains("hidden")) openAiTab();
       else drawer.classList.add("hidden");
     },
+    /**
+     * New LLM settings: forget the circuit breaker's failure streak (the old endpoint's failures say
+     * nothing about the new one) and the stale error banner. The manual offline switch is kept.
+     * Returns a promise that settles once the backend circuit has been reset (errors are ignored).
+     */
     onLlmConfigSaved(config) {
       ++subtitleToggleVersion;
       aiConfig = config;
       lastSubtitleAttempt = null;
+      circuitPaused = false;
+      circuitFailures = 0;
+      errorHost.replaceChildren();
+      drawCircuit();
+      let reset;
+      try { reset = Promise.resolve(invoke?.("reset_llm_circuit", {})); }
+      catch (e) { reset = Promise.reject(e); }
+      const done = reset.catch(() => { /* no backend handler (tests / older builds): nothing to reset */ });
       syncAiState();
       refreshLlmStatus();
+      return done;
     },
     cancelBeforeInput() {
       cancelAi("subtitle");
