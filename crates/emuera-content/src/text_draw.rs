@@ -19,6 +19,15 @@ const FALLBACK_FAMILIES: &[&str] = &[
     "\u{FF2D}\u{30B9} \u{30B4}\u{30B7}\u{30C3}\u{30AF}", // ＭＳ ゴシック
     "Meiryo",
     "Yu Gothic",
+    // Japanese fonts common on Linux, ahead of the Latin-only ones below.
+    "Noto Sans CJK JP",
+    "Noto Sans JP",
+    "Source Han Sans JP",
+    "IPAexGothic",
+    "IPAGothic",
+    "VL Gothic",
+    "TakaoGothic",
+    "Droid Sans Fallback",
     "Arial",
     "DejaVu Sans",
 ];
@@ -48,7 +57,7 @@ impl FontStore {
     /// `C:\Windows\Fonts`; on non-Windows `/usr/share/fonts` recursively), matching the family name
     /// (name id 1) or full name (name id 4) of every face (TTC collections: every face index, use
     /// `ttf_parser::fonts_in_collection`). If nothing matches, fall back to the first of
-    /// ["MS Gothic", "ＭＳ ゴシック", "Meiryo", "Yu Gothic", "Arial", "DejaVu Sans"] that resolves,
+    /// `FALLBACK_FAMILIES` (Windows Japanese fonts, Linux Japanese fonts, then Arial / DejaVu Sans) that resolves,
     /// then any font found. The name index is built lazily once (scan files, parse only the name
     /// table), and loaded fonts are cached by (path, face index) in `Arc<FontVec>`. Returns None
     /// only when no font file exists at all.

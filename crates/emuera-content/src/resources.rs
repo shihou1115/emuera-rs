@@ -522,8 +522,8 @@ impl ContentStore {
     }
 
     pub fn load_contents(&mut self, game_dir: impl AsRef<Path>, _config: &Config, diag: &mut DiagnosticSink) -> Result<(), EmueraError> {
-        self.fonts = crate::FontStore::new(Some(game_dir.as_ref().join("font")));
-        let root = game_dir.as_ref().join("resources");
+        self.fonts = crate::FontStore::new(Some(emuera_core::ci_join(game_dir.as_ref(), "font")));
+        let root = emuera_core::ci_join(game_dir.as_ref(), "resources");
         if !root.try_exists()? {
             return Ok(());
         }

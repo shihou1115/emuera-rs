@@ -440,11 +440,15 @@ pub fn build_instruction_arg(
     }
     match code.arg_kind() {
         ArgKind::Void => {
+            // Emuera's VOID_ArgumentBuilder: arguments after a statement that takes none are a
+            // level-1 warning (ArgIsNotRequired) and ignored, not an error.
+            // (emuera-rs's own LLM statements keep rejecting them)
             let wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
             if !wc.eol() {
-                return Err(EmueraError::code(format!(
-                    "{fn_name}に余分な引数が指定されています"
-                )));
+                if code.is_llm_opt_in() {
+                    return Err(EmueraError::code(format!("{fn_name}に余分な引数が指定されています")));
+                }
+                ctx.diag.warn("引数は不要です", ctx.position.map(PositionRef::to_owned), WarningLevel::Warn);
             }
             Ok(InstructionArg::Void)
         }
@@ -1043,15 +1047,14 @@ pub fn build_instruction_arg(
         ArgKind::SpHtmlTagSplit => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
             let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
-            check_len_range(&args, 2, 3, fn_name)?;
+            // Emuera's SP_HTMLSPLIT: only the text is required; the pieces go to RESULTS and
+            // the count to RESULT when the variables are omitted.
+            check_len_range(&args, 1, 3, fn_name)?;
             let src = require_str_at(&args, 0, fn_name)?;
-            let dst = expect_writable_var(
-                require_arg_at(&args, 1, fn_name)?,
-                true,
-                Some(ValueType::Str),
-                "HTML_TAGSPLITの出力先変数",
-                ctx,
-            )?;
+            let dst = match args.get(1).and_then(|a| a.as_ref()) {
+                Some(e) => Some(expect_writable_var(e.clone(), true, Some(ValueType::Str), "HTML_TAGSPLITの出力先変数", ctx)?),
+                None => None,
+            };
             let count_var = match args.get(2).and_then(|a| a.as_ref()) {
                 Some(e) => Some(expect_writable_var(
                     e.clone(),

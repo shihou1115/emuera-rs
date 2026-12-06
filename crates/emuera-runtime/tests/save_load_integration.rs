@@ -17,7 +17,7 @@ impl TempDir {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
-            let path = PathBuf::from(r"E:\AI_temp").join(format!(
+            let path = std::env::temp_dir().join(format!(
                 "emuera-save-integration-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)

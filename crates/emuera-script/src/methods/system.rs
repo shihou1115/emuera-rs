@@ -239,7 +239,7 @@ fn resolve_text_file_path(
         ));
     };
     let dir = if force_savdir || ctx.config.use_save_folder {
-        game_dir.join("sav")
+        emuera_core::ci_join(game_dir, "sav")
     } else {
         game_dir.to_path_buf()
     };

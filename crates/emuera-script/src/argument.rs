@@ -197,7 +197,8 @@ pub struct SplitArg {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HtmlTagSplitArg {
     pub src: Expr,
-    pub dst: VariableRef,
+    /// `None`: RESULTS, as in Emuera when the second argument is omitted.
+    pub dst: Option<VariableRef>,
     pub count_var: Option<VariableRef>,
 }
 

@@ -1818,6 +1818,8 @@ WAIT"#,
         socket.write_all(resp.as_bytes()).await.unwrap();
     }
 
+    // Self-update replaces the Windows build only (`can_self_update` is false elsewhere).
+    #[cfg(windows)]
     #[tokio::test]
     async fn updater_manual_check_sha256_redirect_replace_and_cleanup() {
         use emuera_tauri::updater::{
