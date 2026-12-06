@@ -23,47 +23,63 @@ fn label(text: &str, shortcut: &str) -> String {
     if shortcut.is_empty() { text.to_owned() } else { format!("{text}\t{shortcut}") }
 }
 
-fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, MenuItem<Wry>)> {
+/// Menu text in the interface language: Japanese (the original), or English when `en`.
+fn menu_text(en: bool, ja: &'static str, english: &'static str) -> &'static str {
+    if en { english } else { ja }
+}
+
+/// Builds the native menu. `lang` is the interface language chosen in the frontend ("ja" / "en");
+/// the frontend sends it with `set_menu_language`, which rebuilds the menu.
+pub fn build_menu(app: &AppHandle, lang: &str) -> tauri::Result<(Menu<Wry>, MenuItem<Wry>)> {
+    let en = lang == "en";
+    let m = |ja: &'static str, english: &'static str| menu_text(en, ja, english);
     let item = |id: &str, text: &str, shortcut: &str| MenuItemBuilder::with_id(id, label(text, shortcut)).build(app);
-    let file = SubmenuBuilder::new(app, "ファイル(&F)")
-        .item(&item("open", "ゲームを開く(&O)…", "Ctrl+O")?)
-        .item(&item("launcher", "最近遊んだゲーム(&L)", "")?)
+    let file = SubmenuBuilder::new(app, m("ファイル(&F)", "&File"))
+        .item(&item("open", m("ゲームを開く(&O)…", "&Open game…"), "Ctrl+O")?)
+        .item(&item("launcher", m("最近遊んだゲーム(&L)", "Recently p&layed"), "")?)
         .separator()
-        .item(&item("title", "タイトルへ戻る(&T)", "Ctrl+T")?)
-        .item(&item("reload", "ERB再読込(&R)", "Ctrl+R")?)
-        .item(&item("reboot", "再起動(&B)", "Ctrl+Shift+R")?)
+        .item(&item("title", m("タイトルへ戻る(&T)", "Return to &title"), "Ctrl+T")?)
+        .item(&item("reload", m("ERB再読込(&R)", "&Reload ERB"), "Ctrl+R")?)
+        .item(&item("reboot", m("再起動(&B)", "Re&boot"), "Ctrl+Shift+R")?)
         .separator()
-        .item(&item("savelog", "ログ保存(&S)", "Ctrl+S")?)
-        .item(&item("cliplog", "ログをクリップボードにコピー(&C)", "")?)
+        .item(&item("savelog", m("ログ保存(&S)", "&Save log"), "Ctrl+S")?)
+        .item(&item("cliplog", m("ログをクリップボードにコピー(&C)", "&Copy log to clipboard"), "")?)
         .separator()
-        .close_window_with_text("終了(&X)")
+        .close_window_with_text(m("終了(&X)", "E&xit"))
         .build()?;
-    let mut groups = SubmenuBuilder::new(app, "マクログループ(&G)");
+    let mut groups = SubmenuBuilder::new(app, m("マクログループ(&G)", "Macro &group"));
     for g in 0..10 {
-        groups = groups.item(&item(&format!("macro-group-{g}"), &format!("グループ {g}"), &format!("Ctrl+{g}"))?);
+        let text = if en { format!("Group {g}") } else { format!("グループ {g}") };
+        groups = groups.item(&item(&format!("macro-group-{g}"), &text, &format!("Ctrl+{g}"))?);
     }
-    let view = SubmenuBuilder::new(app, "表示(&V)")
-        .item(&item("search", "ログを検索(&F)", "Ctrl+F")?)
-        .item(&item("latest", "最新の行へ移動(&E)", "Ctrl+End")?)
-        .item(&item("warnings", "警告・エラー一覧(&W)", "Ctrl+Shift+W")?)
+    let view = SubmenuBuilder::new(app, m("表示(&V)", "&View"))
+        .item(&item("search", m("ログを検索(&F)", "&Find in log"), "Ctrl+F")?)
+        .item(&item("latest", m("最新の行へ移動(&E)", "Go to the lat&est line"), "Ctrl+End")?)
+        .item(&item("warnings", m("警告・エラー一覧(&W)", "&Warnings and errors"), "Ctrl+Shift+W")?)
         .separator()
-        .item(&item("zoom-in", "拡大(&I)", "Ctrl++")?)
-        .item(&item("zoom-out", "縮小(&U)", "Ctrl+-")?)
-        .item(&item("zoom-reset", "等倍に戻す(&Z)", "")?)
+        .item(&item("zoom-in", m("拡大(&I)", "Zoom &in"), "Ctrl++")?)
+        .item(&item("zoom-out", m("縮小(&U)", "Zoom o&ut"), "Ctrl+-")?)
+        .item(&item("zoom-reset", m("等倍に戻す(&Z)", "Reset &zoom"), "")?)
         .separator()
-        .item(&item("ai-drawer", "AI アシストパネル(&A)", "")?)
-        .item(&item("ai-subtitle", "AI ライブ字幕(&L)", "")?)
+        .item(&item("ai-drawer", m("AI アシストパネル(&A)", "&AI assist panel"), "")?)
+        .item(&item("ai-subtitle", m("AI ライブ字幕(&L)", "AI &live subtitles"), "")?)
         .build()?;
-    let settings = SubmenuBuilder::new(app, "設定(&S)")
-        .item(&item("config", "コンフィグ(&C)…", "Ctrl+,")?)
-        .item(&item("macro", "キーボードマクロ(&M)…", "")?)
-        .item(&item("llm", "LLM 接続設定(&L)…", "")?)
+    // The language names are written in their own language, so either can be found.
+    let language = SubmenuBuilder::new(app, m("言語 / Language(&N)", "Language / 言語(&N)"))
+        .item(&item("lang-en", "English", "")?)
+        .item(&item("lang-ja", "日本語", "")?)
+        .build()?;
+    let settings = SubmenuBuilder::new(app, m("設定(&S)", "&Settings"))
+        .item(&item("config", m("コンフィグ(&C)…", "&Configuration…"), "Ctrl+,")?)
+        .item(&item("macro", m("キーボードマクロ(&M)…", "Keyboard &macros…"), "")?)
+        .item(&item("llm", m("LLM 接続設定(&L)…", "&LLM connection…"), "")?)
+        .item(&language)
         .separator()
-        .item(&item("update", "アップデートを確認(&U)…", "")?)
+        .item(&item("update", m("アップデートを確認(&U)…", "Check for &updates…"), "")?)
         .item(&groups.build()?)
         .build()?;
-    let debug_item = MenuItemBuilder::with_id("debug", "デバッグウィンドウ(&D)…").enabled(false).build(app)?;
-    let debug = SubmenuBuilder::new(app, "デバッグ(&D)").item(&debug_item).build()?;
+    let debug_item = MenuItemBuilder::with_id("debug", m("デバッグウィンドウ(&D)…", "&Debug window…")).enabled(false).build(app)?;
+    let debug = SubmenuBuilder::new(app, m("デバッグ(&D)", "&Debug")).item(&debug_item).build()?;
     let menu = MenuBuilder::new(app).items(&[&file, &view, &settings, &debug]).build()?;
     Ok((menu, debug_item))
 }
@@ -91,7 +107,7 @@ pub fn run() {
             );
             app.manage(SessionHost::new_with_ai(args, ai_cfg.enabled, ai_cfg.comfyui.enabled));
             if let Some(window) = app.get_webview_window("main") {
-                let (menu, debug_item) = build_menu(&handle)?;
+                let (menu, debug_item) = build_menu(&handle, "ja")?;
                 window.set_menu(menu)?;
                 let ui = app.state::<UiState>();
                 if let Ok(mut slot) = ui.debug_item.lock() {
@@ -186,6 +202,7 @@ pub fn run() {
             resolve_game_dir,
             get_ui_env,
             sync_menu,
+            set_menu_language,
             get_llm_config,
             save_llm_config,
             resolve_async_llm,

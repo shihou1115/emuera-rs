@@ -246,6 +246,30 @@ pub async fn sync_menu(window: Window, ui: State<'_, UiState>, visible: bool, de
     Ok(())
 }
 
+/// Rebuilds the native menu in the interface language ("ja" / "en"), keeping whether it is shown
+/// and whether the debug window item is enabled.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_menu_language(app: AppHandle, window: Window, ui: State<'_, UiState>, lang: String) -> SessionResult<()> {
+    let visible = window.is_menu_visible().unwrap_or(true);
+    let debug_enabled = ui
+        .debug_item
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(|item| item.is_enabled().ok()))
+        .unwrap_or(false);
+    let Ok((menu, debug_item)) = crate::build_menu(&app, &lang) else { return Ok(()) };
+    let _ = debug_item.set_enabled(debug_enabled);
+    if window.set_menu(menu).is_ok() {
+        if !visible {
+            let _ = window.hide_menu();
+        }
+        if let Ok(mut slot) = ui.debug_item.lock() {
+            *slot = Some(debug_item);
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn submit_text_input(window: Window, host: State<'_, SessionHost>, text: String, mes_skip: Option<bool>, by_mouse: Option<bool>) -> SessionResult<StepBatch> {
     let batch = host.call(move |s| Ok(s.submit_text_input(text, mes_skip.unwrap_or_default(), by_mouse.unwrap_or_default())))?;
