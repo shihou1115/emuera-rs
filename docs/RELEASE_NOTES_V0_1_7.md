@@ -15,7 +15,7 @@
 ### 同梱デモ『喫茶ひだまり』（`examples/llm-demo`）の刷新
 - キャラクター別の見た目タグ（`CSTR:画像性別/画像外見/画像服装`）を `#LLM_EXPOSE` で公開し、`[112]` 場面挿絵で直近の会話と関係性を踏まえたプロンプトを生成（蓮は `1boy`、灯・詩織は `1girl`）
 - `HTML_PRINT_ISLAND` のステータス帯、`<div>` の顔ぶれカード（`TOOLTIP_CUSTOM` / `TOOLTIP_FORMAT` のツールチップ付き）、`[121]`〜`[123]` による相手の直接選択を追加
-- `[109]` の AI 診断（`LLM_READY()` / `LLM_IMAGE_READY()` / `LLM_LAST_ERROR()`）と、LLM / ComfyUI が使えないときの定型返答へのフォールバックを整備、README に英語のクイックガイドを追加
+- `[109]` の AI 診断（`LLM_READY()` / `LLM_IMAGE_READY()` / `LLM_LAST_ERROR()`）と、LLM 未接続時の定型返答・固定タグへのフォールバックおよび ComfyUI 無効時の設定案内・基本プロンプト例表示を整備、README に英語のクイックガイドを追加
 - ランチャーに「デモを遊ぶ（喫茶ひだまり）」ボタンを追加し、リリース版にデモを同梱
 
 ### EM+EE 互換性の仕上げ

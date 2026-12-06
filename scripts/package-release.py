@@ -49,6 +49,10 @@ ROOT_DOCS = (
     ("docs/LLM_GUIDE.md", "LLM_GUIDE.md"),
     ("docs/COMFYUI_GUIDE.md", "COMFYUI_GUIDE.md"),
 )
+ARCHIVE_LINK_REWRITES = (
+    ("docs/LLM_GUIDE.md", "LLM_GUIDE.md"),
+    ("docs/COMFYUI_GUIDE.md", "COMFYUI_GUIDE.md"),
+)
 BINARIES = ("emuera-tauri", "emuera-cli")
 PLATFORMS = {
     "windows": {"suffix": "windows-x64", "exe": ".exe", "archive": ".zip"},
@@ -167,6 +171,11 @@ def stage(files: list[tuple[Path, str]], stage_dir: Path) -> None:
         dst = stage_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
+        if rel in ("README.md", "README.ja.md"):
+            text = dst.read_text(encoding="utf-8")
+            for old, new in ARCHIVE_LINK_REWRITES:
+                text = text.replace(old, new)
+            dst.write_text(text, encoding="utf-8", newline="\n")
         if Path(rel).name in BINARIES:
             dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
