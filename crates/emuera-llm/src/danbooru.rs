@@ -658,6 +658,7 @@ mod tests {
         let t = DanbooruTranslation {
             romaji: "jakku_furosuto".into(), english: "Jack Frost".into(),
             tags: vec!["jack_frost_(megami_tensei)".into(), "jack_frost".into()], copyright: "megami_tensei".into(),
+            ..Default::default()
         };
         assert_eq!(t.queries(), [
             ("jack_frost_(megami_tensei)".to_owned(), true), ("jack_frost".to_owned(), true), ("frost_jack".to_owned(), false),
