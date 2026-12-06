@@ -2528,6 +2528,7 @@ Connection: close
         let server = tokio::spawn(async move {
             let (socket, first) = receive(&listener).await;
             assert_eq!(first["response_format"]["type"], "json_schema");
+            assert!(first["max_tokens"].as_u64().unwrap() >= 2048, "{first}");
             assert!(first["messages"][0]["content"].as_str().unwrap().contains("in English"));
             reply_status(socket, "400 Bad Request", "",
                 r#"{"error":{"message":"response_format json_schema is not supported (sk-fallback-secret)"}}"#).await;

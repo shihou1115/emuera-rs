@@ -104,10 +104,22 @@ impl LlmClient {
                     LlmWarningKind::SchemaRepair,
                     format!("構造化出力が検証に失敗したため修正を依頼しました: {error}"),
                 ));
-                request.messages.push(ChatMessage::assistant(response.content));
-                request.messages.push(ChatMessage::user(format!(
-                    "Return only valid JSON matching the requested schema. Correct this error: {error}"
-                )));
+                if response.finish_reason.as_deref() == Some("length") {
+                    let effective_max = request.max_tokens
+                        .or_else(|| self.resolve_client(request.profile.as_deref()).ok().and_then(|c| c.config().max_tokens))
+                        .or(self.config().max_tokens)
+                        .unwrap_or(512);
+                    let raised_max = effective_max.saturating_mul(2).max(2048).min(effective_max.max(8192));
+                    request.max_tokens = Some(raised_max);
+                    request.messages.push(ChatMessage::user(
+                        "Your previous JSON output was cut off before completion. Answer the original request again as a single complete, concise JSON object matching the schema. Do not mention the truncation in your answer.",
+                    ));
+                } else {
+                    request.messages.push(ChatMessage::assistant(response.content));
+                    request.messages.push(ChatMessage::user(format!(
+                        "Your previous JSON output failed schema/JSON validation ({error}). Do not describe or mention this JSON formatting error in your answer; answer the original request again as a single valid JSON object matching the requested schema."
+                    )));
+                }
                 response = self.chat_collecting_warnings(request, cancel, warnings).await?;
                 let (value, json) = validate(&response.content).map_err(LlmError::ValidationFailed)?;
                 (value, json, 1)

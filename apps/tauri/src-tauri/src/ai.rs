@@ -12,7 +12,7 @@ use std::{
 use emuera_llm::{
     CancelToken, ChatMessage, ChatRequest, ComfyGenerateRequest, ComfyGeneratedImage, ComfyProgress,
     ComfyUiClient, ComfyUiConfig, LlmClient, LlmConfig, LlmError, LlmErrorKind, LlmPriority, LlmScheduler,
-    LlmWarning, RequestRegistry, ResponseFormat, SendDecision, compose_prompts, evaluate_comfyui_send_policy,
+    LlmWarning, ReasoningEffort, RequestRegistry, ResponseFormat, SendDecision, compose_prompts, evaluate_comfyui_send_policy,
     evaluate_send_policy, sanitize_for_prompt, trim_head_to_token_budget, trim_to_token_budget,
     wrap_untrusted,
 };
@@ -1384,6 +1384,12 @@ impl AiHub {
                     schema: diagnostic_schema(),
                     strict: true,
                 });
+                let floor = if matches!(client.config().reasoning_effort, None | Some(ReasoningEffort::None)) {
+                    2048
+                } else {
+                    4096
+                };
+                request.max_tokens = Some(client.config().max_tokens.unwrap_or(0).max(floor));
                 let mut warnings = Vec::new();
                 let result = client.chat_json_collecting_warnings(request, |_| Ok(()), Some(&cancel), &mut warnings).await
                     .map_err(|error| InferError::with_warnings(error, warnings))?;
@@ -1862,7 +1868,7 @@ pub(crate) fn diagnostic_instruction(ui_lang: Option<&str>) -> String {
         "where %expr% interpolates a string expression, {{expr}} interpolates an integer expression, ",
         "and literal % or {{ must be escaped as \\% or \\{{. ",
         "The game runs on emuera-rs (a Rust port of Emuera). ",
-        "Return only JSON with: summary and root_cause (strings in {language}); ",
+        "Return only JSON with: summary and root_cause (concise 1-2 sentence strings in {language}); ",
         "fix_location: \"script\" when the diagnostic line has an ERB error (such as an unclosed % or {{, unknown name/typo, wrong argument count, or invalid expression); ",
         "\"config\" for settings/compatibility options; ",
         "\"engine\" ONLY when the line is demonstrably valid ERB in original Emuera and emuera-rs rejected it incompatibly (never choose \"engine\" merely because a line is long or contains variable expansions; describe the engine issue in root_cause); ",
@@ -1872,8 +1878,8 @@ pub(crate) fn diagnostic_instruction(ui_lang: Option<&str>) -> String {
         "(without the leading \"N: \" line numbers) and replacement is the text that replaces those lines; ",
         "make each edit the smallest change that fixes the problem, one edit per location (including related diagnostics when the same fix applies); ",
         "return an empty edits array when unsure, when the source lines are not given, or when fix_location is engine or ignorable; ",
-        "patch_snippet: the fixed code as a short snippet (empty when there are no edits); ",
-        "cautions: an array of strings in {language}."), language = language)
+        "patch_snippet: always \"\" (the app builds the diff from edits); ",
+        "cautions: an array of concise strings in {language}."), language = language)
 }
 
 /// Strict JSON schema of `explain_diagnostic` (`verified_edits` / `unified_diff` are filled by the backend).
