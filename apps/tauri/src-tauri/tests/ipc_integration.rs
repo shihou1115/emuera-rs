@@ -252,6 +252,11 @@ fn host_input_origin_and_primitive_response() {
 #[test]
 fn real_game_read_only_title_smoke() {
     let game = PathBuf::from(r"E:\AI_temp\Emuera1824+v24\era紅魔館protoNTR");
+    // A local game, absent on CI runners: skip like the other real-variant tests.
+    if !game.is_dir() {
+        eprintln!("skipping real variant: {} is missing", game.display());
+        return;
+    }
     let saves = TempDir::new();
     let mut app = AppSession::new();
     let snapshot = app.load_game(game, Some(saves.0.clone()), false);
