@@ -1837,6 +1837,7 @@ WAIT"#,
             ("emuera-rs-v0.1.5-windows-x64/emuera-tauri.exe", b"MZ-v015-tauri"),
             ("emuera-rs-v0.1.5-windows-x64/emuera-cli.exe", b"MZ-v015-cli"),
             ("emuera-rs-v0.1.5-windows-x64/LLM_GUIDE.md", b"# guide v0.1.5"),
+            ("emuera-rs-v0.1.5-windows-x64/README.ja.md", b"# readme ja v0.1.5"),
         ]);
         let actual_sha: String = Sha256::digest(&zip_bytes)
             .iter()
@@ -1846,8 +1847,10 @@ WAIT"#,
         let install_dir = TempDir::new();
         let exe_path = install_dir.0.join("emuera-tauri.exe");
         let cli_path = install_dir.0.join("emuera-cli.exe");
+        let readme_ja_path = install_dir.0.join("README.ja.md");
         fs::write(&exe_path, b"MZ-v014-tauri").unwrap();
         fs::write(&cli_path, b"MZ-v014-cli").unwrap();
+        fs::write(&readme_ja_path, b"# readme ja v0.1.4").unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1940,7 +1943,9 @@ WAIT"#,
         assert_eq!(fs::read(&exe_path).unwrap(), b"MZ-v015-tauri");
         assert_eq!(fs::read(&cli_path).unwrap(), b"MZ-v015-cli");
         assert_eq!(fs::read(install_dir.0.join("LLM_GUIDE.md")).unwrap(), b"# guide v0.1.5");
+        assert_eq!(fs::read(&readme_ja_path).unwrap(), b"# readme ja v0.1.5");
         assert!(install_dir.0.join("emuera-tauri.exe.old").exists());
+        assert!(install_dir.0.join("README.ja.md.old").exists());
 
         let recorded_stages = stages.lock().unwrap().clone();
         for required in ["downloading", "verifying", "extracting", "applying"] {
@@ -1950,6 +1955,7 @@ WAIT"#,
         cleanup_old_update_files_in(&exe_path);
         assert!(!install_dir.0.join("emuera-tauri.exe.old").exists());
         assert!(!install_dir.0.join("emuera-cli.exe.old").exists());
+        assert!(!install_dir.0.join("README.ja.md.old").exists());
         server.await.unwrap();
     }
 

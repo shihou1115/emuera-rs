@@ -875,6 +875,10 @@ pub fn plan_replacements(
             if !game_dir {
                 planned.push(("README.md".to_owned(), exe_dir.join("README.md"), bytes));
             }
+        } else if name.eq_ignore_ascii_case("README.ja.md") {
+            if !game_dir {
+                planned.push(("README.ja.md".to_owned(), exe_dir.join("README.ja.md"), bytes));
+            }
         } else if name.eq_ignore_ascii_case("LICENSE") && !game_dir {
             planned.push(("LICENSE".to_owned(), exe_dir.join("LICENSE"), bytes));
         }
@@ -1131,6 +1135,7 @@ pub fn cleanup_old_update_files_in(exe_path: &Path) {
             || is_backup_for("emuera-tauri.exe")
             || is_backup_for("emuera-cli.exe")
             || is_backup_for("readme.md")
+            || is_backup_for("readme.ja.md")
             || is_backup_for("license")
             || is_backup_for("llm_guide.md")
             || is_backup_for("comfyui_guide.md");
@@ -1303,6 +1308,7 @@ mod tests {
             ("emuera-tauri.exe".into(), b"MZ1".to_vec()),
             ("emuera-cli.exe".into(), b"MZ2".to_vec()),
             ("README.md".into(), b"new readme".to_vec()),
+            ("README.ja.md".into(), b"new readme ja".to_vec()),
             ("LICENSE".into(), b"new license".to_vec()),
             ("LLM_GUIDE.md".into(), b"new guide".to_vec()),
             ("COMFYUI_GUIDE.md".into(), b"new comfy guide".to_vec()),
@@ -1310,13 +1316,14 @@ mod tests {
         ];
         let plan = plan_replacements(&main_exe, extracted.clone()).unwrap();
         let names: Vec<_> = plan.iter().map(|(n, _, _)| n.as_str()).collect();
-        assert_eq!(names, ["emuera-tauri.exe", "emuera-cli.exe", "README.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md"]);
+        assert_eq!(names, ["emuera-tauri.exe", "emuera-cli.exe", "README.md", "README.ja.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md"]);
 
-        // Era game folder with renamed exe keeps game README.md / LICENSE untouched
+        // Era game folder with renamed exe keeps game README / LICENSE untouched
         let game_dir = base.join("game");
         fs::create_dir_all(game_dir.join("CSV")).unwrap();
         fs::create_dir_all(game_dir.join("ERB")).unwrap();
         fs::write(game_dir.join("README.md"), b"game readme").unwrap();
+        fs::write(game_dir.join("README.ja.md"), b"game readme ja").unwrap();
         let custom_exe = game_dir.join("Emuera.exe");
         let game_plan = plan_replacements(&custom_exe, extracted).unwrap();
         assert_eq!(game_plan.len(), 1);
@@ -1336,14 +1343,17 @@ mod tests {
         assert!(!err.is_empty());
         assert_eq!(fs::read(&custom_exe).unwrap(), b"MZ-old");
 
-        // Cleanup removes .old and staging dirs, keeps game README.md & user saves
+        // Cleanup removes .old and staging dirs, keeps game README & user saves
         fs::write(game_dir.join("Emuera.exe.old"), b"old").unwrap();
+        fs::write(game_dir.join("README.ja.md.old"), b"old").unwrap();
         fs::create_dir_all(game_dir.join(".emuera-update-staging-123")).unwrap();
         fs::write(game_dir.join("save00.sav"), b"keep").unwrap();
         cleanup_old_update_files_in(&custom_exe);
         assert!(!game_dir.join("Emuera.exe.old").exists());
+        assert!(!game_dir.join("README.ja.md.old").exists());
         assert!(!game_dir.join(".emuera-update-staging-123").exists());
         assert_eq!(fs::read(game_dir.join("README.md")).unwrap(), b"game readme");
+        assert_eq!(fs::read(game_dir.join("README.ja.md")).unwrap(), b"game readme ja");
         assert_eq!(fs::read(game_dir.join("save00.sav")).unwrap(), b"keep");
 
         let _ = fs::remove_dir_all(&base);

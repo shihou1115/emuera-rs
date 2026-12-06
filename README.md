@@ -1,20 +1,34 @@
 # emuera-rs
 
+English | [日本語](README.ja.md)
+
 Rust-based refactoring and full-compatibility port of **Emuera 1824 + 私家改造版 v24** (`MinorShift` / `妊）|дﾟ)の中の人`).
+
+## Quick Start
+
+- **Windows (source checkout)**: Double-click **`launch.bat`** in the repository root to start the app. On the first run, it automatically builds the release binary (`cargo build --release -p emuera-tauri`, requires Rust) and opens the GUI. You can also drag and drop a game folder (containing `CSV/` and `ERB/`) onto `launch.bat`, or run `launch.bat <game_dir>`. For debug mode (`--debug`), use `launch-debug.bat`.
+- **Windows (prebuilt release)**: Download and extract `emuera-rs-v*-windows-x64.zip` from [GitHub Releases](https://github.com/shihou1115/emuera-rs/releases), then double-click `emuera-tauri.exe` and choose your game folder (requires Microsoft Edge WebView2 Runtime, preinstalled on Windows 10/11).
+- **Linux**: Run `./launch.sh [game_dir]` after installing the required packages (see [Linux](#linux) below).
 
 ## Architecture Overview
 
-Unlike the original C# WinForms codebase—which relied heavily on `GlobalStatic` singletons and coupled script execution tightly to Windows Forms UI—`emuera-rs` separates the headless engine into clean, modular workspace crates with explicit ownership, dependency injection, and `serde`-serializable state/event types designed to support both CLI inspection/testing and a future **Tauri 2** (WebView2/HTML) frontend.
+Unlike the original C# WinForms codebase—which relied heavily on `GlobalStatic` singletons and coupled script execution tightly to Windows Forms UI—`emuera-rs` separates the headless engine into clean, modular workspace crates with explicit ownership, dependency injection, and `serde`-serializable state/event types supporting both CLI inspection/testing and the **Tauri 2** (WebView2/WebKitGTK HTML) desktop frontend.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the C#-to-Rust module mapping, VM design, and phased roadmap.
 See [`docs/LLM_GUIDE.md`](docs/LLM_GUIDE.md) for the Japanese manual covering LLM connection settings, AI assist features, debug AI tools, and ERB `#LLM_ENABLE` scripting.
 See [`docs/COMFYUI_GUIDE.md`](docs/COMFYUI_GUIDE.md) for the Japanese How-To guide covering the experimental ComfyUI image generation integration (auto model presets, custom workflows, AI Assist "挿絵" tab, ERB `LLM_IMAGE`, and temporary image storage).
 
-## Workspace Crates (Phase 1)
+## Workspace Crates
 
-- `crates/emuera-core`: Encoding detection (`Shift_JIS` / `UTF-8` / `UTF-16` BOM), SFMT-19937 RNG, `emuera.config` / `_Replace.csv` / `debug.config`, `_Rename.csv`, stream/line-continuation reader, file discovery, and lexical analyzer (`LexicalAnalyzer`, `StrForm`, macros).
+- `crates/emuera-core`: Encoding detection (`Shift_JIS` / `UTF-8` / `UTF-16` BOM), SFMT-19937 RNG, `emuera.config` / `_Replace.csv` / `debug.config`, `_Rename.csv`, stream/line-continuation reader, parallel file discovery/loading, sound & key-macro helpers, and lexical analyzer (`LexicalAnalyzer`, `StrForm`, macros).
+- `crates/emuera-content`: Resource CSV sprites (`ConstImage`, `SpriteF`, `SpriteG`, `SpriteAnime`), `G*` offscreen graphics (`GraphicsImage`, color matrices, text/line/rotated drawing), and CBG background layers (`CbgState`).
 - `crates/emuera-data`: `GAMEBASE.CSV`, `VariableCode` & flags, `ConstantData` (`VariableSize.CSV`, 26 `*NAME.CSV` tables, `CHARA*.CSV`), `CharacterData`, and `VariableData`.
-- `crates/emuera-cli`: CLI inspection and verification tool (`inspect`).
+- `crates/emuera-script`: Expression AST & evaluator, built-in expression methods, `#DIM` / `#DIMS` / `#DEFINE` header loader (`ERH`), `ERB` parser & loader, identifier dictionary, and instruction definitions/argument builders.
+- `crates/emuera-console`: Headless virtual console (`VirtualConsole`), `PRINT*` / `BAR` / `DRAWLINE` formatting, button parsing, `HTML_PRINT` parser/layout, line log, style & `StringMeasure` abstraction, and `serde`-serializable `FrontendEvent` types.
+- `crates/emuera-runtime`: Step/yield VM (`Process`, `SystemStateCode`), execution and character ops, debug commands, legacy text & binary save/load, and async ERB `LLM_*` state/memory.
+- `crates/emuera-llm`: OpenAI-compatible HTTP LLM client (chat, streaming, embeddings, structured output), send-policy & request scheduler, ComfyUI workflow/image generation client, and Danbooru tag/prompt helpers.
+- `crates/emuera-cli`: Headless CLI tool (`inspect`, `check`, `eval`, `run`, `ai-playtest`, `replay`).
+- `apps/tauri/src-tauri` (with `apps/tauri/frontend`): Tauri 2 desktop GUI (WebView2/WebKitGTK HTML console, native menus, IPC session management, AI assist / ComfyUI integration, story bookmark sidecar storage, and Windows self-updater).
 
 ## Interface language
 

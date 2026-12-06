@@ -1,0 +1,61 @@
+# emuera-rs
+
+[English](README.md) | 日本語
+
+**Emuera 1824 + 私家改造版 v24**（`MinorShift` / `妊）|дﾟ)の中の人`）の Rust ベースによるリファクタリングおよび完全互換移植プロジェクトです。
+
+## クイックスタート（起動方法）
+
+- **Windows（このリポジトリから起動する場合）**: リポジトリ直下の **`launch.bat`** をダブルクリックして起動します。初回実行時は自動でリリースビルド（`cargo build --release -p emuera-tauri`、Rust が必要）を作成してから GUI が開きます。ゲームフォルダ（`CSV/` と `ERB/` があるフォルダ）を `launch.bat` にドラッグ＆ドロップするか、`launch.bat <game_dir>` で直接開くこともできます。デバッグモード（`--debug`）で起動する場合は `launch-debug.bat` を使ってください。
+- **Windows（ビルド済みの配布版を使う場合）**: [GitHub Releases](https://github.com/shihou1115/emuera-rs/releases) から `emuera-rs-v*-windows-x64.zip` をダウンロードして展開し、`emuera-tauri.exe` をダブルクリックしてゲームフォルダを選択します（WebView2 ランタイムが必要。Windows 10/11 では通常標準搭載）。
+- **Linux**: 必要なパッケージをインストールしたうえで `./launch.sh [game_dir]` を実行します（下の [Linux](#linux) を参照）。
+
+## アーキテクチャ概要
+
+元の C# WinForms 実装では `GlobalStatic` シングルトンへの強い依存や、スクリプト実行と Windows Forms UI の密結合がありました。`emuera-rs` ではヘッドレスエンジンを明確な責務を持つモジュラーなワークスペースクレートへ分離し、明示的な所有権・依存性注入・`serde` シリアライズ可能な状態／イベント型を採用することで、CLI による検証・テストと **Tauri 2**（WebView2/WebKitGTK HTML）デスクトップフロントエンドの両方を支える設計にしています。
+
+- C# から Rust へのモジュール対応表・VM 設計・段階的ロードマップは [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)（英語）を参照してください。
+- LLM 接続設定・AI アシスト機能・デバッグ AI ツール・ERB `#LLM_ENABLE` スクリプト連携の詳細は [`docs/LLM_GUIDE.md`](docs/LLM_GUIDE.md) を参照してください。
+- 実験的な ComfyUI 画像生成連携（モデル系統別の自動プリセット・カスタムワークフロー・AI アシスト「挿絵」タブ・ERB `LLM_IMAGE`・一時画像保存）の How-To ガイドは [`docs/COMFYUI_GUIDE.md`](docs/COMFYUI_GUIDE.md) を参照してください。
+
+## ワークスペースクレート
+
+- `crates/emuera-core`: 文字コード判定（`Shift_JIS` / `UTF-8` / `UTF-16` BOM）、SFMT-19937 乱数生成器、`emuera.config` / `_Replace.csv` / `debug.config`、`_Rename.csv`、ストリーム／行連結リーダー、並列ファイル探索／読み込み、音声・キーマクロ補助、字句解析器（`LexicalAnalyzer`、`StrForm`、マクロ）。
+- `crates/emuera-content`: リソース CSV スプライト（`ConstImage`、`SpriteF`、`SpriteG`、`SpriteAnime`）、`G*` オフスクリーン描画（`GraphicsImage`、カラーマトリクス、テキスト／線分／回転描画）、CBG 背景レイヤー（`CbgState`）。
+- `crates/emuera-data`: `GAMEBASE.CSV`、`VariableCode` と各種フラグ、`ConstantData`（`VariableSize.CSV`、26 種の `*NAME.CSV` テーブル、`CHARA*.CSV`）、`CharacterData`、`VariableData`。
+- `crates/emuera-script`: 式 AST・評価器、組み込み式関数、`#DIM` / `#DIMS` / `#DEFINE` ヘッダローダー（`ERH`）、`ERB` パーサ＆ローダー、識別子辞書、命令定義・引数ビルダー。
+- `crates/emuera-console`: ヘッドレス仮想コンソール（`VirtualConsole`）、`PRINT*` / `BAR` / `DRAWLINE` 整形、ボタン分割、`HTML_PRINT` パーサ／レイアウト、行ログ、スタイル・`StringMeasure` 抽象、`serde` シリアライズ可能な `FrontendEvent` 型。
+- `crates/emuera-runtime`: ステップ／イールド型 VM（`Process`、`SystemStateCode`）、命令・キャラ操作、デバッグコマンド、従来テキスト＆バイナリセーブ／ロード、非同期 ERB `LLM_*` 状態・記憶管理。
+- `crates/emuera-llm`: OpenAI 互換 HTTP LLM クライアント（チャット・ストリーミング・埋め込み・構造化出力）、送信ポリシー＆リクエストスケジューラ、ComfyUI ワークフロー／画像生成クライアント、Danbooru タグ／プロンプト補助。
+- `crates/emuera-cli`: ヘッドレス CLI ツール（`inspect`、`check`、`eval`、`run`、`ai-playtest`、`replay`）。
+- `apps/tauri/src-tauri`（フロントエンド: `apps/tauri/frontend`）: Tauri 2 デスクトップ GUI（WebView2/WebKitGTK HTML コンソール、ネイティブメニュー、IPC セッション管理、AI アシスト／ComfyUI 連携、ストーリーしおり用サイドカー保存、Windows 自己アップデータ）。
+
+## 表示言語（インターフェース言語）
+
+アプリ自身の UI（メニュー・ダイアログ・設定・メッセージ）は日本語と英語に対応しています。初回起動時に使用言語を選択でき、あとから「設定 → 言語（*Settings → Language*）」で変更できます。ゲーム本編のテキストが翻訳されることはありません。英語文字列は `apps/tauri/frontend/i18n-en.mjs` に定義されており、日本語文字列をキーとしています（実行時に埋め込まれる値は `{0}`、`{1}`… のプレースホルダを使用）。
+
+## ビルドとテスト
+
+```powershell
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo run -p emuera-cli -- inspect <game_dir>
+```
+
+`inspect` の主なオプション:
+- `--json`: 構造化された JSON レポートを出力します。
+- `--debug`: デバッグモードを有効にします（`debug.config`、`;#;` デバッグコメント、デバッグマクロ／変数）。
+- `--analysis`: 解析モードを有効にします（`MaxLog` を 10000 に上書きし、警告を全件表示）。
+
+### Linux
+
+Tauri アプリのビルドには WebKitGTK および GTK の開発パッケージが必要です（以下は Debian / Ubuntu 向けのパッケージ名です。その他のディストリビューションは Tauri 公式の [Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux) を参照してください）:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev pkg-config
+cargo test --workspace
+./launch.sh [game_dir]           # 初回実行時にリリースビルドを作成（Windows の launch.bat 相当）
+./launch.sh --debug [game_dir]   # --debug 付きデバッグビルドを起動（launch-debug.bat 相当）
+```
+
+Windows と同様、ゲームフォルダやファイル名は大文字・小文字を区別せず探索されます（`CSV/` と `csv/` など）。`GDRAWTEXT` で日本語を描画するには日本語フォント（例: `fonts-noto-cjk` や `fonts-ipafont`）をインストールしてください。なお、自己アップデート機能は Windows 専用のため、Linux ではソースコードから更新してください。
