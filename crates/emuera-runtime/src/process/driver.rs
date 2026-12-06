@@ -42,6 +42,13 @@ impl Process {
         self.state.begin_forced(BeginType::Title);
     }
 
+    /// Differential ERB hot reload: re-reads the sources and, when it is safe for the running
+    /// call stack, swaps in the new function bodies. Variables, characters, RNG, console, call
+    /// frames and pending input are left as they are.
+    pub fn hot_reload_erb(&mut self, baseline: &crate::hot_reload::SourceFingerprint) -> crate::hot_reload::HotReload {
+        crate::hot_reload::hot_reload(&mut self.game, &self.state, baseline)
+    }
+
     pub fn unload_all_contents(&mut self) {
         self.game.contents.unload_contents();
         self.clear_cbg();

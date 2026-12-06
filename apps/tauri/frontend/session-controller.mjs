@@ -48,8 +48,39 @@ export function firstCodePoint(s) {
   return cp ?? "";
 }
 
+/** `ReloadFallbackReason` → text (docs/V0_1_8_CONTRACTS.md §3.5). */
+const RELOAD_REASONS = {
+  erh_changed: "ERH が変更されました",
+  csv_changed: "CSV が変更されました",
+  config_changed: "設定ファイルが変更されました",
+  file_set_changed: "ERB ファイルが追加・削除されました",
+  declaration_changed: "#DIM などの宣言が変更されました",
+  chara_data_changed: "CHARADATA 定義が変更されました",
+  signature_changed: "関数の定義（引数・属性）が変更されました: {fns}",
+  private_dim_changed: "関数内 #DIM が変更されました: {fns}",
+  active_frame: "実行中の関数が変更されました: {fns}",
+  not_running: "ゲームが実行されていません",
+  internal: "内部エラー",
+};
+
+/** The notification for a `ReloadErbReport`. */
+export function erbReloadMessage(report) {
+  const { outcome, fallback_reason: reason } = report;
+  if (outcome === "differential") return `ERB を差分再読込しました（${report.swapped_functions?.length ?? 0} 関数を更新）`;
+  if (outcome === "no_changes") {
+    return reason === "parse_error"
+      ? "再読込を中止しました: 変更後の ERB にエラーがあります（現在の状態を維持）"
+      : "変更されたファイルはありません";
+  }
+  if (!reason || reason === "requested") return "ゲームを再起動しました";
+  const fns = (report.blocking_functions ?? []).join(", ");
+  const text = (RELOAD_REASONS[reason] ?? RELOAD_REASONS.internal).replace("{fns}", () => fns);
+  return `差分再読込できないため再起動しました: ${text}`;
+}
+
 export function createSessionController({
   invoke, timers = defaultTimers(), onChange = () => {}, onNotify = () => {}, onBeforeInput = () => {}, confirmRemote,
+  listen = detectListen(),
 }) {
   if (typeof invoke !== "function") throw new Error("invoke is required");
   const s = {
@@ -193,9 +224,9 @@ export function createSessionController({
     });
   }
 
-  function resetForSnapshot() {
+  function resetForSnapshot(keepTimerFor) {
     clearContinue();
-    clearInputTimers();
+    if (keepTimerFor == null || keepTimerFor !== timeoutFor) clearInputTimers();
     deferredButton = null;
   }
 
@@ -267,9 +298,10 @@ export function createSessionController({
       return true;
     },
 
-    applySnapshot(snap) {
+    /** `keepInputTimer`: the same input request is still waiting, so its time limit keeps running. */
+    applySnapshot(snap, { keepInputTimer = false } = {}) {
       if (snap.epoch != null && s.epoch != null && snap.epoch < s.epoch) return snap;
-      resetForSnapshot();
+      resetForSnapshot(keepInputTimer ? snap.pending_input?.id : null);
       s.snapshot = snap;
       s.console = stateFromSnapshot(snap);
       s.pending = snap.pending_input ?? null;
@@ -341,7 +373,27 @@ export function createSessionController({
     },
     async gotoTitle() { return ctrl.applySnapshot(await invoke("goto_title", {})); },
     async rebootGame() { return ctrl.applySnapshot(await invoke("reboot_game", {})); },
-    async reloadErb() { return ctrl.applySnapshot(await invoke("reload_erb", {})); },
+    /** `mode`: "differential" (default) or "full". Resolves to `{ snapshot, report, message }`. */
+    async reloadErb(mode) {
+      // Serialised with stepping: the epoch does not change, so a late batch would be applied twice.
+      return exclusive(async () => {
+        s.busy = true;
+        try {
+          const { snapshot, report } = await invoke("reload_erb", mode ? { mode } : {});
+          ctrl.applySnapshot(snapshot, { keepInputTimer: report.outcome !== "full_reboot" });
+          return { snapshot, report, message: erbReloadMessage(report) };
+        } finally {
+          s.busy = false;
+          emit();
+        }
+      });
+    },
+    /** The `erb-reloaded` event, sent after every reload whoever asked for it. */
+    onErbReloaded(report) {
+      s.lastReload = report;
+      onNotify({ kind: "erb-reloaded", report, message: erbReloadMessage(report) });
+      emit("erb_reloaded");
+    },
     async minimizeWindow() { return invoke("minimize_window", {}); },
     async outputLog(hideInfo) {
       const args = {};
@@ -505,8 +557,12 @@ export function createSessionController({
     async resolveDroppedDir(path) { return invoke("resolve_game_dir", { path }); },
 
     plainLog() { return extractPlainLog(s.console.lines); },
-    dispose() { clearContinue(); clearInputTimers(); setAnime(0); if (hostTimer != null) timers.clearTimeout(hostTimer); },
+    dispose() { unlistenReload?.then((off) => off?.()).catch(() => {}); clearContinue(); clearInputTimers(); setAnime(0); if (hostTimer != null) timers.clearTimeout(hostTimer); },
   };
+
+  const unlistenReload = listen
+    ? Promise.resolve(listen("erb-reloaded", (e) => ctrl.onErbReloaded(e.payload))).catch(() => null)
+    : null;
 
   function scheduleContinue(ms) {
     clearContinue();

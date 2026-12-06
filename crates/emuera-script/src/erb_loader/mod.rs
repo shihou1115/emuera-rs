@@ -6,7 +6,7 @@ mod pass3;
 mod preprocess;
 
 use crate::program::Program;
-use emuera_core::{Config, DiagnosticSink, EmueraError, EraStreamReader, RenameMap, ReplaceConfig, decode_era_bytes};
+use emuera_core::{Config, DiagnosticSink, EmueraError, EraStreamReader, RenameMap, ReplaceConfig, UseLanguage, decode_era_bytes};
 use emuera_core::parallel::for_each_ordered;
 use emuera_data::{ConstantData, VariableData};
 use std::path::{Path, PathBuf};
@@ -27,6 +27,26 @@ pub struct ErbLoadOptions {
 pub struct ErbSourceFile {
     pub filename: String,
     pub content: String,
+}
+
+impl ErbSourceFile {
+    /// Decodes one on-disk ERB file the way [`ErbLoader::load_erb_dir`] names and reads it, so a
+    /// candidate built with [`ErbLoader::load_erb_sources`] (differential hot reload) matches a
+    /// normal load.
+    pub fn from_bytes(erb_dir: &Path, path: &Path, bytes: &[u8], language: UseLanguage) -> Self {
+        Self {
+            filename: erb_display_name(erb_dir, path),
+            content: decode_era_bytes(bytes, language),
+        }
+    }
+}
+
+/// `\`-separated path below the ERB folder: the name used in positions and diagnostics.
+fn erb_display_name(erb_dir: &Path, path: &Path) -> String {
+    path.strip_prefix(erb_dir)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('/', "\\")
 }
 
 pub struct ErbLoader;
@@ -70,11 +90,7 @@ impl ErbLoader {
             })?;
             let content = decode_era_bytes(&bytes, config.use_language);
             drop(bytes);
-            let rel = p
-                .strip_prefix(erb_dir)
-                .unwrap_or(p)
-                .to_string_lossy()
-                .replace('/', "\\");
+            let rel = erb_display_name(erb_dir, p);
             let reader = EraStreamReader::from_owned(
                 content, rel, config.use_rename_file && !rename.is_empty(),
             );

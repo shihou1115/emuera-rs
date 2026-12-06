@@ -706,7 +706,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     "lang-zh-tw": () => setLanguage("zh-TW"),
     "lang-ko": () => setLanguage("ko"),
     title: () => confirmUi("タイトルへ戻りますか？") && guarded(() => ctrl.gotoTitle()),
-    reload: () => confirmUi("ERBを再読込しますか？") && guarded(() => ctrl.reloadErb()),
+    reload: () => confirmUi("ERBを再読込しますか？") && guarded(async () => { const { message } = await ctrl.reloadErb(); toast(message, 10000); }),
     reboot: () => confirmUi("ゲームを再起動しますか？") && guarded(() => { sound.stopAll(); return ctrl.rebootGame(); }),
     savelog: () => guarded(async () => { const r = await ctrl.outputLog(); toast(`ログを保存しました: ${r?.saved_path ?? ""}`); }),
     cliplog: () => guarded(() => showClipboardDialog({ doc, invoke, onError: (e) => toast(String(e)) })),

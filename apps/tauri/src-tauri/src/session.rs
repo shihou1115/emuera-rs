@@ -4,6 +4,8 @@ use emuera_console::{CbgViewSnapshot, DisplayLine, FrontendEvent, SoundCommand, 
 use emuera_core::{Config, RgbColor, ScriptPosition, Warning, decode_era_bytes, encode_era_str};
 use emuera_core::key_macro::{KeyMacroStore, MAX_FKEY, MAX_GROUP};
 use emuera_runtime::{DefinedNameType, IdentifierDictionary, HeadlessConsole, InputRequest, InputResponse, InputType, Process, RunOutcome, RuntimeGame};
+use emuera_runtime::{HotReloadOutcome, SourceFingerprint};
+use crate::erb_reload::{ReloadErbMode, ReloadErbReport, ReloadErbResult, ReloadFallbackReason, ReloadOutcome, saturating_u32};
 use serde::{Deserialize, Serialize};
 use emuera_data::{CsvNameTable, VariableCode};
 
@@ -250,6 +252,8 @@ pub struct AppSession {
     bg_color: Option<RgbColor>,
     tooltip: Option<TooltipSettings>,
     cbg: CbgViewSnapshot,
+    /// Hashes of the sources the running program was loaded from (differential reload).
+    source_fingerprint: Option<SourceFingerprint>,
 }
 
 impl Default for AppSession {
@@ -259,6 +263,7 @@ impl Default for AppSession {
             debug_mode: false, error: None, warnings: Vec::new(), warnings_sent: Cell::new(0), anime_timer_ms: 0,
             load_seq: 0, session_epoch: 0, mouse_pos: (0, 0), client_width: None, client_height: None, step_budget: 50_000,
             outcome: None, await_until: None, quit: false, bg_color: None, tooltip: None, cbg: CbgViewSnapshot::default(),
+            source_fingerprint: None,
         }
     }
 }
@@ -447,9 +452,11 @@ impl AppSession {
         self.tooltip = None;
         self.cbg = CbgViewSnapshot::default();
         self.load_seq = self.load_seq.saturating_add(1);
+        self.source_fingerprint = None;
 
         match RuntimeGame::load_with_options(&game_dir, save_dir, debug_mode, false, false, &mut self.warnings) {
             Ok(mut game) => {
+                self.source_fingerprint = game.source_fingerprint(game.diag.warnings().to_vec()).ok();
                 self.warnings.extend(game.diag.drain());
                 let mut console = HeadlessConsole::new();
                 self.tooltip = Some(console.tooltip().clone());
@@ -744,7 +751,8 @@ impl AppSession {
         }
     }
 
-    pub fn reload_erb(&mut self) -> SessionSnapshot { self.reboot_game() }
+    /// Differential reload with automatic fallback; see [`Self::reload_erb_with`].
+    pub fn reload_erb(&mut self) -> SessionSnapshot { self.reload_erb_with(ReloadErbMode::Differential).snapshot }
 
     pub fn update_host_input(&mut self, input: HostInput) -> HostState {
         if let Some(width) = input.client_width { self.client_width = Some(width); }
@@ -1625,6 +1633,78 @@ impl AppSession {
         }
         SearchLogSnapshot { loaded: self.process.is_some(), game_dir: self.game_dir.clone(),
             title: self.window_title(), chunks, epoch: self.session_epoch }
+    }
+}
+
+// ---- v0.1.8 Track C ----
+impl AppSession {
+    /// `reload_erb` (docs/V0_1_8_CONTRACTS.md §3). A differential reload that cannot be applied
+    /// safely falls back to [`Self::reboot_game`]; a script error keeps the running program.
+    /// The session epoch only advances when the game is rebooted.
+    pub fn reload_erb_with(&mut self, mode: ReloadErbMode) -> ReloadErbResult {
+        let started = Instant::now();
+        let mut report = ReloadErbReport::new(mode);
+        let (fallback, detail) = match mode {
+            ReloadErbMode::Full => (Some(ReloadFallbackReason::Requested), None),
+            ReloadErbMode::Differential => self.differential_reload(&mut report),
+        };
+        let snapshot = match fallback {
+            Some(reason) => {
+                report.outcome = ReloadOutcome::FullReboot;
+                report.fallback_reason = Some(reason);
+                let mut snapshot = self.reboot_game();
+                report.warning_count = saturating_u32(snapshot.warnings.len());
+                if let Some(detail) = detail {
+                    self.warnings.push(Warning {
+                        message: format!("差分再読込の内部エラー: {detail}"), position: None,
+                        level: emuera_core::WarningLevel::Warn,
+                    });
+                    snapshot = self.get_session_state();
+                }
+                snapshot
+            }
+            None => self.get_session_state(),
+        };
+        report.elapsed_ms = saturating_u32(started.elapsed().as_millis());
+        ReloadErbResult { snapshot, report }
+    }
+
+    /// Returns why a full reboot is needed (and the cause of an internal failure), or `None`
+    /// when `report` already describes the result.
+    fn differential_reload(&mut self, report: &mut ReloadErbReport) -> (Option<ReloadFallbackReason>, Option<String>) {
+        let quit = self.quit;
+        let Some(process) = self.process.as_mut().filter(|_| !quit) else {
+            return (Some(ReloadFallbackReason::NotRunning), None);
+        };
+        let Some(baseline) = self.source_fingerprint.as_ref() else {
+            return (Some(ReloadFallbackReason::Internal), Some("読込時のファイル情報がありません".into()));
+        };
+        let reload = process.hot_reload_erb(baseline);
+        report.set_changed_files(reload.changed_files);
+        match reload.outcome {
+            HotReloadOutcome::NoChanges => {}
+            HotReloadOutcome::Swapped { fingerprint, swapped_functions, warnings } => {
+                report.outcome = ReloadOutcome::Differential;
+                report.set_swapped_functions(swapped_functions);
+                report.warning_count = saturating_u32(warnings.len());
+                // Replace the previous load's script warnings, so fixed ones disappear.
+                let stale: Vec<&Warning> = baseline.load_warnings().iter()
+                    .filter(|w| emuera_runtime::hot_reload::is_script_warning(w)).collect();
+                self.warnings.retain(|w| !stale.contains(&w));
+                self.warnings.extend(warnings);
+                self.source_fingerprint = Some(fingerprint);
+            }
+            HotReloadOutcome::ParseError { new_warnings } => {
+                report.fallback_reason = Some(ReloadFallbackReason::ParseError);
+                report.warning_count = saturating_u32(new_warnings.len());
+                self.warnings.extend(new_warnings);
+            }
+            HotReloadOutcome::Rejected { reason, blocking_functions, detail } => {
+                report.set_blocking_functions(blocking_functions);
+                return (Some(reason.into()), detail);
+            }
+        }
+        (None, None)
     }
 }
 

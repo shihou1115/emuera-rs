@@ -609,7 +609,7 @@ test("CBG button click submits cbg value; update_host_input queues keys without 
 
 test("menu actions IPC: goto_title / reboot_game / reload_erb / output_log / minimize_window / get_plain_log", async () => {
   const { ctrl, invoke } = makeController({
-    goto_title: snapshot({ title: "A" }), reboot_game: snapshot({ title: "B" }), reload_erb: snapshot({ title: "C" }),
+    goto_title: snapshot({ title: "A" }), reboot_game: snapshot({ title: "B" }), reload_erb: { snapshot: snapshot({ title: "C" }), report: { outcome: "full_reboot", fallback_reason: "requested" } },
     output_log: { saved_path: "E:\\log.txt" }, minimize_window: null, get_plain_log: "plain!",
   });
   await ctrl.gotoTitle(); assert.equal(ctrl.state.snapshot.title, "A");
