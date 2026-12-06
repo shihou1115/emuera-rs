@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+smallvec = { workspace = true, features = ["serde"] }
 rustc-hash = { workspace = true }
 emuera-content = { path = "../emuera-content" }
 emuera-console = { path = "../emuera-console" }

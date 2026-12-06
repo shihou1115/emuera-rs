@@ -28,7 +28,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
     let mut stack: Vec<NestFrame> = Vec::new();
     let mut pending_sif: Option<usize> = None;
     let is_method = fl.method_return_type.is_some();
-    let file = fl.position.filename.clone();
+    let file = fl.position.filename().clone();
 
     let line_len = fl.lines.len();
     for idx in 0..line_len {

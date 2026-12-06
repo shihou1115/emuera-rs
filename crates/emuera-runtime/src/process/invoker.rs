@@ -34,6 +34,10 @@ impl RuntimeMethodInvoker<'_> {
 
 
 impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
+    fn current_local_slot(&self) -> u32 {
+        self.state.current_frame().map_or(u32::MAX, |frame| self.program.get_label(frame.current_label).local_slot)
+    }
+
     fn graphics_font_name(&self, id: i64) -> String {
         i32::try_from(id)
             .ok()
@@ -90,8 +94,9 @@ impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
             ));
         }
         let program = self.program;
-        let key = env.idents.norm_func(name);
-        let Some(id) = program.resolve_non_event(&key) else {
+        let Some(id) = program.resolve_method_call(
+            self.state.current_line(), name, env.idents.ic_function(), |n| env.idents.norm_func(n),
+        ) else {
             return Err(err_at(format!("式中関数\"@{name}\"が見つかりません"), pos_ref));
         };
         let label = program.get_label(id);
@@ -145,8 +150,18 @@ impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
         indices: &[i64],
         env: &EvalEnvRef<'_>,
     ) -> Result<Value, EmueraError> {
+        self.get_private_var_at(name, u32::MAX, indices, env)
+    }
+
+    fn get_private_var_at(
+        &self,
+        name: &str,
+        slot: u32,
+        indices: &[i64],
+        env: &EvalEnvRef<'_>,
+    ) -> Result<Value, EmueraError> {
         let pos = env.position;
-        let (frame, label_id, index, key, def) = private_ctx(self.state, self.program, env.idents, name)
+        let (frame, label_id, index, key, def) = private_ctx(self.state, self.program, env.idents, name, slot)
             .map_err(|e| attach_pos(e, pos))?;
         if def.is_ref {
             let label = self.program.get_label(label_id);
@@ -179,8 +194,19 @@ impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
         value: Value,
         env: &mut EvalEnv<'_>,
     ) -> Result<(), EmueraError> {
+        self.set_private_var_at(name, u32::MAX, indices, value, env)
+    }
+
+    fn set_private_var_at(
+        &mut self,
+        name: &str,
+        slot: u32,
+        indices: &[i64],
+        value: Value,
+        env: &mut EvalEnv<'_>,
+    ) -> Result<(), EmueraError> {
         let pos = env.position.map(PositionRef::to_owned);
-        set_private_impl(self.state, self.program, env, name, indices, value)
+        set_private_impl(self.state, self.program, env, name, slot, indices, value)
             .map_err(|e| attach_pos(e, pos.as_ref().map(ScriptPosition::as_ref)))
     }
 
@@ -191,10 +217,21 @@ impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
         delta: i64,
         env: &mut EvalEnv<'_>,
     ) -> Result<i64, EmueraError> {
+        self.plus_private_var_at(name, u32::MAX, indices, delta, env)
+    }
+
+    fn plus_private_var_at(
+        &mut self,
+        name: &str,
+        slot: u32,
+        indices: &[i64],
+        delta: i64,
+        env: &mut EvalEnv<'_>,
+    ) -> Result<i64, EmueraError> {
         // 高速経路: 通常の DYNAMIC 整数プライベート変数 (FOR のカウンタ、`X += n` など) は
         // スロットを直接 1 回で読み書きする (位置情報の複製と 2 度の名前解決を避ける)。
         // STATIC (関数の #DIM の既定) も同様に、既存スロットがあれば直接更新する。
-        let fast_slot = match private_ctx(self.state, self.program, env.idents, name) {
+        let fast_slot = match private_ctx(self.state, self.program, env.idents, name, slot) {
             Ok((_, label_id, index, _, def)) if !def.is_ref && !def.is_const => {
                 if def.scope == UserDefScope::PrivateDynamic {
                     self.state.current_frame_mut().and_then(|frame| frame.privates.get_mut(index))
@@ -223,10 +260,10 @@ impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
                 game_dir: env.game_dir,
                 position: env.position,
             };
-            self.get_private_var(name, indices, &r)?.as_int()?
+            self.get_private_var_at(name, slot, indices, &r)?.as_int()?
         };
         let next = cur.wrapping_add(delta);
-        self.set_private_var(name, indices, Value::Int(next), env)?;
+        self.set_private_var_at(name, slot, indices, Value::Int(next), env)?;
         Ok(next)
     }
 
@@ -235,8 +272,17 @@ impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
         name: &str,
         env: &EvalEnvRef<'_>,
     ) -> Result<VarLengths, EmueraError> {
+        self.private_var_lengths_at(name, u32::MAX, env)
+    }
+
+    fn private_var_lengths_at(
+        &self,
+        name: &str,
+        slot: u32,
+        env: &EvalEnvRef<'_>,
+    ) -> Result<VarLengths, EmueraError> {
         let pos = env.position;
-        let (frame, label_id, index, key, def) = private_ctx(self.state, self.program, env.idents, name)
+        let (frame, label_id, index, key, def) = private_ctx(self.state, self.program, env.idents, name, slot)
             .map_err(|e| attach_pos(e, pos))?;
         if def.is_ref {
             let label = self.program.get_label(label_id);

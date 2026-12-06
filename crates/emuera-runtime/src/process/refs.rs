@@ -60,7 +60,7 @@ pub(super) fn bound_ref<'s>(
     }
     for (i, p) in label.params.iter().enumerate() {
         if p.is_ref
-            && let VarTarget::UserPrivate(n) = &p.var.target
+            && let VarTarget::UserPrivate { name: n, .. } = &p.var.target
             && idents.norm_var(n) == key
             && let Some(Some(t)) = frame.ref_args.get(i)
         {
@@ -76,6 +76,7 @@ pub(super) fn private_ctx<'s, 'p>(
     program: &'p Program,
     idents: &IdentifierDictionary,
     name: &str,
+    slot: u32,
 ) -> Result<(&'s CallFrame, LabelId, usize, &'p str, &'p UserDefinedVarDef), EmueraError> {
     let frame = state.current_frame().ok_or_else(|| {
         EmueraError::code(format!(
@@ -83,7 +84,10 @@ pub(super) fn private_ctx<'s, 'p>(
         ))
     })?;
     let label = frame.current_label;
-    let (index, key, def) = find_private(program, idents, label, name).ok_or_else(|| {
+    let linked = program.get_label(label).private_vars().get_index(slot as usize)
+        .filter(|(key, def)| key.as_str() == name || def.name == name)
+        .map(|(key, def)| (slot as usize, key.as_str(), def));
+    let (index, key, def) = linked.or_else(|| find_private(program, idents, label, name)).ok_or_else(|| {
         EmueraError::code(format!("プライベート変数{name}の定義が見つかりません"))
     })?;
     Ok((frame, label, index, key, def))
@@ -94,11 +98,12 @@ pub(super) fn set_private_impl(
     program: &Program,
     env: &mut EvalEnv<'_>,
     name: &str,
+    slot: u32,
     indices: &[i64],
     value: Value,
 ) -> Result<(), EmueraError> {
     let (label_id, index, key, def) = {
-        let (_, label_id, index, key, def) = private_ctx(state, program, env.idents, name)?;
+        let (_, label_id, index, key, def) = private_ctx(state, program, env.idents, name, slot)?;
         (label_id, index, key, def)
     };
     if def.is_const {
@@ -147,7 +152,7 @@ pub(super) fn resolve_ref_core(
             code: *code,
             chara: if code.is_chara() { const_chara() } else { None },
         },
-        VarTarget::Local { code, sub_key } => {
+        VarTarget::Local { code, sub_key, .. } => {
             let key = match sub_key {
                 Some(k) if !k.is_empty() => k.to_string(),
                 _ => state
@@ -162,14 +167,14 @@ pub(super) fn resolve_ref_core(
             };
             ResolvedRefTarget::Local { code: *code, key }
         }
-        VarTarget::UserGlobal(name) => ResolvedRefTarget::UserGlobal { name: name.to_string() },
+        VarTarget::UserGlobal { name, .. } => ResolvedRefTarget::UserGlobal { name: name.to_string() },
         VarTarget::UserChara { name, slot } => ResolvedRefTarget::UserChara {
             name: name.to_string(),
             slot: *slot as usize,
             chara: const_chara().unwrap_or(usize::MAX),
         },
-        VarTarget::UserPrivate(name) => {
-            let (frame, label_id, _, key, def) = private_ctx(state, program, idents, name)?;
+        VarTarget::UserPrivate { name, slot } => {
+            let (frame, label_id, _, key, def) = private_ctx(state, program, idents, name, *slot)?;
             if def.is_ref {
                 bound_ref(frame, program.get_label(label_id), idents, key)
                     .cloned()

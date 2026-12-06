@@ -61,7 +61,10 @@ impl ErbLoader {
             config.sort_with_filename,
         )?;
         let file_count = paths.len();
-        let mut program = Program::default();
+        let relative_name = |p: &PathBuf| {
+            p.strip_prefix(erb_dir).unwrap_or(p).to_string_lossy().replace('/', "\\")
+        };
+        let mut program = Program::with_files(paths.iter().map(|path| relative_name(path).into()));
         let (min_level, analysis_mode) = (diag.min_level, diag.analysis_mode);
         let snapshot = idents.clone();
         let read_and_pre_parse = |p: &PathBuf| -> Result<PreParsedSource, EmueraError> {
@@ -70,11 +73,7 @@ impl ErbLoader {
             })?;
             let content = decode_era_bytes(&bytes, config.use_language);
             drop(bytes);
-            let rel = p
-                .strip_prefix(erb_dir)
-                .unwrap_or(p)
-                .to_string_lossy()
-                .replace('/', "\\");
+            let rel = relative_name(p);
             let reader = EraStreamReader::from_owned(
                 content, rel, config.use_rename_file && !rename.is_empty(),
             );
@@ -141,7 +140,7 @@ impl ErbLoader {
         diag: &mut DiagnosticSink,
         opts: ErbLoadOptions,
     ) -> Result<Program, EmueraError> {
-        let mut program = Program::default();
+        let mut program = Program::with_files(sources.iter().map(|src| src.filename.as_str().into()));
 
         // Pass 1: Read each ERB file line-by-line (preprocessor + _Rename + `{...}` continuation + private #DIM/#LOCALSIZE).
         // The file-local half (line reading, preprocessor, line classification) runs on worker threads;
@@ -204,6 +203,7 @@ fn finalize_erb_program(
     // Pass 2: Parse formal parameters `@FUNC(arg = default)` (using private #DIMs parsed in Pass 1),
     // sort labels into event/non-event buckets, resize per-function LOCAL/LOCALS/ARG/ARGS in VariableData,
     // and register user-defined #FUNCTION/#FUNCTIONS signatures on IdentifierDictionary.
+    idents.link_local_slots(program);
     set_labels_arg(
         program,
         raw_arg_texts,

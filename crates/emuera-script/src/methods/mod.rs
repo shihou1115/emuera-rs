@@ -311,8 +311,8 @@ pub fn unique_restructure_builtin(
             let variable_ready = match args.first().and_then(Option::as_ref) {
                 Some(Expr::Var(var)) => match var.target {
                     VarTarget::Builtin(_) | VarTarget::Local { .. } => true,
-                    VarTarget::UserGlobal(_) | VarTarget::UserChara { .. } => erd_ready,
-                    VarTarget::UserPrivate(_) => false,
+                    VarTarget::UserGlobal { .. } | VarTarget::UserChara { .. } => erd_ready,
+                    VarTarget::UserPrivate { .. } => false,
                 },
                 Some(Expr::Str(name)) if id == BuiltinMethodId::GetNumB => {
                     use crate::ident::ResolvedVariable;

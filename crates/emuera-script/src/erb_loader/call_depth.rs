@@ -80,7 +80,7 @@ pub(super) fn compute_call_depth_and_warn(
                     diag,
                     config.function_not_called_warning,
                     format!("関数@{}は一度も呼び出されていません", label.name),
-                    label.position.clone(),
+                    label.position.to_position(),
                 );
             }
         }

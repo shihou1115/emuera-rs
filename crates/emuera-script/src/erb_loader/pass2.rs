@@ -48,14 +48,14 @@ pub(super) fn set_labels_arg(
 
         if fl.is_event {
             let msg = format!("イベント関数@{} に引数は設定できません", fl.name);
-            diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+            diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
             fl.mark_error(msg);
             continue;
         }
         if fl.is_system {
             diag.warn(
                 format!("システム関数@{} に引数が設定されています", fl.name),
-                Some(fl.position.clone()),
+                Some(fl.position.to_position()),
                 WarningLevel::Warn,
             );
         }
@@ -66,12 +66,12 @@ pub(super) fn set_labels_arg(
             LexAnalyzeFlag::ALLOW_ASSIGNMENT,
             &lex_opts,
             idents,
-            Some((diag, Some(&fl.position))),
+            Some((diag, Some(&fl.position.to_position()))),
         );
         let mut wc = match lex_res {
             Ok(w) => w,
             Err(e) => {
-                diag.warn(e.to_string(), Some(fl.position.clone()), WarningLevel::Error);
+                diag.warn(e.to_string(), Some(fl.position.to_position()), WarningLevel::Error);
                 fl.mark_error(e.to_string());
                 continue;
             }
@@ -87,7 +87,7 @@ pub(super) fn set_labels_arg(
                     idents,
                     diag,
                     allow_private_vars: Some(fl.private_vars()),
-                    position: Some(fl.position.clone()),
+                    position: Some(fl.position.to_position()),
                 };
                 parse_arguments(&mut wc, ArgsEndWith::RightBracket, false, &mut pctx)
             };
@@ -95,7 +95,7 @@ pub(super) fn set_labels_arg(
                 Ok(subs) => {
                     if subs.is_empty() {
                         let msg = format!("関数@{}の[]内の引数は空にできません", fl.name);
-                        diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                        diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                         fl.mark_error(msg);
                         continue;
                     }
@@ -141,13 +141,13 @@ pub(super) fn set_labels_arg(
                         }
                     }
                     if let Some(msg) = sub_err {
-                        diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                        diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                         fl.mark_error(msg);
                         continue;
                     }
                 }
                 Err(e) => {
-                    diag.warn(e.to_string(), Some(fl.position.clone()), WarningLevel::Error);
+                    diag.warn(e.to_string(), Some(fl.position.to_position()), WarningLevel::Error);
                     fl.mark_error(e.to_string());
                     continue;
                 }
@@ -163,7 +163,7 @@ pub(super) fn set_labels_arg(
             ',' => '\0',
             _ => {
                 let msg = format!("関数@{}の引数の書式が間違っています", fl.name);
-                diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                 fl.mark_error(msg);
                 continue;
             }
@@ -181,7 +181,7 @@ pub(super) fn set_labels_arg(
                 wc.shift_next();
                 if !wc.eol() {
                     let msg = format!("関数@{}の引数閉じカッコの後に余分な文字があります", fl.name);
-                    diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                    diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                     fl.mark_error(msg);
                     failed = true;
                 }
@@ -190,7 +190,7 @@ pub(super) fn set_labels_arg(
             if wc.eol() {
                 if close_char != '\0' {
                     let msg = format!("関数@{}の引数に対応する'{close_char}'がありません", fl.name);
-                    diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                    diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                     fl.mark_error(msg);
                     failed = true;
                 }
@@ -209,7 +209,7 @@ pub(super) fn set_labels_arg(
                     idents,
                     diag,
                     allow_private_vars: Some(fl.private_vars()),
-                    position: Some(fl.position.clone()),
+                    position: Some(fl.position.to_position()),
                 };
                 parse_expression(&mut wc, term_end, &mut pctx)
             };
@@ -245,7 +245,7 @@ pub(super) fn set_labels_arg(
                         res
                     };
                     if let Err(e) = fold_res {
-                        diag.warn(e.to_string(), Some(fl.position.clone()), WarningLevel::Error);
+                        diag.warn(e.to_string(), Some(fl.position.to_position()), WarningLevel::Error);
                         fl.mark_error(e.to_string());
                         failed = true;
                         break;
@@ -254,13 +254,13 @@ pub(super) fn set_labels_arg(
                 }
                 Ok(_) => {
                     let msg = format!("関数@{}の引数には代入可能な変数を指定してください", fl.name);
-                    diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                    diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                     fl.mark_error(msg);
                     failed = true;
                     break;
                 }
                 Err(e) => {
-                    diag.warn(e.to_string(), Some(fl.position.clone()), WarningLevel::Error);
+                    diag.warn(e.to_string(), Some(fl.position.to_position()), WarningLevel::Error);
                     fl.mark_error(e.to_string());
                     failed = true;
                     break;
@@ -269,14 +269,14 @@ pub(super) fn set_labels_arg(
 
             if var.is_calc || var.is_const {
                 let msg = format!("関数@{}の引数には代入可能な変数を指定してください({})", fl.name, var.name());
-                diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                 fl.mark_error(msg);
                 failed = true;
                 break;
             }
             if !var.is_ref && var.is_no_arg && (var.dimensions > 1 || var.is_chara) {
                 let msg = format!("関数@{}の配列引数{}の要素が指定されていません", fl.name, var.name());
-                diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                 fl.mark_error(msg);
                 failed = true;
                 break;
@@ -290,14 +290,14 @@ pub(super) fn set_labels_arg(
                     .any(|a| !matches!(a, Expr::Int(_)))
             {
                 let msg = format!("関数@{}の引数の添え字には定数を指定してください", fl.name);
-                diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                 fl.mark_error(msg);
                 failed = true;
                 break;
             }
 
             if config.check_duplicate_identifier {
-                warn_erd_identifier_duplicate(var.name(), constant, diag, &fl.position);
+                warn_erd_identifier_duplicate(var.name(), constant, diag, &fl.position.to_position());
             }
 
             // Track ARG/ARGS required minimum length (`LabelDictionary.SortLabels`)
@@ -330,7 +330,7 @@ pub(super) fn set_labels_arg(
             if !seen_vars.insert(sig_key) {
                 diag.warn(
                     format!("関数@{}の引数{}が重複して指定されています", fl.name, var.name()),
-                    Some(fl.position.clone()),
+                    Some(fl.position.to_position()),
                     WarningLevel::Warn,
                 );
             }
@@ -340,7 +340,7 @@ pub(super) fn set_labels_arg(
                 VarTarget::Local {
                     code: VariableCode::ARG | VariableCode::ARGS,
                     ..
-                } | VarTarget::UserPrivate(_)
+                } | VarTarget::UserPrivate { .. }
             );
 
             let mut default_val = None;
@@ -350,7 +350,7 @@ pub(super) fn set_labels_arg(
                         "関数@{}の引数の初期値を定義できるのは\"ARG\"、\"ARGS\"またはプライベート変数のみです",
                         fl.name
                     );
-                    diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                    diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                     fl.mark_error(msg);
                     failed = true;
                     break;
@@ -360,7 +360,7 @@ pub(super) fn set_labels_arg(
                         "関数@{}の参照型引数{}に初期値は定義できません",
                         fl.name, var.name()
                     );
-                    diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                    diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                     fl.mark_error(msg);
                     failed = true;
                     break;
@@ -378,7 +378,7 @@ pub(super) fn set_labels_arg(
                         idents,
                         diag,
                         allow_private_vars: Some(fl.private_vars()),
-                        position: Some(fl.position.clone()),
+                        position: Some(fl.position.to_position()),
                     };
                     parse_expression(&mut wc, def_end, &mut pctx)
                 };
@@ -409,7 +409,7 @@ pub(super) fn set_labels_arg(
                                         "関数@{}の引数{}の型と初期値の型が一致していません",
                                         fl.name, var.name()
                                     );
-                                    diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                                    diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                                     fl.mark_error(msg);
                                     failed = true;
                                     break;
@@ -422,7 +422,7 @@ pub(super) fn set_labels_arg(
                                         "関数@{}の引数{}の型と初期値の型が一致していません",
                                         fl.name, var.name()
                                     );
-                                    diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                                    diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                                     fl.mark_error(msg);
                                     failed = true;
                                     break;
@@ -434,13 +434,13 @@ pub(super) fn set_labels_arg(
                                     "関数@{}の引数の初期値には定数のみを指定できます",
                                     fl.name
                                 );
-                                diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                                diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                                 fl.mark_error(msg);
                                 failed = true;
                                 break;
                             }
                             Err(err) => {
-                                diag.warn(err.to_string(), Some(fl.position.clone()), WarningLevel::Error);
+                                diag.warn(err.to_string(), Some(fl.position.to_position()), WarningLevel::Error);
                                 fl.mark_error(err.to_string());
                                 failed = true;
                                 break;
@@ -452,13 +452,13 @@ pub(super) fn set_labels_arg(
                             "関数@{}の引数{}の'='の後に初期値がありません",
                             fl.name, var.name()
                         );
-                        diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+                        diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
                         fl.mark_error(msg);
                         failed = true;
                         break;
                     }
                     Err(err) => {
-                        diag.warn(err.to_string(), Some(fl.position.clone()), WarningLevel::Error);
+                        diag.warn(err.to_string(), Some(fl.position.to_position()), WarningLevel::Error);
                         fl.mark_error(err.to_string());
                         failed = true;
                         break;
@@ -495,7 +495,7 @@ pub(super) fn set_labels_arg(
                 break;
             }
             let msg = format!("関数@{}の引数リストの区切りが不正です", fl.name);
-            diag.warn(&msg, Some(fl.position.clone()), WarningLevel::Error);
+            diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
             fl.mark_error(msg);
             failed = true;
             break;
@@ -526,19 +526,19 @@ pub(super) fn resize_function_locals(program: &Program, vars: &mut VariableData)
         }
         if let Some(len) = fl.local_length() {
             vars.local_ints
-                .insert((VariableCode::LOCAL, fl.key.as_ref()), vec![0; len]);
+                .insert_linked(VariableCode::LOCAL, fl.key.as_ref(), fl.local_slot, vec![0; len]);
         }
         if let Some(len) = fl.locals_length() {
             vars.local_strs
-                .insert((VariableCode::LOCALS, fl.key.as_ref()), vec![None; len]);
+                .insert_linked(VariableCode::LOCALS, fl.key.as_ref(), fl.local_slot, vec![None; len]);
         }
         if let Some(len) = fl.arg_length() {
             vars.local_ints
-                .insert((VariableCode::ARG, fl.key.as_ref()), vec![0; len]);
+                .insert_linked(VariableCode::ARG, fl.key.as_ref(), fl.local_slot, vec![0; len]);
         }
         if let Some(len) = fl.args_length() {
             vars.local_strs
-                .insert((VariableCode::ARGS, fl.key.as_ref()), vec![None; len]);
+                .insert_linked(VariableCode::ARGS, fl.key.as_ref(), fl.local_slot, vec![None; len]);
         }
     }
 }

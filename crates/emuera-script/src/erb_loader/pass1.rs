@@ -240,7 +240,7 @@ pub(super) fn apply_parsed_source(
                         id,
                         lbl.name,
                         key,
-                        pos.to_owned(),
+                        program.interned_position(file_order, line_no),
                         file_order,
                         is_event,
                         is_system,

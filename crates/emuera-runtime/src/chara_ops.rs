@@ -42,9 +42,9 @@ impl Operand {
                 VarTarget::Builtin(code)
             }
             ResolvedRefTarget::Local { code, key } => {
-                VarTarget::Local { code, sub_key: Some(key.into_boxed_str()) }
+                VarTarget::Local { code, slot: u32::MAX, sub_key: Some(key.into_boxed_str()) }
             }
-            ResolvedRefTarget::UserGlobal { name } => VarTarget::UserGlobal(name.into_boxed_str()),
+            ResolvedRefTarget::UserGlobal { name } => VarTarget::UserGlobal { name: name.into_boxed_str(), slot: u32::MAX },
             ResolvedRefTarget::UserChara { name, slot, chara } => {
                 if !var.is_chara {
                     let chara_idx = if chara == usize::MAX {
@@ -187,10 +187,10 @@ pub(crate) fn named_var(env: &mut ExecEnv<'_>, name: &str) -> Result<VariableRef
         .ok_or_else(|| EmueraError::code(format!("Unknown variable {name}")))?;
     let (target, is_str, is_const, is_calc, is_chara, is_ref, dims) = match resolved {
         ResolvedVariable::Builtin(code) => (VarTarget::Builtin(code), code.is_str(), code.is_unchangeable(), code.is_calc(), code.is_chara(), false, code.dimensions()),
-        ResolvedVariable::Local(code) => (VarTarget::Local { code, sub_key: key.map(Into::into) }, code.is_str(), false, false, false, false, 1),
-        ResolvedVariable::UserGlobal(def) => (VarTarget::UserGlobal(def.name.into_boxed_str()), def.is_str, def.is_const, false, false, def.is_ref, def.lengths.len() as u8),
+        ResolvedVariable::Local(code) => (VarTarget::Local { code, slot: u32::MAX, sub_key: key.map(Into::into) }, code.is_str(), false, false, false, false, 1),
+        ResolvedVariable::UserGlobal(def) => (VarTarget::UserGlobal { name: def.name.into_boxed_str(), slot: u32::MAX }, def.is_str, def.is_const, false, false, def.is_ref, def.lengths.len() as u8),
         ResolvedVariable::UserChara { slot, def } => (VarTarget::UserChara { name: def.name.into_boxed_str(), slot: slot as u32 }, def.is_str, def.is_const, false, true, def.is_ref, def.lengths.len() as u8),
-        ResolvedVariable::UserPrivate(def) => (VarTarget::UserPrivate(def.name.into_boxed_str()), def.is_str, def.is_const, false, def.chara_data, def.is_ref, def.lengths.len() as u8),
+        ResolvedVariable::UserPrivate(def) => (VarTarget::UserPrivate { name: def.name.into_boxed_str(), slot: u32::MAX }, def.is_str, def.is_const, false, def.chara_data, def.is_ref, def.lengths.len() as u8),
     };
     Ok(VariableRef {
         target,

@@ -848,6 +848,39 @@ mod tests {
         assert!(custom.json);
     }
 
+
+    #[test]
+    fn benchmark_games_keep_v017_save_bytes() {
+        let synthetic = generate_synthetic_large().unwrap();
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/llm-demo");
+        for (name, dir) in [("synthetic", &synthetic.0), ("llm-demo", &demo)] {
+            let saves = TemporaryDirectory::new().unwrap();
+            let (mut game, _, _) = load_timed(dir, Some(saves.0.clone()), &mut Vec::new()).unwrap();
+            game.rng = Sfmt19937::from_seed(1);
+            game.config.system_save_in_binary = true;
+            game.config.zip_save_data = true;
+            let buttons = Rc::new(Cell::new(0));
+            let console = CapturedConsole {
+                inner: HeadlessConsole::new(),
+                output: Rc::new(Cell::new(None)),
+                button_generation: Some(buttons.clone()),
+            };
+            let mut process = Process::new(game, Box::new(console));
+            let (_, turns) = drive_bench_process(&mut process, 50, 1_000_000, &buttons).unwrap();
+            assert_eq!(turns, 50);
+            let g = process.game();
+            emuera_runtime::save_load::save_to(&saves.0, 0, "golden", &g.config, &g.constant, &g.var_data).unwrap();
+            let path = emuera_runtime::save_load::save_file_path(&saves.0, &g.config, 0).unwrap();
+            let bytes = fs::read(path).unwrap();
+            let expected: &[u8] = match name {
+                "synthetic" => include_bytes!("../tests/fixtures/v017-synthetic.bin"),
+                _ => include_bytes!("../tests/fixtures/v017-llm-demo.bin"),
+            };
+            assert_eq!(bytes.len(), expected.len(), "{name}");
+            assert_eq!(bytes.iter().zip(expected).position(|(a, b)| a != b), None, "{name}");
+        }
+    }
+
     #[test]
     fn synthetic_large_loads_and_executes_every_method() {
         let options = parse(&["--runs", "1", "--synthetic-large", "--steps", "1", "--json"]).unwrap().unwrap();

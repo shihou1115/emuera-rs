@@ -118,7 +118,7 @@ pub(super) fn node_at(program: &Program, label: LabelId, index: usize) -> Option
 pub(super) fn line_pos(program: &Program, label: LabelId, index: usize) -> Option<PositionRef<'_>> {
     let fl = program.labels.get(label.0)?;
     let line = fl.lines.get(index)?;
-    Some(PositionRef::new(&fl.position.filename, line.line_no))
+    Some(PositionRef::new(fl.position.filename(), line.line_no))
 }
 
 pub(super) fn pos_of(program: &Program, label: LabelId, index: usize) -> PositionRef<'_> {

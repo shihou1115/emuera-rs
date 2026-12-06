@@ -2,7 +2,7 @@ use crate::instruction::FunctionCode;
 use crate::methods::id::{BUILTIN_METHODS, BuiltinMethodId};
 use crate::value::{Value, ValueType};
 use emuera_core::{Config, DefineMacro, EmueraError, MacroProvider, ScriptPosition};
-use emuera_data::{ConstantData, UserDefinedVarDef, UserDefinedVarStorage, VariableCode, VariableData};
+use emuera_data::{ConstantData, UserDefinedVarDef, VariableCode, VariableData};
 use std::collections::{HashMap, HashSet};
 
 const BAD_SYMBOL_AS_IDENTIFIER: &[char] = &[
@@ -386,9 +386,10 @@ pub struct IdentifierDictionary {
     scoped_var_instructions: bool,
     llm_exposed_vars: Vec<(String, String)>,
     macros: HashMap<String, DefineMacro>,
-    user_global_vars: rustc_hash::FxHashMap<String, UserDefinedVarDef>,
+    user_global_vars: indexmap::IndexMap<String, UserDefinedVarDef, rustc_hash::FxBuildHasher>,
     user_chara_vars: HashMap<String, (usize, UserDefinedVarDef)>,
     user_methods: HashMap<String, UserMethodSignature>,
+    local_slots: indexmap::IndexSet<String, rustc_hash::FxBuildHasher>,
     private_dim_names: HashSet<String>,
     disabled_names: HashSet<String>,
     forbidden_vars: HashSet<VariableCode>,
@@ -447,6 +448,7 @@ impl IdentifierDictionary {
             user_global_vars: Default::default(),
             user_chara_vars: HashMap::new(),
             user_methods: HashMap::new(),
+            local_slots: Default::default(),
             private_dim_names: HashSet::new(),
             disabled_names: HashSet::new(),
             forbidden_vars,
@@ -547,6 +549,22 @@ impl IdentifierDictionary {
 
     pub fn macro_count(&self) -> usize {
         self.macros.len()
+    }
+
+    pub(crate) fn link_local_slots(&mut self, program: &mut crate::Program) {
+        self.local_slots.clear();
+        for label in &mut program.labels {
+            let (index, _) = self.local_slots.insert_full(label.key.to_string());
+            label.local_slot = u32::try_from(index).expect("local slot overflow");
+        }
+    }
+
+    pub fn local_slot(&self, key: &str) -> u32 {
+        self.local_slots.get_index_of(key).and_then(|n| u32::try_from(n).ok()).unwrap_or(u32::MAX)
+    }
+
+    pub fn user_global_slot(&self, name: &str) -> u32 {
+        self.user_global_vars.get_index_of(name).and_then(|n| u32::try_from(n).ok()).unwrap_or(u32::MAX)
     }
 
     pub fn user_global_var_count(&self) -> usize {
@@ -836,9 +854,8 @@ impl IdentifierDictionary {
             }
             self.user_chara_vars.insert(key, (slot, def));
         } else {
-            let storage = UserDefinedVarStorage::from_def(&def);
+            vars.user_def_storage.insert_definition(&def);
             vars.user_def_defs.push(def.clone());
-            vars.user_def_storage.insert(key.clone(), storage);
             self.user_global_vars.insert(key, def);
         }
         Ok(())

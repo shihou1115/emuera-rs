@@ -151,7 +151,7 @@ pub(super) fn exec_ref(
     let InstructionArg::Ref(r) = arg else {
         return Err(missing_link(FunctionCode::REF));
     };
-    let VarTarget::UserPrivate(dst_name) = &r.dst.target else {
+    let VarTarget::UserPrivate { name: dst_name, .. } = &r.dst.target else {
         return Err(EmueraError::code(format!(
             "REFの第1引数{}は参照型変数(REF)でなければなりません",
             r.dst.name()
