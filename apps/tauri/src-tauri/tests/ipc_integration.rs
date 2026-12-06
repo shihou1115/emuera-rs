@@ -1760,6 +1760,7 @@ WAIT"#,
         server.await.unwrap();
     }
 
+    #[cfg(windows)]
     fn build_store_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut cd = Vec::new();
@@ -1815,6 +1816,7 @@ WAIT"#,
         out
     }
 
+    #[cfg(windows)]
     async fn reply_redirect(mut socket: tokio::net::TcpStream, location: &str) {
         use tokio::io::AsyncWriteExt;
         let resp = format!(

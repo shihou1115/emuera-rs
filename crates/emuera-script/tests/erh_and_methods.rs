@@ -411,7 +411,6 @@ fn case_expressions_and_variable_str_arg_term() {
     assert!(eval_case_match(&Value::Str("zoo".into()), &str_cases[2], &mut ectx).unwrap());
 
     // VariableStrArgTerm: static keyword `ABL:0:技巧` and dynamic `ABL:0:(RESULTS:0)`
-    drop(ectx);
     assert_eq!(env.eval_int("ABL:0:技巧"), 3);
     env.var_data.str_1d_mut(VariableCode::RESULTS)[0] = Some("感覚".to_string());
     assert_eq!(env.eval_int("ABL:0:(RESULTS:0)"), 5);

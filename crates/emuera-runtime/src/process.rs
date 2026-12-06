@@ -554,7 +554,7 @@ impl Process {
             debug_mode,
             ..
         } = &mut self.game;
-        let env = ExecEnv {
+        ExecEnv {
             config,
             replace,
             constant,
@@ -575,8 +575,7 @@ impl Process {
             next_request_id: &mut self.next_request_id,
             llm: &mut self.llm_state,
             in_method: false,
-        };
-        env
+        }
     }
 
     /// Builds an [`EvalContext`] over disjoint fields of `self` for the current call frame.
