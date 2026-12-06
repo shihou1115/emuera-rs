@@ -821,7 +821,7 @@ pub async fn update_bookmark(
     let context = format!("Game: {}\nPrevious summary:\n{}\nNew events:\n{}",
         snapshot.title, baseline.rolling_summary, snapshot.new_lines_text);
     let path = dir.to_string_lossy();
-    sync_player_names(&host, &hub);
+    sync_player_names(host, hub);
     let mut outcome = hub.stream_text(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
         config, id: request_id, feature: "update_story_bookmark", epoch: snapshot.epoch,
         allow_remote, confirm_token: confirm_token.as_deref(), context: &context, redact: &[path.as_ref()],
@@ -925,7 +925,7 @@ pub async fn suggest_debug_watches_with_config(
     let string = json!({"type": "string"});
     let watch = object_schema(&[("expr", string.clone()), ("label", string.clone()), ("reason", string.clone())]);
     let schema = object_schema(&[("summary", string), ("suggestions", json!({"type": "array", "items": watch, "maxItems": 8}))]);
-    sync_player_names(&host, &hub);
+    sync_player_names(host, hub);
     let outcome = hub.structured(&phase_two_request!(config, request_id, "suggest_debug_watches", snapshot,
         approval, context, path, High, false),
         "Suggest up to 8 read-only ERB watch expressions. Use Japanese for the summary, labels and reasons.", schema, || None).await;
@@ -966,7 +966,7 @@ pub async fn analyze_debug_trace_with_config(
         ("confidence", json!({"type": "string", "enum": ["high", "medium", "low"]}))]);
     let schema = object_schema(&[("summary", string), ("hypotheses", json!({"type": "array", "items": hypothesis})),
         ("suggested_watches", json!({"type": "array", "items": {"type": "string"}, "maxItems": 8})), ("cautions", strings)]);
-    sync_player_names(&host, &hub);
+    sync_player_names(host, hub);
     let outcome = hub.structured(&phase_two_request!(config, request_id, "analyze_debug_trace", snapshot,
         approval, context, path, High, false),
         "Analyze the ERB trace in Japanese. Tie hypotheses to evidence and propose read-only watch expressions.", schema, || None).await;
@@ -1009,7 +1009,7 @@ pub async fn filter_choices_with_config(
     let item = object_schema(&[("value", string.clone()), ("label", string.clone()),
         ("reason", string.clone()), ("score", json!({"type": "number"}))]);
     let schema = object_schema(&[("summary", string), ("matches", json!({"type": "array", "items": item}))]);
-    sync_player_names(&host, &hub);
+    sync_player_names(host, hub);
     let mut outcome = hub.structured(&phase_two_request!(config, request_id, "filter_choices", snapshot,
         approval, context, path, High, false),
         "Rank visible choices for the goal. Copy each selected value exactly.", schema, || {
@@ -1053,7 +1053,7 @@ pub async fn draft_key_macro_with_config(
     let string = json!({"type": "string"});
     let schema = object_schema(&[("summary", string.clone()), ("sequence", string.clone()),
         ("explanation", string.clone()), ("cautions", json!({"type": "array", "items": string}))]);
-    sync_player_names(&host, &hub);
+    sync_player_names(host, hub);
     let mut outcome = hub.structured(&phase_two_request!(config, request_id, "draft_key_macro", snapshot,
         approval, context, path, High, false),
         "Draft a single-line Emuera key macro and explain it in Japanese.", schema, || None).await;
@@ -1092,7 +1092,7 @@ pub async fn semantic_search_log_with_config(
     let config = config.await?;
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
     let context = "";
-    sync_player_names(&host, &hub);
+    sync_player_names(host, hub);
     let outcome = hub.search(&phase_two_request!(config, request_id, "semantic_search_log", snapshot,
         approval, context, path, Low, true), &query, &snapshot.chunks, max_results.unwrap_or(10).clamp(1, 50)).await;
     reconcile_ai_outcome(host, outcome)

@@ -25,6 +25,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: Frontend tests
         working-directory: apps/tauri/frontend

@@ -381,7 +381,18 @@ pub fn html_to_display_lines_with_sprites(
     generation: i64,
     sprites: Option<&dyn SpriteLookup>,
 ) -> Result<Vec<DisplayLine>, EmueraError> {
-    parse_display_lines(html, measure, cfg, generation, sprites, false, None, None)
+    parse_display_lines(
+        html,
+        ParseLinesOpts {
+            measure,
+            cfg,
+            generation,
+            sprites,
+            in_div: false,
+            buttons_out: None,
+            inherited: None,
+        },
+    )
 }
 
 /// `Html2ButtonList` (EM+EE `HTML_PRINT str, <non-zero>`): the HTML's buttons for the print
@@ -394,20 +405,45 @@ pub fn html_to_button_list_with_sprites(
     sprites: Option<&dyn SpriteLookup>,
 ) -> Result<Vec<Option<DisplayButton>>, EmueraError> {
     let mut out = Vec::new();
-    parse_display_lines(html, measure, cfg, generation, sprites, false, Some(&mut out), None)?;
+    parse_display_lines(
+        html,
+        ParseLinesOpts {
+            measure,
+            cfg,
+            generation,
+            sprites,
+            in_div: false,
+            buttons_out: Some(&mut out),
+            inherited: None,
+        },
+    )?;
     Ok(out)
+}
+
+/// Rendering context and nesting options for [`parse_display_lines`].
+struct ParseLinesOpts<'a> {
+    measure: &'a dyn StringMeasure,
+    cfg: &'a ConsoleConfig,
+    generation: i64,
+    sprites: Option<&'a dyn SpriteLookup>,
+    in_div: bool,
+    buttons_out: Option<&'a mut Vec<Option<DisplayButton>>>,
+    inherited: Option<&'a State>,
 }
 
 fn parse_display_lines(
     html: &str,
-    measure: &dyn StringMeasure,
-    cfg: &ConsoleConfig,
-    generation: i64,
-    sprites: Option<&dyn SpriteLookup>,
-    in_div: bool,
-    buttons_out: Option<&mut Vec<Option<DisplayButton>>>,
-    inherited: Option<&State>,
+    opts: ParseLinesOpts<'_>,
 ) -> Result<Vec<DisplayLine>, EmueraError> {
+    let ParseLinesOpts {
+        measure,
+        cfg,
+        generation,
+        sprites,
+        in_div,
+        buttons_out,
+        inherited,
+    } = opts;
     let gen_value = generation;
     let mut css: Vec<DisplayPart> = Vec::new();
     let mut buttons: Vec<Option<DisplayButton>> = Vec::new();
@@ -491,7 +527,18 @@ fn parse_display_lines(
                         .sum::<i64>();
                     let inner_w = (i64::from(div.width) - horizontal).clamp(1, i64::from(i32::MAX)) as i32;
                     let sub_cfg = ConsoleConfig { drawable_width: inner_w, window_x: inner_w, ..cfg.clone() };
-                    div.children = parse_display_lines(&inner, measure, &sub_cfg, generation, sprites, true, None, None)?;
+                    div.children = parse_display_lines(
+                        &inner,
+                        ParseLinesOpts {
+                            measure,
+                            cfg: &sub_cfg,
+                            generation,
+                            sprites,
+                            in_div: true,
+                            buttons_out: None,
+                            inherited: None,
+                        },
+                    )?;
                 }
             }
         }
@@ -875,7 +922,18 @@ fn layout_div_vvii(
     let wide = i32::MAX / 4;
     let sub_cfg = ConsoleConfig { drawable_width: wide, window_x: wide, ..cfg.clone() };
     // AngleSharp の DOM では div は外側の <b> / <font> の子になるため、その書式を引き継ぐ。
-    div.children = parse_display_lines(inner, measure, &sub_cfg, generation, sprites, true, None, Some(outer))?;
+    div.children = parse_display_lines(
+        inner,
+        ParseLinesOpts {
+            measure,
+            cfg: &sub_cfg,
+            generation,
+            sprites,
+            in_div: true,
+            buttons_out: None,
+            inherited: Some(outer),
+        },
+    )?;
     let pad = div.box_model.padding;
     if div.width == VVII_DIV_AUTO {
         let content = div
