@@ -536,7 +536,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
 
   // ---------- log search (Ctrl+F)
   function clearSearchMarks() {
-    for (const el of lines.querySelectorAll(".search-hit")) el.classList.remove("search-hit", "search-current");
+    for (const el of searchHits) el.classList.remove("search-hit", "search-current");
     searchHits = [];
   }
   function runSearch({ keepIndex = false, scroll = true } = {}) {
@@ -557,7 +557,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     $("search-count").textContent = n ? `${searchIdx + 1} / ${n}` : "0 件";
     searchBar.classList.toggle("no-hit", !!searchInput.value && n === 0);
     searchHits.forEach((el, i) => el.classList.toggle("search-current", i === searchIdx));
-    if (scroll && n) { searchHits[searchIdx].scrollIntoView({ block: "center" }); updateBacklogUi(); }
+    if (scroll && n) { renderer.revealRow(searchHits[searchIdx]).scrollIntoView({ block: "center" }); updateBacklogUi(); }
   }
   function moveHit(dir) {
     if (!searchHits.length) { runSearch(); return; }
@@ -613,8 +613,9 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
         const row = rows[index];
         if (!row || !renderer?.rows().includes(row)) return;
         clearSearchMarks();
+        searchHits = [row];
         row.classList.add("search-hit", "search-current");
-        row.scrollIntoView({ block: "center" });
+        renderer.revealRow(row).scrollIntoView({ block: "center" });
         updateBacklogUi();
       }),
     });
