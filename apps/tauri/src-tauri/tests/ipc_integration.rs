@@ -39,6 +39,206 @@ fn fixture(script: &str) -> TempDir {
     game
 }
 
+#[test]
+fn diagnostic_analysis_resolves_real_script_context_and_safe_fixes() {
+    use emuera_core::ScriptPosition;
+    use emuera_tauri::diag_analysis::{DiagnosticCategory as Category, IdentifierKind as Kind, QuickFixKind as Fix};
+
+    let game = fixture(concat!(
+        "WAIT\n",
+        "@CHECK\n",
+        "CALL ISIMTERCHANGEABILITY_K4518 ; leave ISIMTERCHANGEABILITY_K4518 in the comment\n",
+        "GLOBAL_TOTLA = 1\n",
+        "RESULT = FINDELEMENT(FLAG, 0, 1, 2, 3, 4)\n",
+        "LOCAL = GLOBAL_TOTAL + ABL:筋力 + BUMP + HELPER() +\n",
+        "GLOBAL_TOTLA = GLOBAL_TOTLA + 1\n",
+        "SPLIT \"x\", \",\", RESULTS, RESULT, RESULT\n",
+        "@ISINTERCHANGEABILITY_K4518\n",
+        "RETURN\n",
+        "@HELPER\n",
+        "#FUNCTION\n",
+        "RETURNF 1\n",
+        "@パラメータ強化\n",
+        "RETURN",
+    ));
+    game.write("emuera.config", "FunctionNotFoundWarning:DISPLAY");
+    game.write("erb/vars.ERH", "#DIM GLOBAL GLOBAL_TOTAL\n#DIMS パラメータ強化\n#DEFINE BUMP 4");
+    game.write("csv/ABL.CSV", "0,筋力");
+    let mut session = AppSession::new();
+    let state = session.load_game(game.0.clone(), None, true);
+    assert_loaded(&state);
+    let analyze = |message: &str, line| {
+        session.analyze_diagnostic("warn", message, Some(&ScriptPosition::new("test.erb", line)))
+    };
+
+    let analyze_warning = |message: &str| {
+        let warning = state.warnings.iter().find(|warning| warning.message == message)
+            .unwrap_or_else(|| panic!("Missing warning: {message}\n{:?}", state.warnings));
+        session.analyze_diagnostic("warn", &warning.message, warning.position.as_ref())
+    };
+    let unknown = analyze_warning("呼び出し先関数@ISIMTERCHANGEABILITY_K4518が見つかりません");
+    let expected_file = Path::new("erb").join("test.erb").to_string_lossy().into_owned();
+    assert_eq!(unknown.category, Category::UnknownFunction);
+    assert_eq!(unknown.resolved_file.as_deref(), Some(expected_file.as_str()));
+    assert_eq!(unknown.line, Some(4));
+    let function = unknown.function.as_ref().unwrap();
+    assert_eq!((&*function.name, function.start_line, function.end_line), ("CHECK", 3, 9));
+    assert!(function.text.starts_with("3: @CHECK\n4: CALL "));
+    assert_eq!(unknown.identifiers[0].candidates[0], "ISINTERCHANGEABILITY_K4518");
+    assert_eq!(unknown.quick_fixes[0].kind, Fix::Rename);
+    let edit = unknown.quick_fixes[0].edit.as_ref().unwrap();
+    assert_eq!(edit.original, "CALL ISIMTERCHANGEABILITY_K4518 ; leave ISIMTERCHANGEABILITY_K4518 in the comment");
+    assert_eq!(edit.replacement, "CALL ISINTERCHANGEABILITY_K4518 ; leave ISIMTERCHANGEABILITY_K4518 in the comment");
+    assert_eq!(edit.file, expected_file);
+    assert_eq!(edit.line, 4);
+    assert!(unknown.format_for_llm().contains("ISIMTERCHANGEABILITY_K4518 | Unknown"));
+    assert_eq!(serde_json::to_value(&unknown).unwrap()["category"], "unknown_function");
+
+    let typo_message = "\"GLOBAL_TOTLA\"は解釈できない識別子です";
+    let typo = analyze(typo_message, 5);
+    assert_eq!(typo.category, Category::UnknownIdentifier);
+    assert_eq!(typo.identifiers[0].candidates[0], "GLOBAL_TOTAL");
+    let rename = &typo.quick_fixes[0];
+    assert_eq!(rename.edit.as_ref().unwrap().replacement, "GLOBAL_TOTAL = 1");
+    let ambiguous = analyze(typo_message, 8);
+    assert_eq!(ambiguous.quick_fixes[0].kind, Fix::Rename);
+    assert!(ambiguous.quick_fixes.iter().all(|fix| fix.edit.is_none()));
+
+    let expression = analyze("式が異常です", 7);
+    assert_eq!(expression.category, Category::ExpressionError);
+    let identifier = |name| expression.identifiers.iter().find(|ident| ident.name == name).unwrap();
+    assert_eq!(identifier("LOCAL").kind, Kind::BuiltinVariable);
+    assert_eq!(identifier("筋力").kind, Kind::CsvName);
+    assert_eq!(identifier("BUMP").kind, Kind::Macro);
+    assert_eq!(identifier("GLOBAL_TOTAL").definition.as_ref().unwrap().text, "#DIM GLOBAL GLOBAL_TOTAL");
+    let helper = identifier("HELPER");
+    assert_eq!(helper.kind, Kind::UserFunction);
+    assert_eq!(helper.definition.as_ref().unwrap().text, "@HELPER");
+    assert_eq!(helper.definition.as_ref().unwrap().line, 12);
+
+    for (message, line, name, min, max, kind) in [
+        ("FINDELEMENT関数の引数が多すぎます", 6, "FINDELEMENT", 2, 5, Kind::BuiltinFunction),
+        ("FINDLASTELEMENT関数には少なくとも2つの引数が必要です", 6, "FINDLASTELEMENT", 2, 5, Kind::BuiltinFunction),
+        ("SPLITの引数が多すぎます", 9, "SPLIT", 3, 4, Kind::BuiltinInstruction),
+    ] {
+        let args = analyze(message, line);
+        assert_eq!(args.category, Category::ArgumentCount);
+        assert_eq!(args.identifiers[0].kind, kind);
+        let spec = args.signature.unwrap();
+        assert_eq!((&*spec.name, spec.min_args, spec.max_args), (name, min, Some(max)));
+        if name == "FINDELEMENT" {
+            assert!(spec.summary.contains("FLAG は整数配列のため最大4引数"), "{}", spec.summary);
+        }
+        assert_eq!(args.quick_fixes[0].kind, Fix::Signature);
+        assert!(args.quick_fixes[0].edit.is_none());
+    }
+
+    let conflict = analyze_warning("関数名パラメータ強化はユーザー定義の広域変数名に使用されています");
+    assert_eq!(conflict.category, Category::NameConflict);
+    let def = conflict.identifiers[0].definition.as_ref().unwrap();
+    assert_eq!((def.line, def.text.as_str()), (2, "#DIMS パラメータ強化"));
+    assert!(def.file.ends_with("vars.ERH"));
+    assert_eq!(conflict.identifiers[1].kind, Kind::UserFunction);
+    assert_eq!(conflict.identifiers[1].definition.as_ref().unwrap().text, "@パラメータ強化");
+    assert_eq!(conflict.quick_fixes.len(), 2);
+    assert!(conflict.quick_fixes.iter().all(|fix| fix.kind == Fix::ShowDefinition && fix.edit.is_none()));
+    assert!(conflict.quick_fixes[0].label.ends_with("test.erb:15"));
+    assert!(conflict.quick_fixes[1].label.ends_with("vars.ERH:2"));
+
+    assert_eq!(analyze("その他の警告", 1).category, Category::Other);
+    assert!(session.read_game_source_file("../outside.txt").is_none());
+    assert!(session.read_game_source_file("erb\\..\\game.txt").is_none());
+    assert!(session.read_game_source_file("csv/GAMEBASE.CSV").is_some());
+    assert!(session.read_game_source_file("unknown.json").is_none());
+    let missing = session.analyze_diagnostic("error", "式が異常です", Some(&ScriptPosition::new("missing.erb", 13)));
+    assert_eq!(missing.category, Category::ExpressionError);
+    assert_eq!(missing.line, Some(13));
+    assert!(missing.resolved_file.is_none());
+    assert!(missing.function.is_none());
+    assert_eq!(AppSession::new().analyze_diagnostic("info", "", None), Default::default());
+}
+
+#[test]
+fn diagnostic_excerpt_bounds_keep_the_diagnostic_line() {
+    use emuera_core::ScriptPosition;
+
+    let filler = format!(";{}\n", "行".repeat(90)).repeat(150);
+    let script = format!("WAIT\n@LONG\n{filler}RESULT = 42\n{filler}@NEXT\nRETURN");
+    let game = fixture(&script);
+    let mut session = AppSession::new();
+    assert_loaded(&session.load_game(game.0.clone(), None, false));
+    let pos = ScriptPosition::new("test.erb", 154);
+    let analysis = session.analyze_diagnostic("error", "式が異常です", Some(&pos));
+    let excerpt = analysis.function.as_ref().unwrap();
+    assert_eq!((excerpt.start_line, excerpt.end_line), (3, 304));
+    assert!(excerpt.text.lines().count() <= 120);
+    assert!(excerpt.text.chars().count() <= 6000);
+    assert!(excerpt.text.contains("154: RESULT = 42"));
+    assert!(!excerpt.text.contains("@NEXT"));
+    assert!(analysis.format_for_llm().chars().count() <= 8000);
+}
+
+#[test]
+fn diagnostic_analysis_unclosed_form_and_printform_tokens() {
+    use emuera_core::ScriptPosition;
+    use emuera_tauri::diag_analysis::{DiagnosticCategory as Category, IdentifierKind as Kind, QuickFixKind as Fix};
+
+    let filler = format!("\tPRINTFORML {}\n", "あ".repeat(60)).repeat(75);
+    let script = format!(
+        "WAIT\n@KOJO_LONG\n#DIMS NAMES, 4\n{filler}\tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく%男の逸物。\n\tPRINTFORMW %CALLNAME:TAREGT%は%CALLNAME:PLAYER%に奉仕している\n\tRESULT = FINDELEMENT(NAMES, \"x\", 0, 1, 2, 3)\n{filler}RETURN"
+    );
+    let game = fixture(&script);
+    let mut session = AppSession::new();
+    assert_loaded(&session.load_game(game.0.clone(), None, false));
+
+    let unclosed = session.analyze_diagnostic(
+        "error",
+        "'%'が使われましたが対応する'%'が見つかりません",
+        Some(&ScriptPosition::new("test.erb", 80)),
+    );
+    assert_eq!(unclosed.category, Category::ExpressionError);
+    assert!(unclosed.identifiers.iter().any(|i| i.name == "PRINTFORML" && i.kind == Kind::BuiltinInstruction));
+    assert!(!unclosed.identifiers.iter().any(|i| i.name.contains("ぎゅぶ") || i.name.contains("男の逸物")));
+    assert_eq!(unclosed.quick_fixes.len(), 2);
+    assert!(unclosed.quick_fixes.iter().all(|f| f.kind == Fix::Syntax));
+    assert_eq!(
+        unclosed.quick_fixes[0].edit.as_ref().unwrap().replacement,
+        "\tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく男の逸物。"
+    );
+    assert_eq!(
+        unclosed.quick_fixes[1].edit.as_ref().unwrap().replacement,
+        "\tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく\\%男の逸物。"
+    );
+    let llm = unclosed.format_for_llm();
+    assert!(llm.contains("Diagnostic line"));
+    assert!(llm.contains("80: \tPRINTFORML ぎゅぶぎゅぶと音を立て、根元まで吸い込むように飲み込まれていく%男の逸物。"));
+    assert!(llm.contains("Static analysis hints / quick fixes:"));
+    assert!(emuera_llm::estimate_tokens(&llm) <= 2_600, "tokens={}", emuera_llm::estimate_tokens(&llm));
+
+    let typo = session.analyze_diagnostic(
+        "error",
+        "Identifier not found: \"TAREGT\"は解釈できない識別子です",
+        Some(&ScriptPosition::new("test.erb", 81)),
+    );
+    assert_eq!(typo.category, Category::UnknownIdentifier);
+    assert_eq!(typo.identifiers[0].name, "TAREGT");
+    assert_eq!(typo.identifiers[0].candidates[0], "TARGET");
+    assert!(typo.identifiers.iter().any(|i| i.name == "CALLNAME" && i.kind == Kind::BuiltinVariable));
+    assert!(!typo.identifiers.iter().any(|i| i.name.contains("奉仕")));
+    assert_eq!(typo.quick_fixes[0].kind, Fix::Rename);
+    assert_eq!(
+        typo.quick_fixes[0].edit.as_ref().unwrap().replacement,
+        "\tPRINTFORMW %CALLNAME:TARGET%は%CALLNAME:PLAYER%に奉仕している"
+    );
+
+    let str_find = session.analyze_diagnostic(
+        "error",
+        "FINDELEMENT関数の引数が多すぎます",
+        Some(&ScriptPosition::new("test.erb", 82)),
+    );
+    assert!(str_find.signature.unwrap().summary.contains("NAMES は文字列配列のため最大5引数"));
+}
+
 fn assert_loaded(snapshot: &SessionSnapshot) {
     assert!(snapshot.loaded && snapshot.error.is_none(), "{:?}\n{:?}", snapshot.error, snapshot.warnings);
 }
@@ -2336,6 +2536,7 @@ Connection: close
         let server = tokio::spawn(async move {
             let (socket, first) = receive(&listener).await;
             assert_eq!(first["response_format"]["type"], "json_schema");
+            assert!(first["max_tokens"].as_u64().unwrap() >= 2048, "{first}");
             assert!(first["messages"][0]["content"].as_str().unwrap().contains("in English"));
             reply_status(socket, "400 Bad Request", "",
                 r#"{"error":{"message":"response_format json_schema is not supported (sk-fallback-secret)"}}"#).await;

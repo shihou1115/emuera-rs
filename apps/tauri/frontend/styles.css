@@ -339,6 +339,28 @@ table.watch th, table.watch td { border: 1px solid var(--line); padding: 4px 6px
 .ai-result { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .ai-selection-chip { position: fixed; z-index: 32; }
 .ai-diag-result { margin-block: 6px; }
+/* AI diagnostic explanation (diag-explain.mjs): fix location, confidence, verified edits, quick fixes */
+.diag-ai-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-block: 4px; }
+.diag-fix-badge, .diag-edit-status { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: var(--radius); border: 1px solid var(--line-strong); }
+.diag-fix-badge[data-location="engine"] { border-color: var(--accent); color: var(--accent); }
+.diag-fix-badge[data-location="ignorable"] { color: var(--text-2); }
+.diag-confidence { font-size: 12px; color: var(--text-2); }
+.diag-engine-note { color: var(--accent); }
+.diag-edits { display: flex; flex-direction: column; gap: 6px; margin-block: 4px; }
+.diag-edit { border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 6px; }
+.diag-edit-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.diag-edit-head .diag-pos { display: inline; margin: 0; }
+.diag-edit-status[data-status="matched"] { color: var(--ok); border-color: var(--ok); }
+.diag-edit-status[data-status="relocated"] { color: var(--warn); border-color: var(--warn); }
+.diag-edit-status[data-status="mismatch"], .diag-edit-status[data-status="unreadable"] { color: var(--error); border-color: var(--error); }
+.diag-edit-stated { font-size: 11px; color: var(--text-3); }
+.diag-diff { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px Consolas, "Cascadia Mono", "MS Gothic", monospace; }
+.diag-diff .diag-del { color: var(--error); }
+.diag-diff .diag-ins { color: var(--ok); }
+.diag-analysis, .diag-related { margin-block: 4px; }
+.diag-analysis > summary, .diag-related > summary { cursor: pointer; color: var(--text-2); font-size: 12px; }
+.diag-related ul { margin: 2px 0; padding-inline-start: 18px; font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+.diag-quick-fixes { list-style: none; margin: 4px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .llm-endpoint-badge { font-size: 11px; font-weight: 700; margin-inline-start: 8px; }
 .llm-endpoint-badge[data-remote="true"], .llm-caution { color: var(--text-2); }
 .llm-profiles { margin-block: 12px; }

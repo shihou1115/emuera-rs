@@ -1416,14 +1416,27 @@ impl AppSession {
             game_dir: self.game_dir.clone(), title: self.window_title(), epoch: self.session_epoch,
             resolved_file: None, excerpt_start_line: 0, source_excerpt: String::new(),
         };
-        let Some((dir, pos)) = self.game_dir.as_ref().zip(position) else { return snapshot };
-        let Ok(root) = dir.canonicalize() else { return snapshot };
-        let rel = Path::new(&*pos.filename);
-        if rel.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
-            return snapshot;
+        let Some(pos) = position else { return snapshot };
+        let Some((relative, decoded)) = self.read_game_source_file(&pos.filename) else { return snapshot };
+        let line = pos.line_no.max(1) as usize;
+        let start = line.saturating_sub(radius).max(1);
+        let end = line.saturating_add(radius);
+        snapshot.resolved_file = Some(relative);
+        snapshot.excerpt_start_line = start;
+        snapshot.source_excerpt = decoded.lines().enumerate().skip(start - 1).take(end - start + 1)
+            .map(|(index, text)| format!("{}: {text}", index + 1)).collect::<Vec<_>>().join("\n");
+        snapshot
+    }
+
+    /// Resolves a diagnostic filename and reads a source file inside the current game.
+    pub fn read_game_source_file(&self, relative: &str) -> Option<(String, String)> {
+        let root = self.game_dir.as_ref()?.canonicalize().ok()?;
+        if relative.split(['/', '\\']).any(|part| part == "..") {
+            return None;
         }
+        let rel = Path::new(relative);
         for subdir in ["", "erb", "csv"] {
-            let Ok(path) = root.join(subdir).join(rel).canonicalize() else { continue };
+            let Ok(path) = emuera_core::ci_join(&root, subdir).join(rel).canonicalize() else { continue };
             let Ok(relative) = path.strip_prefix(&root) else { continue };
             if !path.is_file() || !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
                 ["erb", "erh", "csv", "txt"].iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
@@ -1431,17 +1444,17 @@ impl AppSession {
                 continue;
             }
             let Ok(bytes) = fs::read(&path) else { continue };
-            let decoded = decode_era_bytes(&bytes, self.config().use_language);
-            let line = pos.line_no.max(1) as usize;
-            let start = line.saturating_sub(radius).max(1);
-            let end = line.saturating_add(radius);
-            snapshot.resolved_file = Some(relative.to_string_lossy().into_owned());
-            snapshot.excerpt_start_line = start;
-            snapshot.source_excerpt = decoded.lines().enumerate().skip(start - 1).take(end - start + 1)
-                .map(|(index, text)| format!("{}: {text}", index + 1)).collect::<Vec<_>>().join("\n");
-            break;
+            let language = self.process.as_ref().map_or_else(|| Config::default().use_language, |p| p.game().config.use_language);
+            return Some((relative.to_string_lossy().into_owned(), decode_era_bytes(&bytes, language)));
         }
-        snapshot
+        None
+    }
+
+    pub fn analyze_diagnostic(&self, _level: &str, message: &str, position: Option<&ScriptPosition>) -> crate::diag_analysis::DiagnosticAnalysis {
+        crate::diag_analysis::analyze(
+            message, position, self.game_dir.as_deref(), self.process.as_ref().map(Process::game),
+            |file| self.read_game_source_file(file),
+        )
     }
 
     pub fn choice_filter_input_sensitive(&self) -> bool {

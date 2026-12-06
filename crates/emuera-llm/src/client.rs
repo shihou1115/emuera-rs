@@ -1304,4 +1304,73 @@ mod tests {
         let decoded: LlmErrorKind = serde_json::from_str("\"connection_refused\"").unwrap();
         assert_eq!(decoded, LlmErrorKind::ConnectionRefused);
     }
+
+    #[tokio::test]
+    async fn chat_json_retries_truncated_reply_with_higher_max_tokens_without_leaking_eof_error() {
+        let truncated = serde_json::json!({
+            "model": "m",
+            "choices": [{ "finish_reason": "length", "message": { "content": "{\"summary\":\"partial" } }]
+        })
+        .to_string();
+        let complete = ok_body(r#"{"summary":"done"}"#);
+        let (base_url, reqs) = spawn_mock_server(vec![("200 OK", truncated), ("200 OK", complete)]).await;
+        let client = LlmClient::new(LlmConfig {
+            base_url,
+            model: "m".into(),
+            max_tokens: Some(512),
+            ..LlmConfig::default()
+        })
+        .unwrap();
+        let req = ChatRequest::new(vec![ChatMessage::user("explain line")]);
+        let mut warnings = Vec::new();
+        let result: crate::StructuredResponse<serde_json::Value> = client
+            .chat_json_collecting_warnings(req, |_| Ok(()), None, &mut warnings)
+            .await
+            .unwrap();
+        assert_eq!(result.retries, 1);
+        assert_eq!(result.value["summary"], "done");
+        assert!(result.warnings.iter().any(|w| w.kind == LlmWarningKind::OutputTruncated));
+        assert!(result.warnings.iter().any(|w| w.kind == LlmWarningKind::SchemaRepair));
+
+        let log = reqs.lock().unwrap();
+        let retry_body: serde_json::Value = serde_json::from_str(&log[1].body).unwrap();
+        assert!(retry_body["max_tokens"].as_u64().unwrap() >= 2048, "{retry_body}");
+        let messages = retry_body["messages"].to_string();
+        assert!(!messages.contains("EOF while parsing"), "{messages}");
+        assert!(!messages.contains("partial"), "{messages}");
+        assert!(messages.contains("cut off before completion"), "{messages}");
+    }
+
+    #[tokio::test]
+    async fn chat_json_schema_repair_forbids_explaining_validation_error() {
+        let invalid = ok_body(r#"{"wrong": 1}"#);
+        let fixed = ok_body(r#"{"summary": "ok"}"#);
+        let (base_url, reqs) = spawn_mock_server(vec![("200 OK", invalid), ("200 OK", fixed)]).await;
+        let client = LlmClient::new(LlmConfig {
+            base_url,
+            model: "m".into(),
+            max_tokens: Some(512),
+            ..LlmConfig::default()
+        })
+        .unwrap();
+        let req = ChatRequest::new(vec![ChatMessage::user("explain line")]);
+        let result: crate::StructuredResponse<serde_json::Value> = client
+            .chat_json(
+                req,
+                |v| v.get("summary").map(|_| ()).ok_or_else(|| "missing summary".into()),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.retries, 1);
+        assert_eq!(result.value["summary"], "ok");
+
+        let log = reqs.lock().unwrap();
+        let retry_body: serde_json::Value = serde_json::from_str(&log[1].body).unwrap();
+        assert_eq!(retry_body["max_tokens"], 512);
+        let last_msg = retry_body["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(last_msg.contains("Do not describe or mention this JSON formatting error"), "{last_msg}");
+    }
 }

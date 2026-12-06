@@ -1,5 +1,7 @@
 pub mod ai;
 pub mod commands;
+pub mod diag_analysis;
+pub mod diag_patch;
 pub mod sidecar;
 pub mod recent;
 pub mod session;
@@ -518,6 +520,7 @@ pub fn run() {
             take_llm_warnings,
             get_llm_warning_summary,
             summarize_warnings,
+            analyze_diagnostic,
             explain_diagnostic,
             suggest_debug_watches,
             analyze_debug_trace,

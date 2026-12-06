@@ -400,4 +400,78 @@ test("diagnostic AI explanation sends the UI language", async () => {
   const [, args] = calls.find(([cmd]) => cmd === "explain_diagnostic");
   assert.equal(args.ui_lang, "ja");
   assert.equal(args.message, "msg");
+  assert.ok(!("related" in args), "no related key without a group");
+});
+
+test("diagnostic AI explanation sends the same-cause group and renders verified edits", async () => {
+  const data = {
+    summary: "s", root_cause: "r", cautions: [], fix_location: "script", confidence: "medium", patch_snippet: "snippet",
+    edits: [{ file: "ERB/A.ERB", line_start: 3, line_end: 3, original: "CALL FOO", replacement: "CALL FOO2" }],
+    verified_edits: [{ file: "ERB/A.ERB", line_start: 3, line_end: 3, stated_line_start: 3, stated_line_end: 3,
+      original: "CALL FOO", replacement: "CALL FOO2", status: "matched" }],
+    unified_diff: "--- a/ERB/A.ERB\n+++ b/ERB/A.ERB\n",
+  };
+  const { panel, calls } = aiPanelHarness((cmd) => cmd === "explain_diagnostic"
+    ? { ok: true, data, warnings: [{ code: "llm.warning.context_truncated", fallback_ja: "コンテキストを短縮しました" }] }
+    : {});
+  const d = { level: "Warn", message: "未定義の関数 FOO", position: { filename: "ERB/A.ERB", line_no: 3 } };
+  const related = [{ message: "未定義の関数 FOO", position: { filename: "ERB/B.ERB", line_no: 8 } }];
+  panel.diagnosticAiControls(d, []);
+  const controls = panel.diagnosticAiControls(d, related); // re-render with a grown group keeps the controls
+  await button(controls, "AI 解説").click();
+  const [, args] = calls.find(([cmd]) => cmd === "explain_diagnostic");
+  assert.deepEqual(args.related, related);
+  assert.deepEqual(args.position, d.position);
+  assert.match(controls.textContent, /スクリプトを修正確信度: 中/);
+  assert.match(controls.textContent, /ERB\/A\.ERB:3照合済み-CALL FOO\n\+CALL FOO2\n/);
+  assert.match(controls.textContent, /⚠ コンテキストを短縮しました/);
+  assert.equal(button(controls, "パッチをコピー").disabled, false);
+});
+
+test("expanding the static analysis shows quick fixes once and tolerates a missing command", async () => {
+  let analyses = 0;
+  const { panel } = aiPanelHarness((cmd, args) => {
+    if (cmd !== "analyze_diagnostic") return {};
+    analyses++;
+    assert.deepEqual(args, { level: "Warn", message: "m", position: null });
+    return { category: "unknown_function", quick_fixes: [
+      { kind: "rename", label: "FOO2 に置換", edit: { file: "ERB/A.ERB", line: 3, original: "CALL FOO", replacement: "CALL FOO2" } },
+    ] };
+  });
+  const controls = panel.diagnosticAiControls({ level: "Warn", message: "m", position: null });
+  const details = controls.findAll((n) => n.className === "diag-analysis")[0];
+  assert.ok(details, "static analysis section");
+  details.open = true;
+  await details.dispatch("toggle");
+  await details.dispatch("toggle");
+  assert.equal(analyses, 1);
+  assert.match(details.textContent, /FOO2 に置換ERB\/A\.ERB:3-CALL FOO\n\+CALL FOO2\n置換後をコピー/);
+
+  const failing = aiPanelHarness((cmd) => { if (cmd === "analyze_diagnostic") throw new Error("unknown command"); return {}; });
+  const other = failing.panel.diagnosticAiControls({ level: "Warn", message: "m", position: null });
+  const section = other.findAll((n) => n.className === "diag-analysis")[0];
+  section.open = true;
+  await section.dispatch("toggle");
+  assert.match(section.textContent, /静的解析を利用できません/);
+});
+
+test("warning summary sends parsed group positions as position and related", async () => {
+  const doc = testDocument();
+  const aiCalls = [];
+  const { modal } = showDebugDialog({
+    doc, uiLang: "en",
+    invoke: async (cmd) => cmd === "get_llm_warning_summary"
+      ? { total: 3, groups: [{ key: "k", level: "Warn", source: "", sample: "未定義", count: 3, positions: ["ERB/A.ERB:3", "ERB/B.ERB:8", "x"] }] }
+      : {},
+    invokeAi: async (cmd, args) => {
+      aiCalls.push(args);
+      return { ok: true, data: { summary: "s", root_cause: "r", patch_snippet: "", cautions: [], fix_location: "engine", confidence: "low", edits: [] } };
+    },
+  });
+  await button(modal.body, "警告サマリー").click();
+  await button(modal.body, "AI 解説").click();
+  assert.deepEqual(aiCalls[0].position, { filename: "ERB/A.ERB", line_no: 3 });
+  assert.deepEqual(aiCalls[0].related, [{ message: "未定義", position: { filename: "ERB/B.ERB", line_no: 8 } }]);
+  assert.match(modal.body.textContent, /エンジン側の問題確信度: 低emuera-rs（エンジン）側の非互換/);
+  assert.equal(button(modal.body, "パッチをコピー").disabled, true);
 });
