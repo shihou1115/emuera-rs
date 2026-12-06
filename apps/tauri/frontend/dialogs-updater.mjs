@@ -9,6 +9,13 @@ function formatBytes(bytes) {
   return `${bytes} B`;
 }
 
+function recordError(model, error, action) {
+  const message = String(error?.message ?? error);
+  const marker = "[retryable] ";
+  model.retryAction = message.startsWith(marker) ? action : null;
+  model.error = model.retryAction ? message.slice(marker.length) : message;
+}
+
 export function createUpdateModel(invoke, currentVersion = "") {
   const m = {
     status: "idle",
@@ -16,6 +23,7 @@ export function createUpdateModel(invoke, currentVersion = "") {
     result: null,
     progress: null,
     error: null,
+    retryAction: null,
     busy: false,
     locked: false,
     onProgress(ev) {
@@ -33,7 +41,9 @@ export function createUpdateModel(invoke, currentVersion = "") {
       m.busy = true;
       m.locked = false;
       m.error = null;
+      m.retryAction = null;
       m.progress = null;
+      m.result = null;
       m.status = "checking";
       try {
         const res = await invoke("check_for_updates", {});
@@ -43,7 +53,7 @@ export function createUpdateModel(invoke, currentVersion = "") {
         return res;
       } catch (e) {
         m.status = "error";
-        m.error = String(e?.message ?? e);
+        recordError(m, e, "check");
         throw e;
       } finally {
         m.busy = false;
@@ -57,16 +67,19 @@ export function createUpdateModel(invoke, currentVersion = "") {
       m.busy = true;
       m.locked = false;
       m.error = null;
+      m.retryAction = null;
+      m.progress = null;
       m.status = "applying";
       try {
         const res = await invoke("apply_update", { tag_name: m.result.tag_name });
         m.locked = false;
-        m.status = res?.restarting ? "restarting" : "up_to_date";
+        m.status = res?.restarting ? "restarting" : "applied";
+        m.appliedVersion = res?.updated_version;
         return res;
       } catch (e) {
         m.locked = false;
         m.status = "error";
-        m.error = String(e?.message ?? e);
+        recordError(m, e, "apply");
         throw e;
       } finally {
         m.busy = false;
@@ -122,11 +135,14 @@ export function showUpdateDialog({
   const openReleaseBtn = el(doc, "button", { type: "button", id: "upd-open-release", text: "リリースページを開く" });
   const cancelBtn = el(doc, "button", { type: "button", id: "upd-cancel", text: "中断" });
   const closeBtn = el(doc, "button", { type: "button", id: "upd-close", text: "閉じる", onclick: m.close });
+  const retryBtn = el(doc, "button", { type: "button", id: "upd-retry", class: "primary", text: "再試行" });
   const applyBtn = el(doc, "button", { type: "button", id: "upd-apply", class: "primary", text: "アップデートを実行" });
 
   const renderState = () => {
     const r = model.result;
     curVerEl.textContent = `現在のバージョン: ${model.currentVersion ? `v${model.currentVersion}` : "確認前"}`;
+    retryBtn.hidden = !model.retryAction;
+    checkBtn.hidden = Boolean(model.retryAction);
     checkBtn.disabled = model.busy;
 
     switch (model.status) {
@@ -146,6 +162,9 @@ export function showUpdateDialog({
         break;
       case "applying":
         statusEl.textContent = model.progress?.message || "アップデートを適用中…";
+        break;
+      case "applied":
+        statusEl.textContent = `v${model.appliedVersion} を適用しました。Emuera を手動で再起動してください。`;
         break;
       case "restarting":
         statusEl.textContent = "アップデートを適用しました。新しいバージョンを再起動しています…";
@@ -177,7 +196,9 @@ export function showUpdateDialog({
       if (ev?.stage === "downloading" && ev.total_bytes > 0) {
         pct = Math.min(100, Math.round((ev.downloaded_bytes / ev.total_bytes) * 100));
         label += ` (${formatBytes(ev.downloaded_bytes)} / ${formatBytes(ev.total_bytes)}, ${pct}%)`;
-      } else if (ev?.stage === "verifying") pct = 100;
+      } else if (ev?.stage === "downloading") {
+        label += ` (${formatBytes(ev.downloaded_bytes)})`;
+      } else if (ev?.stage === "verifying" || ev?.stage === "verified") pct = 100;
       else if (ev?.stage === "extracting") pct = 100;
       else if (ev?.stage === "applying" || ev?.stage === "restarting") pct = 100;
       progressText.textContent = label;
@@ -190,7 +211,7 @@ export function showUpdateDialog({
     const headX = m.box.children?.[0]?.children?.[1];
     if (headX) headX.disabled = model.locked;
     closeBtn.textContent = r?.update_available && !model.busy ? "今はしない" : "閉じる";
-    applyBtn.hidden = !r?.update_available;
+    applyBtn.hidden = !r?.update_available || model.status !== "available";
     applyBtn.disabled = !(r?.can_self_update && !model.busy);
   };
 
@@ -201,33 +222,20 @@ export function showUpdateDialog({
     });
   }
 
-  checkBtn.addEventListener("click", async () => {
-    renderState();
-    const p = model.check();
+  const run = async (action) => {
+    const pending = model[action]();
     renderState();
     try {
-      await p;
-    } catch (e) {
-      onError?.(e);
+      await pending;
+    } catch {
+      onError?.(new Error(model.error));
     } finally {
       renderState();
     }
-  });
-
-  applyBtn.addEventListener("click", async () => {
-    const p = model.apply();
-    renderState();
-    try {
-      const res = await p;
-      if (res && !res.restarting) {
-        statusEl.textContent = `v${res.updated_version} を適用しました。Emuera を手動で再起動してください。`;
-      }
-    } catch (e) {
-      onError?.(e);
-    } finally {
-      renderState();
-    }
-  });
+  };
+  checkBtn.addEventListener("click", () => run("check"));
+  applyBtn.addEventListener("click", () => run("apply"));
+  retryBtn.addEventListener("click", () => model.retryAction && run(model.retryAction));
 
   cancelBtn.addEventListener("click", () => {
     model.cancel().catch(() => {});
@@ -249,6 +257,7 @@ export function showUpdateDialog({
     cancelBtn,
     closeBtn,
     applyBtn,
+    retryBtn,
   );
   renderState();
   checkBtn.focus?.();
