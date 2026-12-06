@@ -567,6 +567,9 @@ ENDSELECT
 #DIMS 場面タグ
 #DIMS 直近
 #DIM 長さ
+#DIMS 固定一覧, 32
+#DIM タグ数
+#DIMS 不足タグ
 
 ; 画像が画面を占める場面なのでステータス帯は片付ける（戻ると @SHOW_SHOP が描き直す）
 HTML_PRINT_ISLAND_CLEAR
@@ -616,15 +619,26 @@ IF LLM_READY()
 	LLM_CHAT 指示, "You generate concise comma-separated English Danbooru/SDXL image tags for one scene. Output only tags. Always keep the character's fixed gender, appearance and outfit tags.\n" + キャラ情報, 180
 	IF RESULT == 0 && RESULTS != ""
 		英語プロンプト '= RESULTS
-		; 人物と食い違う性別タグを正し、固定タグが欠けていたら先頭へ補う
+		; 人物と食い違う性別タグを正し、人物ごとの固定タグ（性別・外見・服装）が欠けていたら補う
 		IF CSTR:TARGET:画像性別 == "1boy"
 			英語プロンプト '= REPLACE(英語プロンプト, "1girl", "1boy")
 		ELSEIF CSTR:TARGET:画像性別 == "1girl"
 			英語プロンプト '= REPLACE(英語プロンプト, "1boy", "1girl")
 		ENDIF
-		IF CSTR:TARGET:画像性別 != "" && STRCOUNT(英語プロンプト, CSTR:TARGET:画像性別) == 0
-			英語プロンプト '= 基本タグ + ", " + 英語プロンプト
-		ENDIF
+		SPLIT 基本タグ, ", ", 固定一覧, タグ数
+		不足タグ =
+		FOR LOCAL, 0, タグ数
+			固定一覧:LOCAL '= REPLACE(固定一覧:LOCAL, "^\\s+|\\s+$", "")
+			SIF 固定一覧:LOCAL == ""
+				CONTINUE
+			IF STRFINDU(TOLOWER(英語プロンプト), TOLOWER(固定一覧:LOCAL)) < 0
+				SIF 不足タグ != ""
+					不足タグ += ", "
+				不足タグ += 固定一覧:LOCAL
+			ENDIF
+		NEXT
+		SIF 不足タグ != ""
+			英語プロンプト '= 不足タグ + ", " + 英語プロンプト
 	ELSE
 		; LLM 失敗時は固定タグ＋定型の場面タグで描画を続行
 		PRINTFORML （プロンプト生成に失敗したため定型タグを使います：%LLM_LAST_ERROR()%）

@@ -183,8 +183,66 @@ struct ResponseSnapshot {
     #[serde(alias = "raw_json")]
     json: Option<Value>,
     search_hits: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_base64: Option<String>,
     error: Option<String>,
     stream_printed: bool,
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(ALPHABET[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { ALPHABET[((triple >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { ALPHABET[(triple & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, &'static str> {
+    fn val(b: u8) -> std::result::Result<u8, &'static str> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("Invalid base64 character in image_base64"),
+        }
+    }
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let (chunks, remainder) = cleaned.as_chunks::<4>();
+    if chunks.is_empty() || !remainder.is_empty() {
+        return Err("Invalid base64 length in image_base64");
+    }
+    let chunk_count = chunks.len();
+    let mut out = Vec::with_capacity(chunk_count * 3);
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let last = idx + 1 == chunk_count;
+        let pad = chunk.iter().rev().take_while(|&&b| b == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return Err("Invalid base64 padding in image_base64");
+        }
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let c = if pad >= 2 { 0 } else { val(chunk[2])? };
+        let d = if pad >= 1 { 0 } else { val(chunk[3])? };
+        let triple = (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(c) << 6) | u32::from(d);
+        out.push((triple >> 16) as u8);
+        if pad < 2 {
+            out.push(((triple >> 8) & 0xff) as u8);
+        }
+        if pad < 1 {
+            out.push((triple & 0xff) as u8);
+        }
+    }
+    Ok(out)
 }
 
 impl ResponseSnapshot {
@@ -206,9 +264,10 @@ impl ResponseSnapshot {
             };
             Ok((key, field))
         }).collect::<std::result::Result<_, _>>()?;
+        let image_bytes = self.image_base64.as_deref().map(decode_base64).transpose()?;
         Ok(AsyncLlmResponse {
             request_id, status, text: self.text, json_fields, search_hits: self.search_hits,
-            image_bytes: None,
+            image_bytes,
             error: self.error, stream_printed: self.stream_printed,
         })
     }
@@ -234,6 +293,7 @@ impl From<AsyncLlmResponse> for ResponseSnapshot {
         }).collect();
         Self {
             status, text: response.text, json_fields, search_hits: response.search_hits,
+            image_base64: response.image_bytes.as_deref().map(encode_base64),
             error: response.error, stream_printed: response.stream_printed, json: None,
         }
     }
@@ -724,5 +784,38 @@ pub(super) fn command(args: &[String], replay: bool) -> ExitCode {
             eprintln!("Error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_base64_round_trips_and_rejects_malformed_input() {
+        for raw in [
+            b"a".as_slice(),
+            b"ab".as_slice(),
+            b"abc".as_slice(),
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".as_slice(),
+        ] {
+            let encoded = encode_base64(raw);
+            let decoded = decode_base64(&encoded).expect("valid encoded base64");
+            assert_eq!(decoded, raw);
+        }
+        assert!(decode_base64("").is_err());
+        assert!(decode_base64("abc").is_err());
+        assert!(decode_base64("ab==cd==").is_err());
+        assert!(decode_base64("ab*=").is_err());
+
+        let snap = ResponseSnapshot {
+            image_base64: Some(" iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ\nAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg== ".into()),
+            ..ResponseSnapshot::default()
+        };
+        let async_resp = snap.into_response(7).expect("decodes whitespace-wrapped base64");
+        let bytes = async_resp.image_bytes.clone().expect("image bytes present");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let round_tripped = ResponseSnapshot::from(async_resp);
+        assert_eq!(decode_base64(round_tripped.image_base64.as_deref().unwrap()).unwrap(), bytes);
     }
 }

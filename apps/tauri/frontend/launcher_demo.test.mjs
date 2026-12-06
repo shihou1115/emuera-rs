@@ -26,7 +26,7 @@ test("adds the demo button and opens the bundled path on click", async () => {
   const doc = makeDoc();
   const opened = [];
   const calls = [];
-  const invoke = async (cmd) => { calls.push(cmd); return "C:\app\examples\llm-demo"; };
+  const invoke = async (cmd) => { calls.push(cmd); return "C:\\app\\examples\\llm-demo"; };
   const btn = await initDemoLauncher({ doc, invoke, openGame: (p) => opened.push(p), toast: () => {} });
   assert.equal(btn.id, "launcher-demo-btn");
   assert.equal(btn.className, "secondary");
@@ -34,7 +34,7 @@ test("adds the demo button and opens the bundled path on click", async () => {
   assert.equal(btn.title, "同梱のデモバリアント（喫茶ひだまり）を開きます");
   assert.equal(doc.actions.children.length, 1);
   await btn.listeners.click();
-  assert.deepEqual(opened, ["C:\app\examples\llm-demo"]);
+  assert.deepEqual(opened, ["C:\\app\\examples\\llm-demo"]);
   assert.ok(calls.every((c) => c === "get_bundled_demo_path"));
 });
 
