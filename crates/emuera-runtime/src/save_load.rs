@@ -2129,8 +2129,8 @@ fn decode_normal_text(
     text_read_vars_legacy(r, vars)?;
     if r.seek_emu_start() {
         let old = r.emu_version < 1803;
-        for i in 0..n {
-            text_read_chara_ext(r, &mut vars.characters[i], old)?;
+        for ch in vars.characters.iter_mut().take(n) {
+            text_read_chara_ext(r, ch, old)?;
         }
         text_read_vars_ext(r, vars)?;
     }
