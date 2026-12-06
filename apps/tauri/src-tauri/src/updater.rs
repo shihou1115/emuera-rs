@@ -840,19 +840,24 @@ pub fn plan_replacements(
     let exe_label = exe_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "emuera-tauri.exe".to_owned());
+        .unwrap_or_else(|| "emuera-rs.exe".to_owned());
     let game_dir = is_game_dir(exe_dir);
 
+    let mut main_new: Option<Vec<u8>> = None;
+    let mut main_legacy: Option<Vec<u8>> = None;
     let mut planned = Vec::new();
-    let mut found_main = false;
 
     for (name, bytes) in extracted {
-        if name.eq_ignore_ascii_case("emuera-tauri.exe") {
+        if name.eq_ignore_ascii_case("emuera-rs.exe") {
+            if !bytes.starts_with(b"MZ") {
+                return Err("更新アーカイブ内の emuera-rs.exe が有効な実行ファイルではありません。".to_owned());
+            }
+            main_new = Some(bytes);
+        } else if name.eq_ignore_ascii_case("emuera-tauri.exe") {
             if !bytes.starts_with(b"MZ") {
                 return Err("更新アーカイブ内の emuera-tauri.exe が有効な実行ファイルではありません。".to_owned());
             }
-            found_main = true;
-            planned.push((exe_label.clone(), exe_path.to_path_buf(), bytes));
+            main_legacy = Some(bytes);
         } else if name.eq_ignore_ascii_case("emuera-cli.exe") {
             if !bytes.starts_with(b"MZ") {
                 return Err("更新アーカイブ内の emuera-cli.exe が有効な実行ファイルではありません。".to_owned());
@@ -884,9 +889,10 @@ pub fn plan_replacements(
         }
     }
 
-    if !found_main {
-        return Err("更新アーカイブに emuera-tauri.exe が含まれていません。".to_owned());
-    }
+    let main_bytes = main_new
+        .or(main_legacy)
+        .ok_or_else(|| "更新アーカイブに emuera-rs.exe が含まれていません。".to_owned())?;
+    planned.insert(0, (exe_label, exe_path.to_path_buf(), main_bytes));
     Ok(planned)
 }
 
@@ -1132,6 +1138,7 @@ pub fn cleanup_old_update_files_in(exe_path: &Path) {
             name == prefix || name.starts_with(&format!("{prefix}."))
         };
         let should_clean = exe_name.as_deref().is_some_and(is_backup_for)
+            || is_backup_for("emuera-rs.exe")
             || is_backup_for("emuera-tauri.exe")
             || is_backup_for("emuera-cli.exe")
             || is_backup_for("readme.md")
@@ -1299,7 +1306,7 @@ mod tests {
     fn v0_1_7_release_zip_with_bundled_demo_extracts_and_plans_root_files() {
         let top = "emuera-rs-v0.1.7-windows-x64";
         let root_files: [(&str, &[u8]); 7] = [
-            ("emuera-tauri.exe", b"MZ-tauri-v0.1.7"),
+            ("emuera-rs.exe", b"MZ-rs-v0.1.7"),
             ("emuera-cli.exe", b"MZ-cli-v0.1.7"),
             ("README.md", b"# emuera-rs"),
             ("README.ja.md", b"# emuera-rs ja"),
@@ -1359,11 +1366,11 @@ mod tests {
         let base = std::env::temp_dir().join(format!("emuera-upd-v017-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
-        let plan = plan_replacements(&base.join("emuera-tauri.exe"), files).unwrap();
+        let plan = plan_replacements(&base.join("emuera-rs.exe"), files).unwrap();
         let planned: Vec<_> = plan.iter().map(|(n, _, _)| n.as_str()).collect();
         assert_eq!(
             planned,
-            ["emuera-tauri.exe", "emuera-cli.exe", "README.md", "README.ja.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md"]
+            ["emuera-rs.exe", "emuera-cli.exe", "README.md", "README.ja.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md"]
         );
         for (_, target, _) in &plan {
             assert_eq!(target.parent(), Some(base.as_path()));
@@ -1380,10 +1387,10 @@ mod tests {
         // Standalone portable folder
         let portable = base.join("portable");
         fs::create_dir_all(&portable).unwrap();
-        let main_exe = portable.join("emuera-tauri.exe");
+        let main_exe = portable.join("emuera-rs.exe");
         let extracted = vec![
-            ("emuera-tauri.exe".into(), b"MZ1".to_vec()),
             ("emuera-cli.exe".into(), b"MZ2".to_vec()),
+            ("emuera-rs.exe".into(), b"MZ1".to_vec()),
             ("README.md".into(), b"new readme".to_vec()),
             ("README.ja.md".into(), b"new readme ja".to_vec()),
             ("LICENSE".into(), b"new license".to_vec()),
@@ -1393,7 +1400,18 @@ mod tests {
         ];
         let plan = plan_replacements(&main_exe, extracted.clone()).unwrap();
         let names: Vec<_> = plan.iter().map(|(n, _, _)| n.as_str()).collect();
-        assert_eq!(names, ["emuera-tauri.exe", "emuera-cli.exe", "README.md", "README.ja.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md"]);
+        assert_eq!(names, ["emuera-rs.exe", "emuera-cli.exe", "README.md", "README.ja.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md"]);
+
+        // Legacy archives containing emuera-tauri.exe still update an emuera-rs.exe install
+        let legacy_plan = plan_replacements(
+            &main_exe,
+            vec![("emuera-tauri.exe".into(), b"MZ-legacy".to_vec())],
+        )
+        .unwrap();
+        assert_eq!(legacy_plan.len(), 1);
+        assert_eq!(legacy_plan[0].0, "emuera-rs.exe");
+        assert_eq!(legacy_plan[0].1, main_exe);
+        assert_eq!(legacy_plan[0].2, b"MZ-legacy");
 
         // Era game folder with renamed exe keeps game README / LICENSE untouched
         let game_dir = base.join("game");
@@ -1422,11 +1440,15 @@ mod tests {
 
         // Cleanup removes .old and staging dirs, keeps game README & user saves
         fs::write(game_dir.join("Emuera.exe.old"), b"old").unwrap();
+        fs::write(game_dir.join("emuera-rs.exe.old"), b"old").unwrap();
+        fs::write(game_dir.join("emuera-tauri.exe.old"), b"old").unwrap();
         fs::write(game_dir.join("README.ja.md.old"), b"old").unwrap();
         fs::create_dir_all(game_dir.join(".emuera-update-staging-123")).unwrap();
         fs::write(game_dir.join("save00.sav"), b"keep").unwrap();
         cleanup_old_update_files_in(&custom_exe);
         assert!(!game_dir.join("Emuera.exe.old").exists());
+        assert!(!game_dir.join("emuera-rs.exe.old").exists());
+        assert!(!game_dir.join("emuera-tauri.exe.old").exists());
         assert!(!game_dir.join("README.ja.md.old").exists());
         assert!(!game_dir.join(".emuera-update-staging-123").exists());
         assert_eq!(fs::read(game_dir.join("README.md")).unwrap(), b"game readme");
