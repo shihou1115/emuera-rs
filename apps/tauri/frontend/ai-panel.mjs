@@ -1,0 +1,485 @@
+// ai-panel.mjs — AI drawer, live subtitle, choice filter, term explanation, story bookmarks, and LLM status chip.
+
+import { showRemoteConfirmDialog } from "./dialogs.mjs";
+import { isLoopbackUrl, isUnsafeForAiAuto, nextRequestId, callWithRemoteConfirm } from "./ui.mjs";
+
+function canSendAutoSubtitle(config) {
+  if (config?.remote_policy === "allow_remote") return true;
+  const translateUrl = config?.profiles?.translate?.base_url;
+  return isLoopbackUrl(translateUrl ?? config?.base_url);
+}
+
+export function canAutoSubtitle(state, config) {
+  return !!(state.snapshot?.loaded && state.pending && !state.busy && !state.quit
+    && !isUnsafeForAiAuto(state.pending, state.aiInputSensitive) && config?.enabled
+    && canSendAutoSubtitle(config));
+}
+
+function choiceFilterBlock(state) {
+  if (!state.snapshot?.loaded) return "ゲームを開くと選択肢を絞り込めます。";
+  if (state.busy) return "ゲームの処理が終わるまでお待ちください。";
+  if (isUnsafeForAiAuto(state.pending, state.aiInputSensitive)) return "時間制限付き入力・待機中、またはマウス／キー入力待ちでは絞り込めません。";
+  return "";
+}
+
+export function appendAiText(doc, parent, tag, text) {
+  const node = doc.createElement(tag);
+  node.textContent = text;
+  parent.appendChild(node);
+  return node;
+}
+
+function renderChoiceMatches(doc, output, data, input, focusInput) {
+  appendAiText(doc, output, "p", data.summary);
+  const list = appendAiText(doc, output, "ul", "");
+  for (const match of data.matches ?? []) {
+    const row = appendAiText(doc, list, "li", "");
+    appendAiText(doc, row, "strong", `${match.label} (${match.value})`);
+    appendAiText(doc, row, "p", match.reason);
+    const button = appendAiText(doc, row, "button", "入力欄にセット");
+    button.type = "button";
+    button.addEventListener("click", () => {
+      input.value = String(match.value);
+      focusInput();
+    });
+  }
+}
+
+export function renderSemanticHits(doc, output, data, result, selectHit) {
+  if (result.fallback_used === "keyword_ngram" || data.mode === "keyword_ngram") {
+    appendAiText(doc, output, "p", "キーワード検索（代替処理）");
+  }
+  if (!data.hits?.length) appendAiText(doc, output, "p", "0 件");
+  for (const hit of data.hits ?? []) {
+    const button = appendAiText(doc, output, "button", hit.preview);
+    button.type = "button";
+    button.addEventListener("click", () => selectHit(hit.line_index));
+  }
+}
+
+/** Label and tooltip of the status-bar LLM chip for an `llm_status` result (null = hidden). */
+export function llmStatusView(st) {
+  if (!st || st.state === "disabled") return null;
+  const where = `${st.endpoint ?? ""}${st.model ? ` / ${st.model}` : ""}`;
+  switch (st.state) {
+    case "online": return { label: "LLM 接続中", detail: `接続中: ${where}（${st.elapsed_ms ?? 0}ms）` };
+    case "model_missing": return { label: "LLM モデル未検出", detail: `サーバーには接続できますが、モデル「${st.model}」が一覧にありません（LM Studio 等でロードしてください）: ${st.endpoint ?? ""}` };
+    case "no_model": return { label: "LLM モデル未指定", detail: "LLM 接続設定でモデル名を指定してください" };
+    case "remote": return { label: "LLM 外部", detail: `外部の接続先のため自動確認はしていません（送信ポリシー「常に許可」のときだけ確認します）: ${where}` };
+    default: return { label: "LLM オフライン", detail: `接続できません: ${st.endpoint ?? ""}${st.error ? `\n${st.error}` : ""}` };
+  }
+}
+
+export function createAiPanel({
+  doc, win, $, invoke, viewport, viewportBox, input, getState, plainLog, focusInput, toast, guarded,
+  onOpenImageTab, onSnapshotChange,
+}) {
+  const llmChip = $("llm-chip");
+  // LLM の接続状態 (ステータスバー)。有効時だけ表示し、1 分ごとと設定保存時・ゲーム読み込み時に確認する。
+  let llmStatusDir;
+  let llmStatusBusy = false;
+  async function refreshLlmStatus(warmup = false) {
+    if (llmStatusBusy || !llmChip) return;
+    llmStatusBusy = true;
+    let st;
+    try { st = await invoke("llm_status", { warmup }); }
+    catch (e) { st = { state: "offline", error: String(e?.message ?? e) }; }
+    finally { llmStatusBusy = false; }
+    const view = llmStatusView(st);
+    llmChip.classList.toggle("hidden", !view);
+    if (!view) return;
+    llmChip.dataset.state = st.state;
+    llmChip.textContent = view.label;
+    llmChip.title = view.detail;
+  }
+  if (win?.setInterval) win.setInterval(() => { if (!llmChip?.classList.contains("hidden")) refreshLlmStatus(); }, 60000);
+  llmChip?.addEventListener("click", async () => {
+    await refreshLlmStatus();
+    toast(llmChip.title, 6000);
+  });
+
+  const drawer = $("ai-drawer");
+  const selectionChip = $("ai-selection-chip");
+  const tabButtons = [...drawer.querySelectorAll("[data-ai-tab]")];
+  const aiRequests = new Map();
+  const diagnosticControls = new WeakMap();
+  let selectedText = "";
+  let chipText = "";
+  let activeTab = "term";
+  let aiConfig = null;
+  let subtitleToggleVersion = 0;
+  let liveSubtitle = false;
+  let lastTranslatedLine = 0;
+  let lastSubtitleAttempt = null;
+  let aiSnapshot = null;
+  let bookmarkRead = 0;
+
+  function aiStatus(message) {
+    $("ai-status").textContent = message;
+    $("ai-cancel").disabled = aiRequests.size === 0;
+  }
+
+  function invokeAi(command, args, { signal, id = nextRequestId(command), automatic, request } = {}) {
+    const cancel = () => invoke("cancel_llm_request", { request_id: id }).catch(() => {});
+    signal?.addEventListener("abort", cancel, { once: true });
+    return callWithRemoteConfirm(
+      (payload) => invoke(command, payload),
+      (allow_remote, confirm_token) => ({ ...args, request_id: id, allow_remote, ...(confirm_token && { confirm_token }) }),
+      {
+        signal,
+        confirmRemote: automatic ? undefined : async ({ endpoint, preview }) => {
+          if (request) request.confirming = true;
+          try { return await showRemoteConfirmDialog({ doc, endpoint, preview, signal }); }
+          finally { if (request) request.confirming = false; }
+        },
+      },
+    ).finally(() => signal?.removeEventListener("abort", cancel));
+  }
+
+  function cancelAi(channel) {
+    const request = aiRequests.get(channel);
+    if (!request) return;
+    aiRequests.delete(channel);
+    request.abort.abort();
+    if (request.output) request.output.textContent = "中断しました";
+    aiStatus(aiRequests.size ? "実行中" : "中断しました");
+  }
+
+  async function runAi(channel, command, feature, args, { output, automatic, onData } = {}) {
+    cancelAi(channel);
+    const request = { id: nextRequestId(feature ?? command), feature, output, abort: new AbortController() };
+    aiRequests.set(channel, request);
+    if (output) output.textContent = "";
+    aiStatus("実行中");
+    let statusMessage = "完了";
+    try {
+      const result = await invokeAi(command, args, { signal: request.abort.signal, id: request.id, automatic, request });
+      if (request.abort.signal.aborted) return;
+      if (!result || result.cancelled || (request.epoch != null && request.epoch !== request.epoch)) {
+        statusMessage = "中断しました";
+        if (output) output.textContent = statusMessage;
+        return;
+      }
+      if (result.blocked_remote) throw new Error("ローカル限定設定により外部送信をブロックしました");
+      if (result.needs_confirmation) throw new Error("字幕の外部送信には設定画面での許可が必要です");
+      if (!result.ok) throw new Error(result.error ?? "AI リクエストに失敗しました");
+      onData?.(result.data, result);
+      if (result.fallback_used) statusMessage = "完了（代替処理）";
+    } catch (e) {
+      if (request.abort.signal.aborted) return;
+      statusMessage = "エラー";
+      const message = String(e?.message ?? e);
+      if (output) output.textContent = message;
+      toast(message);
+    } finally {
+      if (aiRequests.get(channel) === request) {
+        aiRequests.delete(channel);
+        aiStatus(aiRequests.size ? "実行中" : statusMessage);
+      }
+    }
+  }
+
+  function onAiStream({ request_id, feature, delta_content, epoch, done }) {
+    const request = [...aiRequests.values()].find((item) => item.id === request_id);
+    const streamFeature = feature === "translate_text" ? "translate" : feature;
+    if (!request?.output || streamFeature !== request.feature || request.done) return;
+    if (request.epoch != null && request.epoch !== epoch) return;
+    request.epoch = epoch;
+    if (delta_content) request.output.textContent += delta_content;
+    request.done = done;
+  }
+
+  function openAiTab(tab = activeTab) {
+    activeTab = tab;
+    drawer.classList.remove("hidden");
+    for (const button of tabButtons) {
+      const key = button.dataset.aiTab;
+      button.setAttribute("aria-pressed", String(tab === key));
+      $("ai-" + key).hidden = tab !== key;
+    }
+    if (tab === "story") refreshBookmarks();
+    if (tab === "image") onOpenImageTab?.();
+  }
+
+  function renderBookmarks(bookmarks) {
+    const summary = bookmarks?.rolling_summary ?? "";
+    $("ai-story-summary").textContent = summary || "あらすじはまだありません。";
+    $("ai-story-slots").replaceChildren(...Object.entries(bookmarks?.slots ?? {}).map(([key, slot]) => {
+      const item = doc.createElement("li");
+      item.className = "ai-result";
+      item.textContent = (slot.slot_key ?? key) + " " + (slot.summary ?? "");
+      return item;
+    }));
+    const banner = $("ai-launcher-bookmark");
+    banner.classList.toggle("hidden", !summary);
+    banner.textContent = summary ? (bookmarks.game_title || "あらすじ") + "\n" + summary : "";
+  }
+
+  async function refreshBookmarks() {
+    const read = ++bookmarkRead;
+    try {
+      const bookmarks = await invoke("get_story_bookmarks", {});
+      if (read === bookmarkRead) renderBookmarks(bookmarks);
+    } catch { /* Bookmark lookup must not block the launcher. */ }
+  }
+
+  function maybeTranslate() {
+    const state = getState();
+    if (!liveSubtitle || !canAutoSubtitle(state, aiConfig) || aiRequests.has("subtitle")) return;
+    const consoleState = state.console;
+    const plainText = plainLog();
+    const count = plainText ? plainText.split("\n").length : 0;
+    if (count < lastTranslatedLine) lastTranslatedLine = 0;
+    if (count <= lastTranslatedLine || lastSubtitleAttempt === consoleState.version) return;
+    const version = consoleState.version;
+    const output = $("ai-subtitle-result");
+    lastSubtitleAttempt = version;
+    runAi("subtitle", "translate_text", "translate", {
+      since_line: lastTranslatedLine,
+    }, {
+      output, automatic: true,
+      onData: (data) => {
+        lastTranslatedLine = data.total_lines ?? count;
+        // 新しい行がすべて訳済み (画面の再描画など) なら、前の字幕をそのまま残す。
+        if (!data.unchanged) output.textContent = data.translated_text ?? "";
+      },
+    });
+  }
+
+  function syncChoiceFilter() {
+    const reason = choiceFilterBlock(getState());
+    $("ai-choice-filter").disabled = !!reason;
+    $("ai-choice-status").textContent = reason;
+  }
+
+  $("ai-choice-filter").addEventListener("click", () => {
+    syncChoiceFilter();
+    if (choiceFilterBlock(getState())) return;
+    const goal = $("ai-choice-goal").value.trim();
+    if (!goal) return;
+    const output = $("ai-choice-results");
+    return runAi("choices", "filter_choices", undefined, { goal }, {
+      output,
+      onData: (data) => renderChoiceMatches(doc, output, data, input, focusInput),
+    });
+  });
+
+  function syncAiState() {
+    const state = getState();
+    syncChoiceFilter();
+    if (choiceFilterBlock(state)) {
+      cancelAi("choices");
+      $("ai-choice-results").replaceChildren();
+    }
+    if (aiSnapshot !== state.snapshot) {
+      aiSnapshot = state.snapshot;
+      for (const channel of aiRequests.keys()) cancelAi(channel);
+      onSnapshotChange?.(state);
+      $("ai-choice-results").replaceChildren();
+      lastTranslatedLine = 0;
+      lastSubtitleAttempt = null;
+      selectedText = "";
+      chipText = "";
+      $("ai-explain").disabled = $("ai-translate").disabled = true;
+      $("ai-story-update").disabled = !state.snapshot?.loaded;
+      $("ai-term-source").textContent = "ゲーム画面で文字を選択してください。";
+      $("ai-term-result").textContent = $("ai-subtitle-result").textContent = "";
+      selectionChip.classList.add("hidden");
+      renderBookmarks(null);
+      refreshBookmarks();
+    }
+    if (!canAutoSubtitle(state, aiConfig)) {
+      cancelAi("subtitle");
+    }
+    if (!state.pending || state.busy || isUnsafeForAiAuto(state.pending, state.aiInputSensitive)) {
+      selectionChip.classList.add("hidden");
+    }
+    maybeTranslate();
+  }
+
+  async function toggleSubtitle() {
+    liveSubtitle = !liveSubtitle;
+    const version = ++subtitleToggleVersion;
+    const button = $("ai-subtitle-toggle");
+    button.textContent = "リアルタイム字幕 " + (liveSubtitle ? "ON" : "OFF");
+    button.setAttribute("aria-pressed", String(liveSubtitle));
+    if (!liveSubtitle) { cancelAi("subtitle"); return; }
+    openAiTab("subtitle");
+    lastSubtitleAttempt = null;
+    aiConfig = null;
+    const config = await invoke("get_llm_config", {});
+    if (version !== subtitleToggleVersion) return;
+    aiConfig = config;
+    if (!aiConfig.enabled) toast("LLM 接続設定で AI を有効にしてください");
+    else if (!canSendAutoSubtitle(aiConfig)) toast("字幕の外部送信には設定画面での許可が必要です");
+    maybeTranslate();
+  }
+
+  function updateSelectionChip() {
+    const state = getState();
+    selectionChip.classList.add("hidden");
+    if (state.busy || isUnsafeForAiAuto(state.pending, state.aiInputSensitive)) return;
+    const selection = win.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (!viewport.contains(range.commonAncestorContainer)) return;
+    const text = selection.toString().trim();
+    if (!text || text.length > 400) return;
+    chipText = text;
+    const rect = range.getBoundingClientRect();
+    selectionChip.classList.remove("hidden");
+    selectionChip.style.left = Math.max(4, Math.min(rect.left, win.innerWidth - selectionChip.offsetWidth - 4)) + "px";
+    selectionChip.style.top = Math.max(4, rect.top - selectionChip.offsetHeight - 5) + "px";
+  }
+
+  function explainSelection(translate = false) {
+    if (!selectedText) return;
+    const output = $("ai-term-result");
+    if (translate) {
+      runAi("term", "translate_text", "translate", { text_override: selectedText }, {
+        output, onData: (data) => { output.textContent = data.translated_text ?? ""; },
+      });
+    } else {
+      runAi("term", "explain_term", "explain_term", { selected_text: selectedText }, {
+        output, onData: (data) => { output.textContent = data.text ?? ""; },
+      });
+    }
+  }
+
+  viewportBox.addEventListener("mouseup", updateSelectionChip);
+  viewportBox.addEventListener("keyup", (e) => { if (e.key !== "Escape") updateSelectionChip(); });
+  const keepInputFocus = (e) => {
+    if (e.target.closest("button, summary") && doc.activeElement === input) e.preventDefault();
+  };
+  drawer.addEventListener("mousedown", keepInputFocus);
+  selectionChip.addEventListener("mousedown", (e) => e.preventDefault());
+  selectionChip.addEventListener("click", () => {
+    const state = getState();
+    selectionChip.classList.add("hidden");
+    if (!chipText || isUnsafeForAiAuto(state.pending, state.aiInputSensitive)) return;
+    selectedText = chipText;
+    $("ai-term-source").textContent = selectedText;
+    $("ai-explain").disabled = $("ai-translate").disabled = false;
+    openAiTab("term");
+    explainSelection();
+  });
+  for (const button of tabButtons) button.addEventListener("click", () => openAiTab(button.dataset.aiTab));
+  $("ai-close").addEventListener("click", () => drawer.classList.add("hidden"));
+  $("ai-cancel").addEventListener("click", () => { for (const channel of aiRequests.keys()) cancelAi(channel); });
+  $("ai-explain").addEventListener("click", () => explainSelection());
+  $("ai-translate").addEventListener("click", () => explainSelection(true));
+  $("ai-subtitle-toggle").addEventListener("click", () => guarded(toggleSubtitle));
+  $("ai-story-update").addEventListener("click", () => runAi("story", "update_story_bookmark", null, {}, {
+    onData: (data) => { ++bookmarkRead; renderBookmarks(data); },
+  }));
+
+  function diagnosticAiControls(d) {
+    if (diagnosticControls.has(d)) return diagnosticControls.get(d);
+    const make = (tag, text) => {
+      const element = doc.createElement(tag);
+      element.textContent = text;
+      if (tag === "button") element.type = "button";
+      return element;
+    };
+    const controls = make("div", "");
+    const explain = make("button", "AI 解説");
+    const cancel = make("button", "中断");
+    const copy = make("button", "パッチをコピー");
+    const card = make("details", "");
+    const result = make("div", "");
+    const feedback = make("p", "");
+    feedback.setAttribute("role", "status");
+    cancel.disabled = copy.disabled = card.hidden = true;
+    card.className = "ai-diag-result";
+    card.append(make("summary", "AI 解析 (推定)"), result, feedback, copy);
+    controls.append(explain, cancel, card);
+    controls.addEventListener("mousedown", keepInputFocus);
+    let patch = "";
+    explain.addEventListener("click", async () => {
+      explain.disabled = copy.disabled = true;
+      cancel.disabled = card.hidden = false;
+      card.open = true;
+      result.replaceChildren();
+      await runAi(d, "explain_diagnostic", "explain_diagnostic", {
+        level: d.level, message: d.message, position: d.position ?? null,
+      }, {
+        output: feedback,
+        onData: (data) => {
+          feedback.textContent = "";
+          patch = data.patch_snippet ?? "";
+          const snippet = make("pre", patch);
+          snippet.className = "ai-result";
+          result.append(
+            make("p", "概要 " + (data.summary ?? "")),
+            make("p", "原因 " + (data.root_cause ?? "")),
+            snippet,
+            make("p", "注意点 " + (Array.isArray(data.cautions) ? data.cautions.join(" / ") : (data.cautions ?? ""))),
+          );
+          copy.disabled = !patch;
+        },
+      });
+      explain.disabled = false;
+      cancel.disabled = true;
+    });
+    cancel.addEventListener("click", () => cancelAi(d));
+    copy.addEventListener("click", () => guarded(async () => {
+      await win.navigator.clipboard.writeText(patch);
+      toast("パッチをコピーしました", 3000);
+    }));
+    diagnosticControls.set(d, controls);
+    return controls;
+  }
+
+  syncChoiceFilter();
+
+  return {
+    invokeAi,
+    cancelAi,
+    runAi,
+    onAiStream,
+    syncAiState,
+    syncStatusForSnapshot(snap) {
+      const statusDir = snap.loaded ? (snap.game_dir ?? "") : null;
+      if (statusDir !== llmStatusDir) { llmStatusDir = statusDir; refreshLlmStatus(statusDir != null); }
+    },
+    refreshBookmarks,
+    toggleSubtitle,
+    toggleDrawer() {
+      if (drawer.classList.contains("hidden")) openAiTab();
+      else drawer.classList.add("hidden");
+    },
+    onLlmConfigSaved(config) {
+      ++subtitleToggleVersion;
+      aiConfig = config;
+      lastSubtitleAttempt = null;
+      syncAiState();
+      refreshLlmStatus();
+    },
+    cancelBeforeInput() {
+      cancelAi("subtitle");
+      for (const [channel, request] of aiRequests) {
+        if (request.confirming) cancelAi(channel);
+      }
+      selectionChip.classList.add("hidden");
+    },
+    diagnosticAiControls,
+    isChannelRequestActive(channel, requestId) {
+      const request = aiRequests.get(channel);
+      return !!request && request.id === requestId && !request.abort.signal.aborted;
+    },
+    handleEscape() {
+      if (drawer.contains(doc.activeElement)) {
+        drawer.classList.add("hidden");
+        return true;
+      }
+      if (!selectionChip.classList.contains("hidden")) {
+        selectionChip.classList.add("hidden");
+        return true;
+      }
+      return false;
+    },
+    containsTarget(target) {
+      return drawer.contains(target) || target === selectionChip;
+    },
+  };
+}
