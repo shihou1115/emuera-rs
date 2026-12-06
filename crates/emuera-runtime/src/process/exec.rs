@@ -20,7 +20,7 @@ pub(crate) fn step_env(env: &mut ExecEnv<'_>) -> Result<StepResult, EmueraError>
     let fl = program.get_label(line_id.label);
     let line = &fl.lines[line_id.index];
     // 性能: 位置と関数名は複製せず参照で渡す (毎ステップの確保を避ける)。
-    let pos = PositionRef::new(&fl.position.filename, line.line_no);
+    let pos = PositionRef::new(fl.position.filename(), line.line_no);
     if let Some(frame) = env.state.current_frame() {
         env.console.emit_set_position(Some(pos), &frame.name);
     }
@@ -691,7 +691,7 @@ pub(super) fn exec_instruction(
                 if let Some(id) = env.program.resolve_non_event(&key) {
                     let label = env.program.get_label(id);
                     check_callable(label)?;
-                    let bound: Vec<BoundArg> =
+                    let bound: smallvec::SmallVec<[BoundArg; 4]> =
                         label.params.iter().map(|_| BoundArg::Skip).collect();
                     let frame = CallFrame::new_call(
                         label.name.as_ref(),

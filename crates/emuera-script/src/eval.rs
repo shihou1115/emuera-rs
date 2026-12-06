@@ -110,16 +110,26 @@ pub(crate) fn eval_user_call(
     ctx: &mut EvalContext<'_>,
 ) -> Result<Value, EmueraError> {
     let idents = ctx.idents;
-    let sig_params = idents.get_user_method_sig(name).map(|sig| sig.params.as_slice());
-    let mut eval_args = Vec::with_capacity(args.len());
+    let sig_params = std::cell::LazyCell::new(|| {
+        idents.get_user_method_sig(name).map(|sig| sig.params.as_slice())
+    });
+    let mut inline = [const { None }; 4];
+    let mut overflow;
+    let eval_args = if args.len() <= inline.len() {
+        &mut inline[..args.len()]
+    } else {
+        overflow = Vec::with_capacity(args.len());
+        overflow.resize_with(args.len(), || None);
+        overflow.as_mut_slice()
+    };
     for (i, a) in args.iter().enumerate() {
-        match a {
+        eval_args[i] = match a {
             Some(Expr::Var(v)) if sig_params.and_then(|p| p.get(i)).is_some_and(|p| p.is_ref) => {
-                eval_args.push(Some(UserCallArg::Ref((**v).clone())));
+                Some(UserCallArg::Ref((**v).clone()))
             }
-            Some(e) => eval_args.push(Some(UserCallArg::Val(eval_expr(e, ctx)?))),
-            None => eval_args.push(None),
-        }
+            Some(e) => Some(UserCallArg::Val(eval_expr(e, ctx)?)),
+            None => None,
+        };
     }
     let Some((invoker, mut env)) = ctx.split_user() else {
         return Err(EmueraError::NotImpl {
@@ -127,7 +137,7 @@ pub(crate) fn eval_user_call(
             position: ctx.position.map(PositionRef::to_owned),
         });
     };
-    invoker.call_user_method(name, &eval_args, &mut env)
+    invoker.call_user_method(name, eval_args, &mut env)
 }
 pub fn eval_str(expr: &Expr, ctx: &mut EvalContext<'_>) -> Result<String, EmueraError> {
     match expr {
@@ -182,6 +192,67 @@ pub fn eval_str(expr: &Expr, ctx: &mut EvalContext<'_>) -> Result<String, Emuera
     }
 }
 
+fn comparison_str<'a>(
+    expr: &'a Expr,
+    ctx: &mut EvalContext<'_>,
+) -> Result<std::borrow::Cow<'a, str>, EmueraError> {
+    use std::borrow::Cow;
+    match expr {
+        Expr::Str(s) => Ok(Cow::Borrowed(s)),
+        Expr::Null => Ok(Cow::Borrowed("")),
+        Expr::Ternary(t) => {
+            let branch = if eval_int(&t.cond, ctx)? != 0 { &t.then_expr } else { &t.else_expr };
+            comparison_str(branch, ctx)
+        }
+        _ => eval_str(expr, ctx).map(Cow::Owned),
+    }
+}
+
+/// A literal or a stored string with constant subscripts needs only a shared context.
+fn stored_operand<'a>(
+    expr: &'a Expr,
+    ctx: &'a EvalContext<'_>,
+) -> Option<Result<&'a str, EmueraError>> {
+    match expr {
+        Expr::Str(s) => Some(Ok(s)),
+        Expr::Null => Some(Ok("")),
+        Expr::Var(v) => {
+            let VarTarget::Builtin(code) = v.target else { return None };
+            if v.is_no_arg || !code.is_str() || code.is_calc()
+                || emuera_data::CsvNameTable::from_var_code(code).is_some() || v.args.len() > 4
+            {
+                return None;
+            }
+            let mut indices = [0; 4];
+            for (slot, arg) in indices.iter_mut().zip(&v.args) {
+                let Expr::Int(index) = arg else { return None };
+                *slot = *index;
+            }
+            Some(var_eval::stored_builtin_str(code, &indices[..v.args.len()], ctx))
+        }
+        _ => None,
+    }
+}
+
+fn string_order(
+    lhs: &Expr,
+    rhs: &Expr,
+    ctx: &mut EvalContext<'_>,
+) -> Result<std::cmp::Ordering, EmueraError> {
+    if let Some(left) = stored_operand(lhs, ctx) {
+        let left = left?;
+        if let Some(right) = stored_operand(rhs, ctx) {
+            return Ok(left.cmp(right?));
+        }
+    }
+    // Evaluating the right operand can mutate the variable on the left.
+    let left = comparison_str(lhs, ctx)?;
+    if let Some(right) = stored_operand(rhs, ctx) {
+        return Ok(left.as_ref().cmp(right?));
+    }
+    Ok(left.cmp(&comparison_str(rhs, ctx)?))
+}
+
 fn eval_binary_int(
     op: OperatorCode,
     lhs: &Expr,
@@ -198,17 +269,16 @@ fn eval_binary_int(
             | OperatorCode::GreaterEqual
     ) && lhs.value_type() == ValueType::Str
     {
-        let a = eval_str(lhs, ctx)?;
-        let b = eval_str(rhs, ctx)?;
+        let order = string_order(lhs, rhs, ctx)?;
         // Note: Intentionally implements proper lexicographical <= and >=, fixing the original
         // OperatorMethod.cs:487,518 copy-paste bug where both checked `(c < 0)`.
         let res = match op {
-            OperatorCode::Equal => a == b,
-            OperatorCode::NotEqual => a != b,
-            OperatorCode::Less => a < b,
-            OperatorCode::Greater => a > b,
-            OperatorCode::LessEqual => a <= b,
-            OperatorCode::GreaterEqual => a >= b,
+            OperatorCode::Equal => order.is_eq(),
+            OperatorCode::NotEqual => order.is_ne(),
+            OperatorCode::Less => order.is_lt(),
+            OperatorCode::Greater => order.is_gt(),
+            OperatorCode::LessEqual => order.is_le(),
+            OperatorCode::GreaterEqual => order.is_ge(),
             _ => unreachable!(),
         };
         return Ok(i64::from(res));
@@ -394,15 +464,15 @@ pub fn eval_case_match(
             let cmp = make_binary_expr(*op, Expr::Int(*v), rhs.clone())?;
             Ok(eval_int(&cmp, ctx)? != 0)
         }
-        (Value::Str(s), CaseExpr::Normal(e)) => Ok(s == &eval_str(e, ctx)?),
+        (Value::Str(s), CaseExpr::Normal(e)) => Ok(s.as_str() == comparison_str(e, ctx)?),
         (Value::Str(s), CaseExpr::To { left, right }) => {
-            let l = eval_str(left, ctx)?;
-            let r = eval_str(right, ctx)?;
+            let l = comparison_str(left, ctx)?;
+            let r = comparison_str(right, ctx)?;
             if ctx.config.ignore_case {
                 Ok(l.to_ascii_uppercase() <= s.to_ascii_uppercase()
                     && s.to_ascii_uppercase() <= r.to_ascii_uppercase())
             } else {
-                Ok(&l <= s && s <= &r)
+                Ok(l.as_ref() <= s.as_str() && s.as_str() <= r.as_ref())
             }
         }
         (Value::Str(s), CaseExpr::Is { op, rhs }) => {

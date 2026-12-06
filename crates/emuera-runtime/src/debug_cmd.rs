@@ -120,7 +120,7 @@ impl Process {
             let _ = writeln!(
                 result,
                 "ファイル名:{}\n行番号:{} 関数名:{}\n",
-                label.position.filename, instruction.line_no, label.name
+                label.position.filename(), instruction.line_no, label.name
             );
         } else {
             result.push_str("ファイル名:なし\n行番号:なし 関数名:なし\n\n");

@@ -1010,7 +1010,7 @@ pub(crate) fn analyze<'game>(
         };
         match kind {
             IdentifierKind::UserFunction => {
-                definition = user_label.and_then(|label| lookup.definition(&label.position, name, ic_func));
+                definition = user_label.and_then(|label| lookup.definition(&label.position.to_position(), name, ic_func));
             }
             IdentifierKind::UserVariable if name_type != Some(DefinedNameType::UserGlobalVariable)
                 && !(primary && message.ends_with("ユーザー定義の広域変数名に使用されています")) =>

@@ -441,7 +441,7 @@ fn broken_lines(program: &Program) -> Vec<BrokenLine> {
     };
     for label in &program.labels {
         if label.is_error {
-            push(label, label.err_message().unwrap_or_default(), label.position.clone());
+            push(label, label.err_message().unwrap_or_default(), label.position.to_position());
         }
         for (index, line) in label.lines.iter().enumerate() {
             if line.is_error() {

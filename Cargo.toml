@@ -18,6 +18,7 @@ edition = "2024"
 license = "Zlib"
 
 [workspace.dependencies]
+smallvec = "1.16"
 flate2 = "1"
 indexmap = { version = "2", features = ["serde"] }
 quick-xml = "0.42"

@@ -17,8 +17,8 @@ pub(super) fn bind_converted(
     env: &mut ExecEnv<'_>,
     pos: PositionRef<'_>,
     conv: &ConvertedCallArgs,
-) -> Result<Vec<BoundArg>, EmueraError> {
-    let mut out = Vec::with_capacity(conv.values.len());
+) -> Result<smallvec::SmallVec<[BoundArg; 4]>, EmueraError> {
+    let mut out = smallvec::SmallVec::with_capacity(conv.values.len());
     for val in &conv.values {
         out.push(match val {
             CallArgValue::Expr(e) => BoundArg::Val(ev_val(env, pos, e)?),
@@ -36,7 +36,7 @@ pub(super) fn bind_user_call_args(
     env: &mut ExecEnv<'_>,
     label: &FunctionLabel,
     args: &[Option<UserCallArg>],
-) -> Result<Vec<BoundArg>, EmueraError> {
+) -> Result<smallvec::SmallVec<[BoundArg; 4]>, EmueraError> {
     if args.len() > label.params.len() {
         return Err(EmueraError::code(format!(
             "関数@{}に指定された引数が多すぎます({}/{})",
@@ -45,7 +45,7 @@ pub(super) fn bind_user_call_args(
             label.params.len()
         )));
     }
-    let mut out = Vec::with_capacity(label.params.len());
+    let mut out = smallvec::SmallVec::with_capacity(label.params.len());
     for (i, p) in label.params.iter().enumerate() {
         let ty = p.var.value_type;
         let bound = match args.get(i).and_then(|a| a.as_ref()) {
@@ -119,17 +119,17 @@ pub(super) fn reset_frame_for_label(frame: &mut CallFrame, label: &FunctionLabel
 pub(super) fn enter_frame(
     env: &mut ExecEnv<'_>,
     mut frame: CallFrame,
-    bound: Vec<BoundArg>,
+    bound: smallvec::SmallVec<[BoundArg; 4]>,
 ) -> Result<(), EmueraError> {
     let program = env.program;
     let label = program.get_label(frame.current_label);
     reset_frame_for_label(&mut frame, label);
-    frame.ref_args = vec![None; label.params.len()];
-    let mut values: Vec<(usize, Value)> = Vec::new();
+    frame.ref_args.resize(label.params.len(), None);
+    let mut values = smallvec::SmallVec::<[(usize, Value); 4]>::new();
     for (i, (param, b)) in label.params.iter().zip(bound).enumerate() {
         match b {
             BoundArg::Ref(target) => {
-                if let VarTarget::UserPrivate(n) = &param.var.target {
+                if let VarTarget::UserPrivate { name: n, .. } = &param.var.target {
                     frame
                         .ref_binds
                         .insert(env.idents.norm_var(n), Some(target.clone()));
@@ -167,7 +167,7 @@ pub(super) fn run_method(
     id: LabelId,
     label: &FunctionLabel,
     return_line: Option<LineId>,
-    bound: Vec<BoundArg>,
+    bound: smallvec::SmallVec<[BoundArg; 4]>,
     ret_type: ValueType,
 ) -> Result<Value, EmueraError> {
     let mut frame = CallFrame::new_call(label.name.as_ref(), id, label.key.as_ref(), return_line);
@@ -205,7 +205,7 @@ pub(super) fn push_system_call(
         let Some(frame) = CallFrame::new_event(name, bucket, key.clone(), None) else {
             return Ok(false);
         };
-        enter_frame(env, frame, Vec::new())?;
+        enter_frame(env, frame, smallvec::SmallVec::new())?;
         return Ok(true);
     }
     let Some(id) = program.resolve_non_event(&key) else {
@@ -224,7 +224,7 @@ pub(super) fn push_system_call(
                     label.params.len()
                 )));
             }
-            let mut out = Vec::with_capacity(label.params.len());
+            let mut out = smallvec::SmallVec::with_capacity(label.params.len());
             for (i, p) in label.params.iter().enumerate() {
                 out.push(match values.get(i) {
                     Some(_) if p.is_ref => {
@@ -256,7 +256,7 @@ pub(super) fn check_callable(label: &FunctionLabel) -> Result<(), EmueraError> {
     if label.method_return_type.is_some() {
         return Err(EmueraError::code(format!(
             "#FUNCTION(S)が定義された関数@{}({}:{}行目)に対し通常のCALLが行われました",
-            label.name, label.position.filename, label.position.line_no
+            label.name, label.position.filename(), label.position.line_no
         )));
     }
     if label.is_error {
@@ -394,7 +394,7 @@ pub(super) fn enter_call_target(
                 return Ok(false);
             };
             frame.is_jump = is_jump;
-            enter_frame(env, frame, Vec::new())?;
+            enter_frame(env, frame, smallvec::SmallVec::new())?;
             Ok(true)
         }
     }
@@ -618,7 +618,7 @@ pub(super) fn exec_call_event(
             let l = program.get_label(id);
             return Err(EmueraError::code(format!(
                 "イベント関数でない関数@{}({}:{}行目)に対しEVENT呼び出しが行われました",
-                sub_name, l.position.filename, l.position.line_no
+                sub_name, l.position.filename(), l.position.line_no
             )));
         }
         return shift(env);
@@ -631,7 +631,7 @@ pub(super) fn exec_call_event(
     let Some(frame) = CallFrame::new_event(sub_name, bucket, key.clone(), Some(line_id)) else {
         return shift(env);
     };
-    enter_frame(env, frame, Vec::new())?;
+    enter_frame(env, frame, smallvec::SmallVec::new())?;
     Ok(StepResult::Continue)
 }
 

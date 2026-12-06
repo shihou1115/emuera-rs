@@ -212,7 +212,7 @@ fn check_label_args(
         ) {
             use_call_form = true;
         }
-        let pos_ref = PositionRef::new(&position.filename, line_no);
+        let pos_ref = PositionRef::new(position.filename(), line_no);
         if node.code == FunctionCode::REPEAT && env.idents.is_forbidden_var(VariableCode::COUNT) {
             diag.warn(
                 "COUNTの使用が禁止されているためREPEAT命令は実行時にエラーになります",

@@ -1,10 +1,10 @@
-use crate::character::CharacterData;
+use crate::character::{CharacterArrays, CharacterData, CharacterList};
 use crate::constant::{ConstantData, CsvNameTable};
 use crate::em_ext::EmExtData;
 use crate::game_base::GameBase;
 use crate::var_code::{
-    COUNT_INTEGER, COUNT_INTEGER_ARRAY, COUNT_INTEGER_ARRAY_2D, COUNT_INTEGER_ARRAY_3D,
-    COUNT_STRING, COUNT_STRING_ARRAY, COUNT_STRING_ARRAY_2D, COUNT_STRING_ARRAY_3D, VariableCode,
+    COUNT_INTEGER, COUNT_INTEGER_ARRAY_2D, COUNT_INTEGER_ARRAY_3D,
+    COUNT_STRING, COUNT_STRING_ARRAY_2D, COUNT_STRING_ARRAY_3D, VariableCode,
 };
 use emuera_core::{EmueraError, ReplaceConfig};
 use serde::{Deserialize, Serialize};
@@ -308,6 +308,12 @@ pub enum UserDefinedVarStorage {
 
 impl UserDefinedVarStorage {
     pub fn from_def(def: &UserDefinedVarDef) -> Self {
+        Self::from(def)
+    }
+}
+
+impl From<&UserDefinedVarDef> for UserDefinedVarStorage {
+    fn from(def: &UserDefinedVarDef) -> Self {
         match (def.is_str, def.lengths.as_slice()) {
             (false, [d0]) => {
                 let mut v = vec![0i64; *d0];
@@ -332,6 +338,190 @@ impl UserDefinedVarStorage {
     }
 }
 
+/// Only the declared initializer is retained until an array is actually needed.
+#[derive(Debug, Clone)]
+enum InitialRow {
+    Integer(usize, Vec<i64>),
+    String(usize, Vec<String>),
+}
+
+impl InitialRow {
+    fn materialize(&self) -> UserDefinedVarStorage {
+        match self {
+            Self::Integer(len, prefix) => {
+                let mut values = vec![0; *len];
+                let n = prefix.len().min(*len);
+                values[..n].copy_from_slice(&prefix[..n]);
+                UserDefinedVarStorage::Int1D(values)
+            }
+            Self::String(len, prefix) => {
+                let mut values = vec![None; *len];
+                for (dst, src) in values.iter_mut().zip(prefix) {
+                    *dst = Some(src.clone());
+                }
+                UserDefinedVarStorage::Str1D(values)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UserStorageSlot {
+    initial: Option<InitialRow>,
+    value: std::sync::OnceLock<UserDefinedVarStorage>,
+}
+
+impl From<&UserDefinedVarDef> for UserStorageSlot {
+    fn from(def: &UserDefinedVarDef) -> Self {
+        if let [len] = def.lengths.as_slice() {
+            let row = if def.is_str {
+                InitialRow::String(*len, def.default_str.clone())
+            } else {
+                InitialRow::Integer(*len, def.default_int.clone())
+            };
+            Self { initial: Some(row), value: Default::default() }
+        } else {
+            Self { initial: None, value: UserDefinedVarStorage::from(def).into() }
+        }
+    }
+}
+
+impl UserStorageSlot {
+    fn value_mut(&mut self) -> Option<&mut UserDefinedVarStorage> {
+        self.value();
+        self.initial = None;
+        self.value.get_mut()
+    }
+
+    fn value(&self) -> &UserDefinedVarStorage {
+        self.value.get_or_init(|| self.initial.as_ref().expect("pending row").materialize())
+    }
+}
+
+impl Serialize for UserStorageSlot {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.value().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for UserStorageSlot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self { initial: None, value: UserDefinedVarStorage::deserialize(deserializer)?.into() })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UserVarStore {
+    // Keep the original name-map traversal order for debugger and script enumeration.
+    names: rustc_hash::FxHashMap<String, usize>,
+    slots: Vec<(Box<str>, UserStorageSlot)>,
+}
+
+impl UserVarStore {
+    fn put(&mut self, key: String, value: UserStorageSlot) {
+        if let Some(&index) = self.names.get(&key) {
+            self.slots[index].1 = value;
+        } else {
+            let index = self.slots.len();
+            self.slots.push((key.as_str().into(), value));
+            self.names.insert(key, index);
+        }
+    }
+
+    pub fn insert_definition(&mut self, def: &UserDefinedVarDef) {
+        self.put(def.name.clone(), UserStorageSlot::from(def));
+    }
+
+    pub fn insert(&mut self, key: String, value: UserDefinedVarStorage) {
+        self.put(key, UserStorageSlot { initial: None, value: value.into() });
+    }
+
+    pub fn get(&self, key: &str) -> Option<&UserDefinedVarStorage> {
+        Some(self.slots[*self.names.get(key)?].1.value())
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut UserDefinedVarStorage> {
+        self.slots[*self.names.get(key)?].1.value_mut()
+    }
+
+    fn index(&self, slot: u32, name: &str) -> Option<usize> {
+        let index = slot as usize;
+        if self.slots.get(index).is_some_and(|(key, _)| key.as_ref() == name) {
+            Some(index)
+        } else {
+            self.names.get(name).copied()
+        }
+    }
+
+    pub fn get_slot(&self, slot: u32, name: &str) -> Option<&UserDefinedVarStorage> {
+        Some(self.slots[self.index(slot, name)?].1.value())
+    }
+
+    pub fn get_slot_mut(&mut self, slot: u32, name: &str) -> Option<&mut UserDefinedVarStorage> {
+        let index = self.index(slot, name)?;
+        self.slots[index].1.value_mut()
+    }
+
+    pub fn untouched_default_len(&self, index: u32, key: &str, string: bool) -> Option<usize> {
+        let slot = &self.slots[self.index(index, key)?].1;
+        if slot.value.get().is_some() {
+            return None;
+        }
+        match slot.initial.as_ref()? {
+            InitialRow::Integer(n, values) if !string && values.is_empty() => Some(*n),
+            InitialRow::String(n, values) if string && values.is_empty() => Some(*n),
+            _ => None,
+        }
+    }
+}
+
+impl std::ops::Index<&str> for UserVarStore {
+    type Output = UserDefinedVarStorage;
+
+    fn index(&self, key: &str) -> &Self::Output {
+        self.slots[self.names[key]].1.value()
+    }
+}
+
+pub struct UserVarIter<'a> {
+    names: std::collections::hash_map::Iter<'a, String, usize>,
+    slots: &'a [(Box<str>, UserStorageSlot)],
+}
+
+impl<'a> Iterator for UserVarIter<'a> {
+    type Item = (&'a String, &'a UserDefinedVarStorage);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.names.next().map(|(name, &slot)| (name, self.slots[slot].1.value()))
+    }
+}
+
+impl<'a> IntoIterator for &'a UserVarStore {
+    type Item = (&'a String, &'a UserDefinedVarStorage);
+    type IntoIter = UserVarIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        UserVarIter { names: self.names.iter(), slots: &self.slots }
+    }
+}
+
+impl Serialize for UserVarStore {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for UserVarStore {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entries = indexmap::IndexMap::<String, UserStorageSlot>::deserialize(deserializer)?;
+        let mut store = Self::default();
+        for (key, value) in entries {
+            store.put(key, value);
+        }
+        Ok(store)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LlmCharaExposure {
     pub ignore_case: bool,
@@ -342,48 +532,86 @@ pub struct LlmCharaExposure {
 ///
 /// Every `LOCAL:n` access looks its array up here, so lookups take the function key as a
 /// borrowed `&str` (a flat `(VariableCode, String)` key forced building a `String` per access).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LocalStore<T>(rustc_hash::FxHashMap<VariableCode, rustc_hash::FxHashMap<String, Vec<T>>>);
+type NamedRows<T> = indexmap::IndexMap<String, Vec<T>, rustc_hash::FxBuildHasher>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LocalStore<T> {
+    rows: rustc_hash::FxHashMap<VariableCode, NamedRows<T>>,
+    // Maps linked function slots to row indices. The name-keyed rows are the save format.
+    #[serde(skip)]
+    links: rustc_hash::FxHashMap<(VariableCode, u32), usize>,
+}
+
+impl<T: PartialEq> PartialEq for LocalStore<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.rows == other.rows
+    }
+}
 
 impl<T> Default for LocalStore<T> {
     fn default() -> Self {
-        Self(Default::default())
+        Self { rows: Default::default(), links: Default::default() }
     }
 }
 
 impl<T> LocalStore<T> {
     pub fn get<K: AsRef<str>>(&self, key: &(VariableCode, K)) -> Option<&Vec<T>> {
-        self.0.get(&key.0)?.get(key.1.as_ref())
+        self.rows.get(&key.0)?.get(key.1.as_ref())
     }
 
     pub fn get_mut<K: AsRef<str>>(&mut self, key: &(VariableCode, K)) -> Option<&mut Vec<T>> {
-        self.0.get_mut(&key.0)?.get_mut(key.1.as_ref())
+        self.rows.get_mut(&key.0)?.get_mut(key.1.as_ref())
     }
 
     pub fn insert<K: Into<String>>(&mut self, key: (VariableCode, K), value: Vec<T>) {
-        self.0.entry(key.0).or_default().insert(key.1.into(), value);
+        self.rows.entry(key.0).or_default().insert(key.1.into(), value);
     }
 
-    /// The array for `key`, created with `make()` when missing.
+    pub fn insert_linked(&mut self, code: VariableCode, name: &str, slot: u32, value: Vec<T>) {
+        let (index, _) = self.rows.entry(code).or_default().insert_full(name.to_owned(), value);
+        self.links.insert((code, slot), index);
+    }
+
     pub fn get_or_insert_with<K: AsRef<str>>(
-        &mut self,
-        key: &(VariableCode, K),
-        make: impl FnOnce() -> Vec<T>,
+        &mut self, key: &(VariableCode, K), make: impl FnOnce() -> Vec<T>,
     ) -> &mut Vec<T> {
-        let by_name = self.0.entry(key.0).or_default();
-        let name = key.1.as_ref();
-        if !by_name.contains_key(name) {
-            by_name.insert(name.to_owned(), make());
+        self.row_mut(key.0, key.1.as_ref(), u32::MAX, make)
+    }
+
+    fn row_index(&self, code: VariableCode, name: &str, slot: u32) -> Option<usize> {
+        let rows = self.rows.get(&code)?;
+        if let Some(&i) = self.links.get(&(code, slot))
+            && rows.get_index(i).is_some_and(|(key, _)| key == name)
+        {
+            return Some(i);
         }
-        by_name.get_mut(name).expect("inserted above")
+        rows.get_index_of(name)
+    }
+
+    pub fn row(&self, code: VariableCode, name: &str, slot: u32) -> Option<&Vec<T>> {
+        self.rows.get(&code)?.get_index(self.row_index(code, name, slot)?).map(|(_, v)| v)
+    }
+
+    pub fn row_mut(
+        &mut self, code: VariableCode, name: &str, slot: u32, make: impl FnOnce() -> Vec<T>,
+    ) -> &mut Vec<T> {
+        let index = self.row_index(code, name, slot);
+        let rows = self.rows.entry(code).or_default();
+        let i = index.unwrap_or_else(|| rows.insert_full(name.to_owned(), make()).0);
+        if slot != u32::MAX {
+            self.links.insert((code, slot), i);
+        }
+        rows.get_index_mut(i).expect("row inserted").1
     }
 
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Vec<T>> {
-        self.0.values_mut().flat_map(|by_name| by_name.values_mut())
+        self.rows.values_mut().flat_map(|by_name| by_name.values_mut())
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.rows.clear();
+        self.links.clear();
     }
 }
 
@@ -393,8 +621,8 @@ pub struct VariableData {
     pub game_base: GameBase,
     pub data_integer: Vec<i64>,
     pub data_string: Vec<Option<String>>,
-    pub data_integer_array: Vec<Vec<i64>>,
-    pub data_string_array: Vec<Vec<Option<String>>>,
+    pub data_integer_array: CharacterArrays<Vec<i64>>,
+    pub data_string_array: CharacterArrays<Vec<Option<String>>>,
     pub data_integer_array_2d: Vec<Array2D<i64>>,
     pub data_string_array_2d: Vec<Array2D<Option<String>>>,
     pub data_integer_array_3d: Vec<Array3D<i64>>,
@@ -405,10 +633,10 @@ pub struct VariableData {
     pub local_strs: LocalStore<Option<String>>,
 
     pub user_def_defs: Vec<UserDefinedVarDef>,
-    pub user_def_storage: rustc_hash::FxHashMap<String, UserDefinedVarStorage>,
+    pub user_def_storage: UserVarStore,
     pub user_def_chara_defs: Vec<UserDefinedVarDef>,
 
-    pub characters: Vec<CharacterData>,
+    pub characters: CharacterList,
     pub last_load_version: i64,
     pub last_load_no: i64,
     pub last_load_text: String,
@@ -425,14 +653,8 @@ impl VariableData {
         let data_integer = vec![0i64; COUNT_INTEGER];
         let data_string = vec![None; COUNT_STRING];
 
-        let mut data_integer_array = Vec::with_capacity(COUNT_INTEGER_ARRAY);
-        for &len in &constant.variable_int_array_length {
-            data_integer_array.push(vec![0i64; len]);
-        }
-        let mut data_string_array = Vec::with_capacity(COUNT_STRING_ARRAY);
-        for &len in &constant.variable_str_array_length {
-            data_string_array.push(vec![None; len]);
-        }
+        let data_integer_array = CharacterArrays::default_1d(&constant.variable_int_array_length);
+        let data_string_array = CharacterArrays::default_1d(&constant.variable_str_array_length);
 
         let mut data_integer_array_2d = Vec::with_capacity(COUNT_INTEGER_ARRAY_2D);
         for &(d0, d1) in &constant.variable_int_array_2d_length {
@@ -468,7 +690,7 @@ impl VariableData {
             user_def_defs: Vec::new(),
             user_def_storage: Default::default(),
             user_def_chara_defs: Vec::new(),
-            characters: Vec::new(),
+            characters: CharacterList::default(),
             last_load_version: -1,
             last_load_no: -1,
             last_load_text: String::new(),
@@ -483,15 +705,16 @@ impl VariableData {
         self.data_integer.fill(0);
         let global_slot = VariableCode::GLOBAL.slot_index();
         let itemprice_slot = VariableCode::ITEMPRICE.slot_index();
-        for (i, arr) in self.data_integer_array.iter_mut().enumerate() {
+        for i in 0..self.data_integer_array.len() {
             if i == global_slot {
                 continue;
             }
             if i == itemprice_slot {
+                let arr = &mut self.data_integer_array[i];
                 let n = arr.len().min(constant.item_price.len());
                 arr[..n].copy_from_slice(&constant.item_price[..n]);
             } else {
-                arr.fill(0);
+                self.data_integer_array.reset_default(i);
             }
         }
 
@@ -499,15 +722,16 @@ impl VariableData {
         let globals_slot = VariableCode::GLOBALS.slot_index();
         let str_slot = VariableCode::STR.slot_index();
         let str_csv = constant.csv_name_list(CsvNameTable::Str);
-        for (i, arr) in self.data_string_array.iter_mut().enumerate() {
+        for i in 0..self.data_string_array.len() {
             if i == globals_slot {
                 continue;
             }
             if i == str_slot {
+                let arr = &mut self.data_string_array[i];
                 let n = arr.len().min(str_csv.len());
                 arr[..n].clone_from_slice(&str_csv[..n]);
             } else {
-                arr.fill(None);
+                self.data_string_array.reset_default(i);
             }
         }
 
@@ -562,7 +786,7 @@ impl VariableData {
         for def in &self.user_def_defs {
             if def.is_global {
                 self.user_def_storage
-                    .insert(def.name.clone(), UserDefinedVarStorage::from_def(def));
+                    .insert_definition(def);
             }
         }
     }
@@ -577,7 +801,7 @@ impl VariableData {
         for def in &self.user_def_defs {
             if def.scope == UserDefScope::Static {
                 self.user_def_storage
-                    .insert(def.name.clone(), UserDefinedVarStorage::from_def(def));
+                    .insert_definition(def);
             }
         }
     }
@@ -596,14 +820,7 @@ impl VariableData {
         let tmpl = constant.get_character_template(no).ok_or_else(|| {
             EmueraError::code(format!("定義されていないキャラ番号{no}が参照されました"))
         })?;
-        let chara = CharacterData::from_template(
-            tmpl,
-            constant,
-            replace,
-            &self.user_def_chara_defs,
-        );
-        self.characters.push(chara);
-        Ok(self.characters.len() - 1)
+        Ok(self.push_template(tmpl, constant, replace))
     }
 
     pub fn int_1d(&self, code: VariableCode) -> &[i64] {
@@ -794,7 +1011,9 @@ impl VariableData {
         constant: &ConstantData,
         replace: &ReplaceConfig,
     ) -> usize {
-        let chara = CharacterData::from_template(tmpl, constant, replace, &self.user_def_chara_defs);
+        let chara = CharacterData::from_shared_template(
+            tmpl, constant, replace, &self.user_def_chara_defs, self.characters.last(),
+        );
         self.characters.push(chara);
         self.characters.len() - 1
     }
@@ -1336,5 +1555,32 @@ mod lazy_array_tests {
         assert!(s.is_allocated());
         s.fill(None);
         assert!(!s.is_allocated());
+    }
+}
+
+#[cfg(test)]
+mod user_storage_tests {
+    use super::*;
+
+    #[test]
+    fn linked_rows_keep_initializer_until_first_access() {
+        let mut store = UserVarStore::default();
+        let mut def = UserDefinedVarDef {
+            name: "EMPTY".into(), is_str: false, is_savedata: true, is_global: true,
+            is_const: false, is_ref: false, chara_data: false, scope: UserDefScope::Global,
+            lengths: vec![8], default_int: vec![], default_str: vec![],
+        };
+        store.insert_definition(&def);
+        assert_eq!(store.untouched_default_len(0, "EMPTY", false), Some(8));
+        def.name = "INITIAL".into();
+        def.default_int = vec![7, 13];
+        store.insert_definition(&def);
+        assert!(store.slots[1].1.value.get().is_none());
+        assert_eq!(store.get_slot(1, "INITIAL"), Some(&UserDefinedVarStorage::Int1D(vec![7,13,0,0,0,0,0,0])));
+        assert!(store.slots[1].1.value.get().is_some());
+        assert!(store.slots[0].1.value.get().is_none());
+        let mut decoded: UserVarStore = serde_json::from_value(serde_json::to_value(&store).unwrap()).unwrap();
+        // A stale link must still select the saved variable by name.
+        assert_eq!(decoded.get_slot_mut(0, "INITIAL").as_deref(), store.get("INITIAL"));
     }
 }
