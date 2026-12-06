@@ -23,7 +23,7 @@ import {
   canAutoSubtitle, llmStatusView, renderSemanticHits, createAiPanel,
 } from "./ai-panel.mjs";
 import { createComfyPanel } from "./comfy-panel.mjs";
-import { groupDiagnostics, relatedDiagnostics } from "./diag-explain.mjs";
+import { groupDiagnostics, handleDiagClick, relatedDiagnostics } from "./diag-explain.mjs";
 import { initDemoLauncher } from "./launcher-demo.mjs";
 
 export {
@@ -526,6 +526,11 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     if (on) { renderDiagnostics(); $("diag-close").focus(); } else focusInput();
   }
   diagBadge.addEventListener("click", () => toggleDiagnostics());
+  // v0.1.8 B: `file:line` (.diag-pos) opens the external editor; "再読込" after a patch reloads ERB.
+  doc.addEventListener?.("click", (e) => handleDiagClick(e, {
+    open: (file, line) => guarded(() => aiPanel.openSourceLocation(file, line)),
+    reload: (mode) => guarded(() => ctrl.reloadErb(mode)),
+  }));
   $("diag-close").addEventListener("click", () => toggleDiagnostics(false));
   $("diag-clear").addEventListener("click", () => ctrl.clearDiagnostics());
   $("diag-copy").addEventListener("click", () => guarded(async () => {

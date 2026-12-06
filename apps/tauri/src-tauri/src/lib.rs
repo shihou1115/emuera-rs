@@ -1,8 +1,11 @@
 pub mod ai;
 pub mod commands;
 pub mod diag_analysis;
+pub mod diag_batch;
 pub mod diag_patch;
+pub mod editor_open;
 pub mod erb_reload;
+pub mod patch_apply;
 pub mod sidecar;
 pub mod recent;
 pub mod session;
@@ -523,6 +526,14 @@ pub fn run() {
             summarize_warnings,
             analyze_diagnostic,
             explain_diagnostic,
+            patch_apply::preview_diagnostic_patch,
+            patch_apply::apply_diagnostic_patch,
+            patch_apply::undo_diagnostic_patch,
+            patch_apply::list_patch_history,
+            diag_batch::analyze_diagnostics_batch,
+            editor_open::get_editor_settings,
+            editor_open::save_editor_settings,
+            editor_open::open_source_location,
             suggest_debug_watches,
             analyze_debug_trace,
             filter_choices,
