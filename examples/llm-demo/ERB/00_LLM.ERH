@@ -14,6 +14,11 @@
 ;   テーマ色 / オフライン返答* / 固有話題* などの内部文字列は非公開のままにする
 #LLM_EXPOSE CSTR:肩書, CSTR:性格, CSTR:背景, CSTR:口調, CSTR:好きなもの, CSTR:苦手なもの, CSTR:気分, CSTR:関係
 
+; 挿絵（LLM_IMAGE）用の見た目タグ。性別・外見・服装を LLM へ渡し、
+; 桐生蓮は 1boy・灯 / 詩織は 1girl という具合に人物ごとに正しい描画プロンプトを作る
+; （; 区切りの英語タグ。CSV 内はカンマが使えないため ERB 側で ", " へ変換）
+#LLM_EXPOSE CSTR:画像性別, CSTR:画像外見, CSTR:画像服装
+
 ; パラメーター（* ワイルドカードで非 0 項目を自動展開、CFLAG の主要値は 0 でも明示露出）
 #LLM_EXPOSE BASE:*, CFLAG:好感度, CFLAG:信頼度, CFLAG:緊張度, CFLAG:会話回数, CFLAG:来店日数, ABL:*, TALENT:*, MARK:*, RELATION:*
 

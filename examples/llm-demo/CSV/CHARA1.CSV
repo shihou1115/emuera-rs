@@ -37,3 +37,6 @@ CSTR,再来店挨拶,あ、いらっしゃいませ！　また来てくださ�
 CSTR,オフライン返答1,そうなんですね。……あ、よろしければ温かいコーヒーお淹れしましょうか？
 CSTR,オフライン返答2,ふふ、なんだか安心します。こむぎもこっちをじっと見てますよ
 CSTR,オフライン返答3,祖母がよく『一杯の珈琲で気持ちは変わる』って言っていたんです
+CSTR,画像性別,1girl
+CSTR,画像外見,brown hair;short ponytail;brown eyes;gentle smile;shy expression
+CSTR,画像服装,white blouse;brown cafe apron;long skirt

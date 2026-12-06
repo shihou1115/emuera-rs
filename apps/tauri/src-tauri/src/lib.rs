@@ -499,6 +499,7 @@ pub fn run() {
             get_recent_games,
             remove_recent_game,
             resolve_game_dir,
+            get_bundled_demo_path,
             get_ui_env,
             sync_menu,
             set_menu_language,
