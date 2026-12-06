@@ -823,12 +823,7 @@ export const EN = {
   "LLM メモリ ({0}) を保存できませんでした: {1}": "Could not save the LLM memory ({0}): {1}",
   "LLM メモリ ({0}) を読み込めませんでした: {1}": "Could not read the LLM memory ({0}): {1}",
   "LLM メモリ ({0}) が壊れているため空の状態で開始しました（次回セーブで上書きされます）: {1}": "The LLM memory ({0}) is corrupt, so it started empty (the next save overwrites it): {1}",
-};
 
-// English for strings whose zh-CN / zh-TW / ko translations are still pending. i18n.mjs merges this
-// into EN at run time; once the other dictionaries have these keys, move the entries into EN above
-// (the key-parity test in i18n.test.mjs covers EN only).
-export const EN_PENDING = {
   // ---- diag-explain.mjs: AI diagnostic explanation with verified edits, quick fixes, grouping
   "スクリプトを修正": "Fix the script",
   "設定を修正": "Fix the settings",

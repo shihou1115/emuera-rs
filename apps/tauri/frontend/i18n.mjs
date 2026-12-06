@@ -5,7 +5,7 @@
 // attributes), looking it up in the registered dictionary, and remembers the Japanese so switching
 // to Japanese or another language needs no reload. The game's output (the console and the stage)
 // is never touched, nor are form values the player types.
-import { EN, EN_PENDING } from "./i18n-en.mjs";
+import { EN } from "./i18n-en.mjs";
 import { KO } from "./i18n-ko.mjs";
 import { ZH_CN } from "./i18n-zh-cn.mjs";
 import { ZH_TW } from "./i18n-zh-tw.mjs";
@@ -29,7 +29,7 @@ export const LANGUAGE_PICKER_PROMPT = [
   "請選擇介面語言。之後可在「設定 → 語言」中變更。",
   "인터페이스 언어를 선택하세요. 나중에 \"설정 → 언어\"에서 변경할 수 있습니다.",
 ];
-const DICTS = { en: { ...EN, ...EN_PENDING }, "zh-CN": ZH_CN, "zh-TW": ZH_TW, ko: KO };
+const DICTS = { en: EN, "zh-CN": ZH_CN, "zh-TW": ZH_TW, ko: KO };
 const MENU_ACTION_LANGS = {
   "lang-ja": "ja",
   "lang-en": "en",

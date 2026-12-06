@@ -7,7 +7,7 @@ import {
   ENGINE_NOTE, MAX_RELATED, diagnosticKind, groupDiagnostics, parsePosition, patchText, relatedDiagnostics,
   renderEdit, renderExplanation, renderQuickFixes,
 } from "./diag-explain.mjs";
-import { EN, EN_PENDING } from "./i18n-en.mjs";
+import { EN } from "./i18n-en.mjs";
 import { compileDictionary, translateWith } from "./i18n.mjs";
 
 class Node {
@@ -132,16 +132,15 @@ test("positions parse from file:line strings", () => {
   assert.equal(parsePosition(""), null);
 });
 
-test("new diagnostic UI strings have English (pending other languages)", () => {
+test("new diagnostic UI strings are in EN", () => {
   const strings = [
     "スクリプトを修正", "設定を修正", "エンジン側の問題", "無視してよい", "照合済み", "位置を補正", "不一致", "読めません",
     "修正案", "静的解析とクイック修正", "解析中…", "クイック修正はありません", "静的解析を利用できません", "置換後をコピー",
     "置換後のテキストをコピーしました", ENGINE_NOTE,
   ];
-  for (const ja of strings) assert.ok(Object.hasOwn(EN_PENDING, ja) || Object.hasOwn(EN, ja), ja);
-  const en = compileDictionary({ ...EN, ...EN_PENDING });
+  for (const ja of strings) assert.ok(Object.hasOwn(EN, ja), ja);
+  const en = compileDictionary(EN);
   assert.equal(translateWith(en, "確信度: 高"), "Confidence: high");
   assert.equal(translateWith(en, "AI の指定: 3 行目"), "AI said: line 3");
   assert.equal(translateWith(en, "同じ原因と思われる警告 4 件"), "4 more warnings that look like the same cause");
-  for (const key of Object.keys(EN_PENDING)) assert.ok(!Object.hasOwn(EN, key), `${key} is already in EN`);
 });

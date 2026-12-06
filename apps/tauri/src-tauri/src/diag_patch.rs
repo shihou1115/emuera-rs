@@ -1,16 +1,10 @@
 //! Checks the edits an LLM proposes for an ERB diagnostic against the real source files (no LLM),
 //! renders them as a unified diff, and composes the diagnostic context sent to the LLM.
-//!
-//! Everything here is pure except the TEMP `read_game_source_file` at the bottom.
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::{Component, Path};
 
-use emuera_core::{ScriptPosition, decode_era_bytes};
+use emuera_core::ScriptPosition;
 use serde::{Deserialize, Serialize};
-
-use crate::session::AppSession;
 
 /// How far (in lines) an edit's `original` may have drifted from the stated position and still be found.
 pub const RELOCATE_RADIUS: usize = 30;
@@ -354,35 +348,6 @@ pub fn compose_diagnostic_context(prompt: &DiagnosticPrompt<'_>) -> String {
         }
     }
     out
-}
-
-// TEMP: replaced by session.rs version at integration
-impl AppSession {
-    /// Reads an ERB/ERH/CSV/TXT file under the game folder (path relative to it, `erb/` or `csv/`)
-    /// in the game's encoding. Returns `(normalized relative path, text)`; `None` for `..`,
-    /// absolute paths, other extensions or files outside the game folder.
-    pub fn read_game_source_file(&self, relative: &str) -> Option<(String, String)> {
-        let (_, game_dir, _) = self.variant_context();
-        let root = game_dir?.canonicalize().ok()?;
-        let normalized = relative.trim().replace('\\', "/");
-        let rel = Path::new(&normalized);
-        if normalized.is_empty() || rel.components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir)) {
-            return None;
-        }
-        for subdir in ["", "erb", "csv"] {
-            let Ok(path) = root.join(subdir).join(rel).canonicalize() else { continue };
-            let Ok(found) = path.strip_prefix(&root) else { continue };
-            if !path.is_file() || !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
-                ["erb", "erh", "csv", "txt"].iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
-            {
-                continue;
-            }
-            let Ok(bytes) = fs::read(&path) else { continue };
-            let text = decode_era_bytes(&bytes, self.get_config().config.use_language);
-            return Some((found.to_string_lossy().replace('\\', "/"), text));
-        }
-        None
-    }
 }
 
 #[cfg(test)]
