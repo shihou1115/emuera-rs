@@ -171,6 +171,37 @@ pub fn clamp_window_geometry(saved: &UiPersistedState, monitors: &[MonitorRect])
     }
 }
 
+/// Places an `emuera.config` window (`SetWindowPos=YES`) given in logical pixels: converts the
+/// position and size with `scale_factor`, keeps it on the monitor work area it overlaps most (or
+/// the primary one, `monitors[0]`, when it would be offscreen) and returns the clamped *physical*
+/// outer position. `None` when no usable monitor is known (the caller then keeps the raw value).
+pub fn clamp_config_window_position(
+    x: i32,
+    y: i32,
+    width: f64,
+    height: f64,
+    scale_factor: f64,
+    monitors: &[MonitorRect],
+) -> Option<(i32, i32)> {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 { scale_factor } else { 1.0 };
+    let to_phys = |v: f64| -> i64 {
+        let v = (v * scale).round();
+        if v.is_finite() { v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i64 } else { 0 }
+    };
+    let monitors: Vec<&MonitorRect> = monitors.iter().filter(|m| m.width > 0 && m.height > 0).collect();
+    let primary = *monitors.first()?;
+    let (px, py) = (to_phys(f64::from(x)), to_phys(f64::from(y)));
+    let (pw, ph) = (to_phys(width.max(1.0)).max(1), to_phys(height.max(1.0)).max(1));
+    let need_w = MIN_VISIBLE_WIDTH.min(pw);
+    let need_h = MIN_VISIBLE_HEIGHT.min(ph);
+    let target = monitors.iter()
+        .map(|m| (*m, overlap(px, py, pw, ph, m)))
+        .filter(|(_, (ow, oh))| *ow >= need_w && *oh >= need_h)
+        .max_by_key(|(_, (ow, oh))| ow * oh)
+        .map_or(primary, |(m, _)| m);
+    Some((clamp_axis(px, pw, target.x, target.width), clamp_axis(py, ph, target.y, target.height)))
+}
+
 // ------------------------------------------------------------------------------------------------
 // File I/O
 
@@ -232,6 +263,49 @@ impl UiStateStore {
         self.tracking.store(true, Ordering::SeqCst);
     }
 
+    /// True when the player's own window size (or maximized state) is remembered. While it is,
+    /// `emuera.config` only supplies the title and the resize constraints (precedence plan 1).
+    pub fn has_saved_geometry(&self) -> bool {
+        self.state.lock()
+            .map(|s| (s.width.is_some() && s.height.is_some()) || s.maximized)
+            .unwrap_or(false)
+    }
+
+    /// Forgets the saved window rect and maximized flag (zoom is kept) and writes the file
+    /// best-effort, so the `emuera.config` geometry the player just saved becomes authoritative.
+    pub fn clear_window_geometry(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.x = None;
+            state.y = None;
+            state.width = None;
+            state.height = None;
+            state.maximized = false;
+        }
+        self.dirty.store(true, Ordering::SeqCst);
+        let _ = self.flush();
+    }
+
+    /// Runs `f` with event tracking off (so a programmatic resize/move is not recorded as the
+    /// player's choice), then restores the previous tracking flag, even when `f` panics.
+    pub fn with_tracking_paused<R>(&self, f: impl FnOnce() -> R) -> R {
+        struct Restore<'a> {
+            flag: &'a AtomicBool,
+            previous: bool,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.flag.store(self.previous, Ordering::SeqCst);
+            }
+        }
+        let _restore = Restore { flag: &self.tracking, previous: self.tracking.swap(false, Ordering::SeqCst) };
+        f()
+    }
+
+    /// Whether window events are being recorded.
+    pub fn is_tracking(&self) -> bool {
+        self.tracking.load(Ordering::SeqCst)
+    }
+
     /// Merges a frontend update and writes the file immediately.
     pub fn update(&self, update: &UiStateUpdate) -> Result<UiPersistedState, String> {
         let merged = {
@@ -278,14 +352,22 @@ impl UiStateStore {
     }
 }
 
-/// Monitors of `window` in physical pixels, primary first.
-pub fn monitor_rects<R: Runtime>(window: &WebviewWindow<R>) -> Vec<MonitorRect> {
-    let rect = |m: &tauri::Monitor| MonitorRect {
-        x: m.position().x, y: m.position().y, width: m.size().width, height: m.size().height,
-    };
-    let mut rects: Vec<MonitorRect> = window.available_monitors().unwrap_or_default().iter().map(rect).collect();
-    if let Ok(Some(primary)) = window.primary_monitor() {
-        let primary = rect(&primary);
+/// The usable rectangle of a monitor: its work area (excluding the taskbar / panels), or the full
+/// monitor when the platform reports an empty work area.
+pub fn monitor_work_rect(m: &tauri::Monitor) -> MonitorRect {
+    let area = m.work_area();
+    if area.size.width > 0 && area.size.height > 0 {
+        MonitorRect { x: area.position.x, y: area.position.y, width: area.size.width, height: area.size.height }
+    } else {
+        MonitorRect { x: m.position().x, y: m.position().y, width: m.size().width, height: m.size().height }
+    }
+}
+
+/// Work-area rects of `monitors`, with `primary` moved (or inserted) first.
+pub fn monitor_rects_from(monitors: &[tauri::Monitor], primary: Option<&tauri::Monitor>) -> Vec<MonitorRect> {
+    let mut rects: Vec<MonitorRect> = monitors.iter().map(monitor_work_rect).collect();
+    if let Some(primary) = primary {
+        let primary = monitor_work_rect(primary);
         if let Some(index) = rects.iter().position(|m| *m == primary) {
             rects.swap(0, index);
         } else {
@@ -295,8 +377,24 @@ pub fn monitor_rects<R: Runtime>(window: &WebviewWindow<R>) -> Vec<MonitorRect> 
     rects
 }
 
-/// Startup: loads `ui_state.json`, applies the clamped geometry and the maximized flag, then starts
-/// tracking window events.
+/// Monitors of a `WebviewWindow` (work areas, physical pixels), primary first.
+pub fn monitor_rects<R: Runtime>(window: &WebviewWindow<R>) -> Vec<MonitorRect> {
+    let primary = window.primary_monitor().ok().flatten();
+    monitor_rects_from(&window.available_monitors().unwrap_or_default(), primary.as_ref())
+}
+
+/// Monitors of a `Window` (work areas, physical pixels), primary first.
+pub fn window_monitor_rects<R: Runtime>(window: &Window<R>) -> Vec<MonitorRect> {
+    let primary = window.primary_monitor().ok().flatten();
+    monitor_rects_from(&window.available_monitors().unwrap_or_default(), primary.as_ref())
+}
+
+/// Startup: loads `ui_state.json` and applies the clamped geometry while the window is still hidden
+/// (`"visible": false` in `tauri.conf.json`, so there is no flash at the default position), shows
+/// it, re-applies the maximized flag, then starts tracking window events.
+///
+/// Units match the tracker: `Resized` reports the inner size, which `set_size(PhysicalSize)` sets,
+/// and `outer_position()` / `Moved` report the outer position, which `set_position` sets.
 pub fn restore_main_window<R: Runtime>(window: &WebviewWindow<R>, store: &UiStateStore, dir: PathBuf) {
     let saved = store.init(dir);
     if let Some(geometry) = clamp_window_geometry(&saved, &monitor_rects(window)) {
@@ -305,6 +403,7 @@ pub fn restore_main_window<R: Runtime>(window: &WebviewWindow<R>, store: &UiStat
             let _ = window.set_position(PhysicalPosition::new(x, y));
         }
     }
+    let _ = window.show();
     if saved.maximized {
         let _ = window.maximize();
     }
@@ -343,4 +442,115 @@ pub fn get_ui_state(store: State<'_, UiStateStore>) -> UiPersistedState {
 #[tauri::command(rename_all = "snake_case")]
 pub fn save_ui_state(store: State<'_, UiStateStore>, state: UiStateUpdate) -> Result<UiPersistedState, String> {
     store.update(&state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRIMARY: MonitorRect = MonitorRect { x: 0, y: 0, width: 1920, height: 1040 };
+    const RIGHT: MonitorRect = MonitorRect { x: 1920, y: 0, width: 2560, height: 1400 };
+
+    #[test]
+    fn config_position_inside_work_area_is_kept() {
+        assert_eq!(clamp_config_window_position(100, 50, 800.0, 600.0, 1.0, &[PRIMARY]), Some((100, 50)));
+    }
+
+    #[test]
+    fn config_position_is_scaled_to_physical_pixels() {
+        assert_eq!(clamp_config_window_position(100, 50, 800.0, 600.0, 1.5, &[PRIMARY]), Some((150, 75)));
+    }
+
+    #[test]
+    fn config_window_behind_taskbar_is_pulled_up() {
+        // The work area ends at y = 1040 (taskbar below); a 600 px window at y = 900 would hide.
+        assert_eq!(clamp_config_window_position(10, 900, 800.0, 600.0, 1.0, &[PRIMARY]), Some((10, 440)));
+    }
+
+    #[test]
+    fn config_window_offscreen_moves_to_primary() {
+        assert_eq!(clamp_config_window_position(-5000, -5000, 800.0, 600.0, 1.0, &[PRIMARY, RIGHT]), Some((0, 0)));
+        assert_eq!(clamp_config_window_position(9000, 100, 800.0, 600.0, 1.0, &[PRIMARY, RIGHT]), Some((1120, 100)));
+    }
+
+    #[test]
+    fn config_window_stays_on_the_monitor_it_overlaps_most() {
+        // Mostly on the right monitor, hanging off its right edge.
+        assert_eq!(clamp_config_window_position(4200, 100, 800.0, 600.0, 1.0, &[PRIMARY, RIGHT]), Some((3680, 100)));
+    }
+
+    #[test]
+    fn config_window_larger_than_work_area_snaps_to_origin() {
+        assert_eq!(clamp_config_window_position(300, 300, 3000.0, 2000.0, 1.0, &[PRIMARY]), Some((0, 0)));
+    }
+
+    #[test]
+    fn config_position_without_monitors_is_none() {
+        assert_eq!(clamp_config_window_position(1, 2, 800.0, 600.0, 1.0, &[]), None);
+        let empty = MonitorRect { x: 0, y: 0, width: 0, height: 0 };
+        assert_eq!(clamp_config_window_position(1, 2, 800.0, 600.0, 1.0, &[empty]), None);
+    }
+
+    #[test]
+    fn config_position_ignores_bad_scale_factor() {
+        assert_eq!(clamp_config_window_position(10, 20, 800.0, 600.0, f64::NAN, &[PRIMARY]), Some((10, 20)));
+        assert_eq!(clamp_config_window_position(10, 20, 800.0, 600.0, 0.0, &[PRIMARY]), Some((10, 20)));
+    }
+
+    #[test]
+    fn has_saved_geometry_requires_size_or_maximized() {
+        let store = UiStateStore::default();
+        assert!(!store.has_saved_geometry());
+        store.update(&UiStateUpdate { width: Some(800), ..Default::default() }).unwrap();
+        assert!(!store.has_saved_geometry());
+        store.update(&UiStateUpdate { height: Some(600), ..Default::default() }).unwrap();
+        assert!(store.has_saved_geometry());
+        store.clear_window_geometry();
+        assert!(!store.has_saved_geometry());
+        store.update(&UiStateUpdate { maximized: Some(true), ..Default::default() }).unwrap();
+        assert!(store.has_saved_geometry());
+    }
+
+    #[test]
+    fn clear_window_geometry_keeps_zoom_and_writes_file() {
+        let dir = std::env::temp_dir().join(format!("emuera-ui-state-clear-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = UiStateStore::default();
+        store.init(dir.clone());
+        store.update(&UiStateUpdate {
+            x: Some(1), y: Some(2), width: Some(800), height: Some(600), maximized: Some(true), zoom: Some(1.25),
+        }).unwrap();
+        store.clear_window_geometry();
+        let expected = UiPersistedState { zoom: Some(1.25), ..Default::default() };
+        assert_eq!(store.snapshot(), expected);
+        assert_eq!(load_ui_state(&dir), expected);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracking_pause_blocks_records_and_restores_flag() {
+        let store = UiStateStore::default();
+        store.start_tracking();
+        store.with_tracking_paused(|| {
+            assert!(!store.is_tracking());
+            store.record(Some((5, 5)), Some((900, 700)), false, false);
+        });
+        assert!(store.is_tracking());
+        assert!(!store.has_saved_geometry());
+        // A paused section while tracking was already off leaves it off.
+        let idle = UiStateStore::default();
+        idle.with_tracking_paused(|| ());
+        assert!(!idle.is_tracking());
+    }
+
+    #[test]
+    fn tracking_pause_is_panic_safe() {
+        let store = UiStateStore::default();
+        store.start_tracking();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.with_tracking_paused(|| panic!("boom"));
+        }));
+        assert!(result.is_err());
+        assert!(store.is_tracking());
+    }
 }

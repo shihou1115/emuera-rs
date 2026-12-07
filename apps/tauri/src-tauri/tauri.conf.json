@@ -11,7 +11,8 @@
         "label": "main",
         "title": "Emuera",
         "width": 1097,
-        "height": 720
+        "height": 720,
+        "visible": false
       }
     ],
     "security": {

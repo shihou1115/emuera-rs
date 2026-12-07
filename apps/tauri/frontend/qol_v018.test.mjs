@@ -12,7 +12,10 @@ import {
 import {
   PATCH_STATE_LABELS, createPatchHistoryModel, formatHistoryTime, showPatchHistoryDialog, sortHistoryEntries,
 } from "./dialogs-patch-history.mjs";
-import { EDITOR_PRESETS, createEditorSettingsModel, showConfigDialog } from "./dialogs-config.mjs";
+import {
+  EDITOR_PRESETS, createEditorSettingsModel, showConfigDialog, editorSettingsSection,
+  editorTemplateForExecutable, inferEditorArgs, quoteEditorProgram, splitEditorTemplate,
+} from "./dialogs-config.mjs";
 
 // ------------------------------------------------------------------ helpers
 
@@ -463,4 +466,81 @@ test("config dialog: 外部エディタ tab with presets, save and inline errors
     return CONFIG_HANDLERS[cmd]?.(args);
   } });
   assert.ok(byClass(doc3.body, "cfg-editor-status")[0].classList.contains("error"));
+});
+
+test("editor template helpers quote program paths and tokenize like editor_open.rs", () => {
+  assert.equal(quoteEditorProgram("C:\\Tools\\code.exe"), "C:\\Tools\\code.exe");
+  assert.equal(quoteEditorProgram("C:\\Program Files\\Microsoft VS Code\\Code.exe"), '"C:\\Program Files\\Microsoft VS Code\\Code.exe"');
+  assert.equal(quoteEditorProgram('/opt/we"ird/ed'), '"/opt/we""ird/ed"');
+  assert.deepEqual(splitEditorTemplate('"C:\\Program Files\\ed.exe"  -n{line} "{file}"'), { program: "C:\\Program Files\\ed.exe", args: '-n{line} "{file}"' });
+  assert.deepEqual(splitEditorTemplate('"/opt/we""ird/ed" {file}'), { program: '/opt/we"ird/ed', args: "{file}" });
+  assert.deepEqual(splitEditorTemplate("  code  "), { program: "code", args: "" });
+  assert.deepEqual(splitEditorTemplate(""), { program: "", args: "" });
+  assert.equal(inferEditorArgs("C:\\Program Files\\sakura\\sakura.exe"), '-Y={line} -X={column} "{file}"');
+  assert.equal(inferEditorArgs("C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe"), '-g "{file}:{line}:{column}"');
+  assert.equal(inferEditorArgs("C:\\x\\bin\\code.cmd"), '-g "{file}:{line}:{column}"');
+  assert.equal(inferEditorArgs("/usr/bin/cursor"), '-g "{file}:{line}:{column}"');
+  assert.equal(inferEditorArgs("/usr/bin/gedit"), '"{file}"');
+});
+
+test("picking an editor executable keeps the player's own arguments and infers preset ones", () => {
+  const vscode = "C:\\Program Files\\Microsoft VS Code\\Code.exe";
+  // Empty or preset arguments are replaced by the inferred preset.
+  assert.equal(editorTemplateForExecutable(vscode, ""), `"${vscode}" -g "{file}:{line}:{column}"`);
+  assert.equal(editorTemplateForExecutable("D:\\sakura\\sakura.exe", 'code -g "{file}:{line}:{column}"'),
+    'D:\\sakura\\sakura.exe -Y={line} -X={column} "{file}"');
+  assert.equal(editorTemplateForExecutable("/usr/bin/kate", 'sakura -Y={line} -X={column}   "{file}"'), '/usr/bin/kate "{file}"');
+  assert.equal(editorTemplateForExecutable("/usr/bin/code", "gedit \"{file}\""), '/usr/bin/code -g "{file}:{line}:{column}"');
+  // Custom arguments survive a program change.
+  assert.equal(editorTemplateForExecutable("C:\\Tools\\Notepad++\\notepad++.exe", 'npp -n{line} "{file}"'),
+    'C:\\Tools\\Notepad++\\notepad++.exe -n{line} "{file}"');
+  assert.equal(editorTemplateForExecutable("C:\\My Tools\\ed.exe", '"C:\\Old Tools\\ed.exe" --goto {file}:{line}'),
+    '"C:\\My Tools\\ed.exe" --goto {file}:{line}');
+});
+
+test("config dialog Browse button fills the template from pick_editor_executable", async () => {
+  const doc = testDocument();
+  const calls = [];
+  let picked = "C:\\Program Files\\Microsoft VS Code\\Code.exe";
+  const invoke = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === "get_editor_settings") return { command_template: null };
+    if (cmd === "pick_editor_executable") {
+      if (picked instanceof Error) throw picked;
+      return picked;
+    }
+    return CONFIG_HANDLERS[cmd]?.(args);
+  };
+  const { editor } = await showConfigDialog({ doc, invoke });
+  const browse = doc.getElementById("cfg-editor-browse");
+  const input = doc.getElementById("cfg-editor-template");
+  assert.ok(browse, "#cfg-editor-browse");
+  assert.equal(browse.textContent, "参照…");
+  assert.equal(browse.hidden, false);
+  await browse.click();
+  assert.deepEqual(calls.at(-1), ["pick_editor_executable", {}]);
+  assert.equal(input.value, '"C:\\Program Files\\Microsoft VS Code\\Code.exe" -g "{file}:{line}:{column}"');
+  assert.equal(editor.model.template, input.value);
+  // Cancelling the picker leaves the template alone.
+  picked = null;
+  await browse.click();
+  assert.equal(input.value, '"C:\\Program Files\\Microsoft VS Code\\Code.exe" -g "{file}:{line}:{column}"');
+  // A picker failure is shown inline.
+  picked = new Error("dialog failed");
+  await browse.click();
+  const status = byClass(doc.body, "cfg-editor-status")[0];
+  assert.ok(status.classList.contains("error"));
+  assert.equal(browse.disabled, false);
+});
+
+test("editorSettingsSection works without invoke (model picker) and hides Browse with no picker", async () => {
+  const model = { template: "", saved: "", available: true, error: "", save: async () => true };
+  const bare = editorSettingsSection(testDocument(), model);
+  assert.equal(bare.browse.hidden, true);
+  const withPicker = editorSettingsSection(testDocument(), { ...model, pickExecutable: async () => "/usr/bin/code" });
+  assert.equal(withPicker.browse.hidden, false);
+  await withPicker.browse.click();
+  assert.equal(withPicker.input.value, '/usr/bin/code -g "{file}:{line}:{column}"');
+  const viaModel = await createEditorSettingsModel(async (cmd) => (cmd === "pick_editor_executable" ? "/bin/ed" : { command_template: "" })).load();
+  assert.equal(await viaModel.pickExecutable(), "/bin/ed");
 });

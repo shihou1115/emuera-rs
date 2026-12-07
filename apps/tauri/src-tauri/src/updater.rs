@@ -29,7 +29,18 @@ const MAX_ENTRY_BYTES: usize = 128 * 1024 * 1024;
 const MAX_TOTAL_EXTRACTED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 64;
 const PROGRESS_EMIT_BYTES: u64 = 32 * 1024;
-const TARGET_ASSET_SUFFIX: &str = "-windows-x64.zip";
+const WINDOWS_ASSET_SUFFIX: &str = "-windows-x64.zip";
+const LINUX_ASSET_SUFFIX: &str = "-linux-x64.tar.gz";
+
+/// Release-asset suffix for `target_os` (`std::env::consts::OS` values); `None` when no build is
+/// published for that platform.
+pub fn target_asset_suffix_for_os(os: &str) -> Option<&'static str> {
+    match os {
+        "windows" => Some(WINDOWS_ASSET_SUFFIX),
+        "linux" => Some(LINUX_ASSET_SUFFIX),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateCheckResult {
@@ -278,6 +289,32 @@ pub fn is_newer_version(current: &str, latest: &str) -> Result<bool, String> {
 }
 
 pub fn extract_expected_sha256(asset_digest: Option<&str>, release_body: &str) -> Option<String> {
+    extract_expected_sha256_for_asset(asset_digest, release_body, None)
+}
+
+fn sha256_tokens(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Platform / archive words that tell release-note checksum lines apart.
+const ASSET_KIND_TAGS: &[&str] = &["windows", "linux", "macos", "tar.gz", "zip"];
+
+fn asset_kind_tags(asset_name: &str) -> Vec<&'static str> {
+    let lower = asset_name.to_ascii_lowercase();
+    ASSET_KIND_TAGS.iter().copied().filter(|tag| lower.contains(tag)).collect()
+}
+
+/// SHA-256 for a release asset: the GitHub `digest` (`sha256:<hex>`) when present, otherwise a
+/// 64-hex token from the release notes. With `asset_name`, a line naming that asset
+/// (`SHA256SUMS`-style `<hex>  <name>` or a Markdown table row) wins, and a generic
+/// `SHA-256 ...` line that only mentions another platform / archive (e.g. `(zip)` when looking
+/// for the Linux `.tar.gz`) is skipped, so a body listing several assets never yields the wrong hash.
+pub fn extract_expected_sha256_for_asset(
+    asset_digest: Option<&str>,
+    release_body: &str,
+    asset_name: Option<&str>,
+) -> Option<String> {
     if let Some(digest) = asset_digest {
         let trimmed = digest.trim();
         let hex = trimmed
@@ -289,15 +326,31 @@ pub fn extract_expected_sha256(asset_digest: Option<&str>, release_body: &str) -
         return None;
     }
 
+    let name_lower = asset_name.map(str::to_ascii_lowercase).filter(|n| !n.is_empty());
+    if let Some(name) = &name_lower {
+        for line in release_body.lines() {
+            if line.to_ascii_lowercase().contains(name.as_str())
+                && let Some(token) = sha256_tokens(line).next()
+            {
+                return Some(token.to_ascii_lowercase());
+            }
+        }
+    }
+    let ours = asset_name.map(asset_kind_tags).unwrap_or_default();
     for line in release_body.lines() {
         let lower = line.to_ascii_lowercase();
         if !lower.contains("sha-256") && !lower.contains("sha256") {
             continue;
         }
-        for token in line.split(|c: char| !c.is_ascii_alphanumeric()) {
-            if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Some(token.to_ascii_lowercase());
+        if !ours.is_empty() {
+            let mentions = |tag: &&str| lower.contains(*tag);
+            let names_other = ASSET_KIND_TAGS.iter().filter(|t| !ours.contains(t)).any(mentions);
+            if names_other && !ours.iter().any(mentions) {
+                continue;
             }
+        }
+        if let Some(token) = sha256_tokens(line).next() {
+            return Some(token.to_ascii_lowercase());
         }
     }
     None
@@ -518,6 +571,19 @@ pub async fn check_for_updates_with(
     current_version: &str,
     exe_path: &Path,
 ) -> Result<UpdateCheckResult, String> {
+    check_for_updates_for_os(client, state, current_version, exe_path, std::env::consts::OS).await
+}
+
+/// [`check_for_updates_with`] for an explicit `target_os` (`"windows"`, `"linux"`, ...), so every
+/// platform's asset selection is testable on any host. Only the Windows build can replace itself;
+/// Linux reports the `.tar.gz` asset and its checksum for a manual download.
+pub async fn check_for_updates_for_os(
+    client: &UpdaterClient,
+    state: &UpdaterState,
+    current_version: &str,
+    exe_path: &Path,
+    target_os: &str,
+) -> Result<UpdateCheckResult, String> {
     let (cancel, _guard) = state.try_begin_operation()?;
     let url = client.validate_url(&client.latest_release_url)?;
     let http = client.build_http_client(Duration::from_secs(30))?;
@@ -573,15 +639,14 @@ pub async fn check_for_updates_with(
         .filter(|u| validate_release_page_url(u).is_ok())
         .unwrap_or_else(|| format!("{GITHUB_REPO_URL}/releases"));
 
-    let asset = release.assets.into_iter().find(|a| {
-        a.name
-            .to_ascii_lowercase()
-            .ends_with(TARGET_ASSET_SUFFIX)
+    let suffix = target_asset_suffix_for_os(target_os);
+    let asset = suffix.and_then(|suffix| {
+        release.assets.into_iter().find(|a| a.name.to_ascii_lowercase().ends_with(suffix))
     });
 
     let (asset_name, download_url, asset_size, expected_sha256) = match asset {
         Some(a) => {
-            let sha = extract_expected_sha256(a.digest.as_deref(), &release_notes);
+            let sha = extract_expected_sha256_for_asset(a.digest.as_deref(), &release_notes, Some(&a.name));
             (Some(a.name), Some(a.browser_download_url), a.size, sha)
         }
         None => (None, None, None, None),
@@ -591,7 +656,16 @@ pub async fn check_for_updates_with(
         .parent()
         .ok_or_else(|| "実行ファイルのフォルダが特定できません。".to_owned())?;
 
-    let (can_self_update, self_update_block_reason) = if !cfg!(target_os = "windows") {
+    let (can_self_update, self_update_block_reason) = if target_os == "linux" {
+        (
+            false,
+            Some(if download_url.is_some() {
+                "Linux 版はアプリ内の自動置換アップデートに対応していません。リリースページから .tar.gz をダウンロードし、SHA-256 チェックサムを確認してから展開・置き換えてください。".to_owned()
+            } else {
+                "このリリースに Linux x64 用 .tar.gz アセットが含まれていません。リリースページを確認してください。".to_owned()
+            }),
+        )
+    } else if target_os != "windows" || !cfg!(target_os = "windows") {
         (
             false,
             Some("自動置換アップデートは Windows x64 版のみ対応しています。リリースページから手動でダウンロードしてください。".to_owned()),
@@ -1342,6 +1416,146 @@ mod tests {
             Some(hex)
         );
         assert_eq!(extract_expected_sha256(None, "no checksum here"), None);
+    }
+
+    const WIN_HEX: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const LINUX_HEX: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    #[test]
+    fn target_asset_suffix_covers_windows_and_linux_only() {
+        assert_eq!(target_asset_suffix_for_os("windows"), Some("-windows-x64.zip"));
+        assert_eq!(target_asset_suffix_for_os("linux"), Some("-linux-x64.tar.gz"));
+        assert_eq!(target_asset_suffix_for_os("macos"), None);
+        assert_eq!(target_asset_suffix_for_os(""), None);
+    }
+
+    #[test]
+    fn sha256_extraction_matches_the_named_asset_in_multi_asset_notes() {
+        let win = "emuera-rs-v0.1.9-windows-x64.zip";
+        let linux = "emuera-rs-v0.1.9-linux-x64.tar.gz";
+        // SHA256SUMS.txt pasted into the notes.
+        let sums = format!("```\n{WIN_HEX}  {win}\n{LINUX_HEX}  {linux}\n```");
+        assert_eq!(extract_expected_sha256_for_asset(None, &sums, Some(win)).as_deref(), Some(WIN_HEX));
+        assert_eq!(extract_expected_sha256_for_asset(None, &sums, Some(linux)).as_deref(), Some(LINUX_HEX));
+        // Markdown table.
+        let table = format!("| Asset | SHA-256 |\n|---|---|\n| `{win}` | `{WIN_HEX}` |\n| `{linux}` | `{LINUX_HEX}` |");
+        assert_eq!(extract_expected_sha256_for_asset(None, &table, Some(linux)).as_deref(), Some(LINUX_HEX));
+        assert_eq!(extract_expected_sha256_for_asset(None, &table, Some(win)).as_deref(), Some(WIN_HEX));
+        // Generic per-archive lines without the file name.
+        let generic = format!("SHA-256 (zip): `{WIN_HEX}`\nSHA-256 (tar.gz): `{LINUX_HEX}`");
+        assert_eq!(extract_expected_sha256_for_asset(None, &generic, Some(linux)).as_deref(), Some(LINUX_HEX));
+        assert_eq!(extract_expected_sha256_for_asset(None, &generic, Some(win)).as_deref(), Some(WIN_HEX));
+        // A Windows-only checksum must not be used for the Linux archive.
+        let only_win = format!("SHA-256 (zip): `{WIN_HEX}`");
+        assert_eq!(extract_expected_sha256_for_asset(None, &only_win, Some(linux)), None);
+        // A single untagged checksum still applies (older single-asset notes).
+        let plain = format!("SHA-256: {LINUX_HEX}");
+        assert_eq!(extract_expected_sha256_for_asset(None, &plain, Some(linux)).as_deref(), Some(LINUX_HEX));
+        // The asset digest always wins.
+        assert_eq!(
+            extract_expected_sha256_for_asset(Some(&format!("sha256:{LINUX_HEX}")), &sums, Some(win)).as_deref(),
+            Some(LINUX_HEX)
+        );
+    }
+
+    async fn serve_release_once(body: String) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut chunk).await.unwrap();
+                if n == 0 { break; }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            sock.write_all(head.as_bytes()).await.unwrap();
+            sock.write_all(body.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+        });
+        format!("http://{addr}/repos/emuera/releases/latest")
+    }
+
+    fn multi_asset_release(base: &str, with_linux: bool) -> String {
+        let mut assets = vec![serde_json::json!({
+            "name": "emuera-rs-v0.1.9-windows-x64.zip",
+            "browser_download_url": format!("{base}/dl/emuera-rs-v0.1.9-windows-x64.zip"),
+            "size": 1234,
+        })];
+        if with_linux {
+            assets.push(serde_json::json!({
+                "name": "emuera-rs-v0.1.9-linux-x64.tar.gz",
+                "browser_download_url": format!("{base}/dl/emuera-rs-v0.1.9-linux-x64.tar.gz"),
+            }));
+        }
+        serde_json::json!({
+            "tag_name": "v0.1.9",
+            "name": "v0.1.9",
+            "body": format!("## Checksums\n\n{WIN_HEX}  emuera-rs-v0.1.9-windows-x64.zip\n{LINUX_HEX}  emuera-rs-v0.1.9-linux-x64.tar.gz\n"),
+            "html_url": "https://github.com/shihou1115/emuera-rs/releases/tag/v0.1.9",
+            "assets": assets,
+        }).to_string()
+    }
+
+    async fn check_on(target_os: &str, with_linux: bool) -> UpdateCheckResult {
+        let base = "http://127.0.0.1:9";
+        let url = serve_release_once(multi_asset_release(base, with_linux)).await;
+        let client = UpdaterClient::for_test_loopback(url).unwrap();
+        let state = UpdaterState::default();
+        let exe_dir = std::env::temp_dir().join(format!("emuera-updater-os-{target_os}-{}", std::process::id()));
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let result = check_for_updates_for_os(&client, &state, "0.1.8", &exe_dir.join("emuera-tauri"), target_os)
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&exe_dir);
+        result
+    }
+
+    #[tokio::test]
+    async fn check_for_updates_on_linux_reports_tar_gz_for_manual_download() {
+        let r = check_on("linux", true).await;
+        assert!(r.update_available);
+        assert_eq!(r.asset_name.as_deref(), Some("emuera-rs-v0.1.9-linux-x64.tar.gz"));
+        assert_eq!(r.download_url.as_deref(), Some("http://127.0.0.1:9/dl/emuera-rs-v0.1.9-linux-x64.tar.gz"));
+        assert_eq!(r.asset_size, None);
+        assert_eq!(r.expected_sha256.as_deref(), Some(LINUX_HEX));
+        assert_eq!(r.release_url, "https://github.com/shihou1115/emuera-rs/releases/tag/v0.1.9");
+        assert!(!r.can_self_update);
+        let reason = r.self_update_block_reason.unwrap();
+        assert!(reason.contains("Linux") && reason.contains(".tar.gz") && reason.contains("SHA-256"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn check_for_updates_on_linux_without_tar_gz_explains_missing_asset() {
+        let r = check_on("linux", false).await;
+        assert_eq!(r.asset_name, None);
+        assert_eq!(r.expected_sha256, None);
+        assert!(!r.can_self_update);
+        assert!(r.self_update_block_reason.unwrap().contains(".tar.gz"));
+    }
+
+    #[tokio::test]
+    async fn check_for_updates_on_windows_picks_zip_and_its_checksum() {
+        let r = check_on("windows", true).await;
+        assert_eq!(r.asset_name.as_deref(), Some("emuera-rs-v0.1.9-windows-x64.zip"));
+        assert_eq!(r.asset_size, Some(1234));
+        assert_eq!(r.expected_sha256.as_deref(), Some(WIN_HEX));
+        // Self-replace needs the real Windows build (and a writable install folder).
+        assert_eq!(r.can_self_update, cfg!(target_os = "windows"), "{:?}", r.self_update_block_reason);
+    }
+
+    #[tokio::test]
+    async fn check_for_updates_on_unsupported_os_offers_no_asset() {
+        let r = check_on("macos", true).await;
+        assert_eq!(r.asset_name, None);
+        assert!(!r.can_self_update);
+        assert!(r.self_update_block_reason.is_some());
     }
 
     #[test]
