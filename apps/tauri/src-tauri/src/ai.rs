@@ -762,12 +762,13 @@ pub(crate) fn mask_player_names(text: &str, names: &[String]) -> String {
 pub(crate) struct RegisteredRequest<'a> {
     hub: &'a AiHub,
     id: &'a str,
+    token: CancelToken,
 }
 
 impl Drop for RegisteredRequest<'_> {
     fn drop(&mut self) {
         let mut active = self.hub.active.lock().unwrap_or_else(|e| e.into_inner());
-        self.hub.registry.remove(self.id);
+        self.hub.registry.remove_token(self.id, &self.token);
         active.remove(self.id);
     }
 }
@@ -1219,7 +1220,8 @@ impl AiHub {
         if !active.insert(id.to_owned()) {
             return None;
         }
-        Some((self.registry.register(id), RegisteredRequest { hub: self, id }))
+        let token = self.registry.register(id);
+        Some((token.clone(), RegisteredRequest { hub: self, id, token }))
     }
 
     pub fn traces(&self) -> Vec<LlmTraceEntry> {
