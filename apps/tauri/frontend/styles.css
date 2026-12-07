@@ -476,3 +476,63 @@ table.watch th, table.watch td { border: 1px solid var(--line); padding: 4px 6px
 .language-picker-body { line-height: 1.7; color: var(--text-2); font-size: 13px; }
 .language-picker-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); justify-content: stretch; }
 .language-picker-choices > button { width: 100%; padding: 6px 10px; font-size: 14px; white-space: nowrap; }
+
+/* v0.1.8 A */
+.line-chunk-virtual { overflow-anchor: none; }
+
+/* v0.1.8 C */
+/* Reload notices carry a reason and function names: wrap to two lines instead of clipping them. */
+.inputbar > .status { min-width: 0; max-width: 50%; max-height: 2.7em; font-size: 12px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
+
+/* v0.1.8 B */
+.diag-pos[data-file], .diag-list .diag-pos, .warning-summary-positions .diag-pos { cursor: pointer; }
+.diag-pos[data-file]:hover, .diag-list .diag-pos:hover, .warning-summary-positions .diag-pos:hover { color: var(--accent); text-decoration: underline; }
+.warning-summary-positions .diag-pos { display: inline; }
+.diag-qf-badge { display: inline-block; margin: 0 6px 4px 0; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--accent); border: 1px solid var(--accent); white-space: nowrap; }
+.diag-qf-badge[hidden] { display: none; }
+.diag-qf-filter { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-2); margin-left: auto; margin-right: 8px; white-space: nowrap; }
+.diag-patch { margin-top: 6px; }
+.diag-patch-status { margin: 4px 0; font-size: 12px; color: var(--text-2); }
+.diag-patch-status:empty { display: none; }
+.diag-patch-bases, .diag-patch-files { list-style: none; margin: 4px 0; padding: 0; font-size: 12px; }
+.diag-patch-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.diag-patch-skipped, .diag-reload-hint { margin: 4px 0; font-size: 12px; color: var(--warn); }
+.diag-unified .diag-hunk { color: var(--accent); }
+.diag-unified .diag-file { color: var(--text-3); }
+
+/* v0.1.8 E */
+.searchbar .search-regex { font: 12px Consolas, "Cascadia Mono", monospace; min-width: 28px; }
+.searchbar .search-regex[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.searchbar .search-regex[hidden] { display: none; }
+.searchbar.regex-error input { border-color: var(--error); }
+.searchbar.regex-error .search-count { color: var(--error); min-width: 0; white-space: nowrap; }
+.patch-history-modal .modal-body { display: flex; flex-direction: column; gap: 8px; }
+.patch-history-toolbar, .patch-history-reload, .patch-history-actions, .cfg-editor-presets, .cfg-editor-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.patch-history-reload { padding: 6px 8px; border: 1px solid var(--warn); border-radius: 6px; font-size: 12px; color: var(--warn); }
+.patch-history-reload[hidden] { display: none; }
+.patch-history-status, .cfg-editor-status { margin: 0; font-size: 12px; color: var(--text-2); }
+.patch-history-status:empty, .cfg-editor-status:empty { display: none; }
+.patch-history-status.error, .cfg-editor-status.error { color: var(--error); }
+.patch-history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.patch-history-item { padding: 8px 10px; border: 1px solid var(--border, rgba(127, 127, 127, 0.3)); border-radius: 6px; }
+.patch-history-item.patch-undone, .patch-history-item.patch-rolled_back { opacity: 0.7; }
+.patch-history-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; color: var(--text-2); }
+.patch-history-time { font-variant-numeric: tabular-nums; }
+.patch-history-target { color: var(--accent); font-weight: 600; }
+.patch-history-label { margin: 4px 0; overflow-wrap: anywhere; }
+.patch-history-files { list-style: none; margin: 0 0 4px; padding: 0; font-size: 12px; }
+.patch-history-files .diag-pos { display: inline; cursor: pointer; }
+.patch-history-files .diag-pos:hover { color: var(--accent); text-decoration: underline; }
+.patch-history-undone, .patch-edit-count { font-size: 11px; color: var(--text-3); }
+.patch-history-empty { color: var(--text-3); font-size: 12px; }
+.patch-history-empty[hidden] { display: none; }
+.patch-state { padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid currentColor; white-space: nowrap; }
+.patch-state-applied { color: var(--accent); }
+.patch-state-undone, .patch-state-rolled_back { color: var(--text-3); }
+.patch-state-conflicted { color: var(--error); }
+.patch-state-pending { color: var(--warn); }
+.cfg-editor { display: flex; flex-direction: column; gap: 8px; padding: 4px 2px; }
+.cfg-editor[hidden] { display: none; }
+.cfg-editor-template { width: 100%; font: 13px Consolas, "Cascadia Mono", monospace; }
+.cfg-editor-template.invalid { border-color: var(--error); }
+.cfg-editor-hint { margin: 0; font-size: 12px; color: var(--text-3); font-family: Consolas, "Cascadia Mono", monospace; }

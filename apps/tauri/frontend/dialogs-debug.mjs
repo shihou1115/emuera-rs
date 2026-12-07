@@ -4,7 +4,10 @@ import { nextRequestId } from "./ui.mjs";
 import { MAX_GROUP, MAX_FKEY } from "./macros.mjs";
 import { el, openModal, tabs, aiPrompt } from "./dialogs-modal.mjs";
 import { currentLanguage } from "./i18n.mjs";
-import { MAX_RELATED, parsePosition, renderExplanation } from "./diag-explain.mjs";
+import {
+  MAX_RELATED, createPatchControls, explanationPatchEdits, hasApplicableEdits, makeFileLink, parsePosition,
+  quickFixBadgeText, renderExplanation,
+} from "./diag-explain.mjs";
 import { filterTraces, redactSecrets, renderWarningBadges, tracesToText, uiMessageText } from "./dialogs-llm.mjs";
 
 const TRACE_FILTERS = [["all", "すべて"], ["error", "エラーのみ"], ["warning", "警告のみ"]];
@@ -103,7 +106,7 @@ export function createClipboardModel(invoke, writeClipboard) {
 
 // ------------------------------------------------------------------ DebugDialog
 
-export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard, uiLang }) {
+export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard, uiLang, getEpoch }) {
   const model = createDebugModel(invoke);
   const m = openModal(doc, "デバッグウィンドウ", { wide: true, onClose: () => {
     watchAi.cancel();
@@ -117,6 +120,11 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard
   const guard = (f) => async (...a) => { try { await f(...a); } catch (e) { onError?.(e); } };
   const copyText = (text) => (writeClipboard ?? ((t) => doc.defaultView?.navigator?.clipboard?.writeText(t)))(text);
   const language = () => uiLang ?? currentLanguage();
+  // v0.1.8 B: the session epoch for patch / batch requests (the caller may pass it; else the snapshot's).
+  const sessionEpoch = async () => {
+    if (getEpoch) return getEpoch();
+    try { return (await invoke("get_session_state", {}))?.epoch ?? null; } catch { return null; }
+  };
 
   const tbody = el(doc, "tbody");
   const drawWatch = () => {
@@ -236,24 +244,59 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard
     const { nodes, patch } = renderExplanation(doc, result.data, { preClass: "logbox" });
     const copy = el(doc, "button", { type: "button", text: "パッチをコピー", disabled: !patch,
       onclick: guard(async () => { await copyText(patch); summaryStatus.textContent = "パッチをコピーしました"; }) });
-    out.replaceChildren(...nodes, copy);
+    const apply = hasApplicableEdits(result.data) ? createPatchControls(doc, {
+      invoke, getEpoch: sessionEpoch, edits: explanationPatchEdits(result.data), origin: "llm_explanation",
+      label: group.sample, notify: (text) => { summaryStatus.textContent = text; },
+    }).root : null;
+    out.replaceChildren(...nodes, copy, ...(apply ? [apply] : []));
   });
   const readSummary = guard(async () => {
     const summary = await invoke("get_llm_warning_summary", {});
     const groups = Array.isArray(summary?.groups) ? summary.groups : [];
     summaryStatus.textContent = groups.length ? `警告 ${summary.total ?? groups.length} 件（${groups.length} 種類）` : "";
-    summaryRows.replaceChildren(...groups.map((group) => {
+    const badges = new Map();
+    summaryRows.replaceChildren(...groups.map((group, index) => {
       const out = el(doc, "div", { class: "warning-summary-ai" });
+      const badge = el(doc, "span", { class: "diag-qf-badge" });
+      badge.hidden = true;
+      badges.set(`g${index}`, badge);
+      // Each "file:line" is a clickable link (delegated in app.mjs to open_source_location).
+      const positions = group.positions?.length ? el(doc, "span", { class: "warning-summary-positions" },
+        ...group.positions.flatMap((text, i) => {
+          const pos = parsePosition(text);
+          const link = pos ? makeFileLink(doc, pos.filename, pos.line_no) : el(doc, "span", { text });
+          return i ? [", ", link] : [link];
+        })) : null;
       return el(doc, "li", {},
         el(doc, "strong", { text: `${LEVEL_NAMES[group.level] ?? group.level} ×${group.count}` }),
+        badge,
         group.source && el(doc, "span", { class: "ai-origin", text: group.source }),
         el(doc, "p", { text: group.sample }),
-        group.positions?.length ? el(doc, "span", { text: group.positions.join(", ") }) : null,
+        positions,
         el(doc, "button", { type: "button", text: "AI 解説", onclick: explainGroup(group, out) }),
         out);
     }));
     if (!groups.length) summaryRows.textContent = "警告はありません";
+    else await readBadges(groups, badges);
   });
+  // Quick-fix badges for the summary groups (offline static analysis, no LLM).
+  const readBadges = async (groups, badges) => {
+    const items = groups.map((group, index) => ({ group, key: `g${index}`, position: parsePosition(group.positions?.[0]) }))
+      .filter((item) => item.position).slice(0, 500)
+      .map(({ group, key, position }) => ({ key, level: String(group.level ?? ""), message: String(group.sample ?? ""), position }));
+    if (!items.length) return;
+    const epoch = await sessionEpoch();
+    if (epoch == null) return;
+    let result;
+    try { result = await invoke("analyze_diagnostics_batch", { request: { epoch, items } }); } catch { return; }
+    for (const entry of result?.entries ?? []) {
+      const badge = badges.get(entry.key);
+      const count = Number(entry.quick_fix_count) || 0;
+      if (!badge || entry.status === "skipped") continue;
+      badge.textContent = count > 0 ? quickFixBadgeText(count) : "";
+      badge.hidden = count === 0;
+    }
+  };
   m.body.appendChild(tabs(doc, [
     { title: "変数ウォッチ", content: watchPane, onShow: refresh },
     { title: "トレース", content: el(doc, "div", {}, traceAi.root, traceEl), onShow: refresh },

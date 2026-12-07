@@ -543,6 +543,7 @@ fn build_variable_ref(
             (
                 VarTarget::Local {
                     code,
+                    slot: norm_sub.as_deref().map_or(u32::MAX, |key| ctx.idents.local_slot(key)),
                     sub_key: norm_sub,
                 },
                 code.canonical_name(),
@@ -559,7 +560,7 @@ fn build_variable_ref(
             )
         }
         ResolvedVariable::UserGlobal(def) => (
-            VarTarget::UserGlobal(def.name.into_boxed_str()),
+            VarTarget::UserGlobal { slot: ctx.idents.user_global_slot(&def.name), name: def.name.into_boxed_str() },
             "",
             if def.is_str {
                 ValueType::Str
@@ -590,7 +591,13 @@ fn build_variable_ref(
             def.lengths.len() as u8,
         ),
         ResolvedVariable::UserPrivate(def) => (
-            VarTarget::UserPrivate(def.name.into_boxed_str()),
+            VarTarget::UserPrivate {
+                slot: ctx.allow_private_vars
+                    .and_then(|defs| defs.get_index_of(&ctx.idents.norm_var(&def.name)))
+                    .and_then(|index| u32::try_from(index).ok())
+                    .unwrap_or(u32::MAX),
+                name: def.name.into_boxed_str(),
+            },
             "",
             if def.is_str {
                 ValueType::Str
@@ -606,7 +613,7 @@ fn build_variable_ref(
     };
     let name: &str = match &target {
         VarTarget::Builtin(_) | VarTarget::Local { .. } => name,
-        VarTarget::UserGlobal(n) | VarTarget::UserChara { name: n, .. } | VarTarget::UserPrivate(n) => n,
+        VarTarget::UserGlobal { name: n, .. } | VarTarget::UserChara { name: n, .. } | VarTarget::UserPrivate { name: n, .. } => n,
     };
 
     let target_var_expr = || {
@@ -754,7 +761,7 @@ fn build_variable_ref(
                     str_expr: Box::new(inner),
                 };
             } else if ctx.config.use_erd
-                && let VarTarget::UserGlobal(var_name) | VarTarget::UserChara { name: var_name, .. } = &target
+                && let VarTarget::UserGlobal { name: var_name, .. } | VarTarget::UserChara { name: var_name, .. } = &target
             {
                 if is_chara && idx == 0 {
                     return Err(EmueraError::code(format!(

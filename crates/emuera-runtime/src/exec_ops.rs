@@ -20,7 +20,7 @@ pub(crate) fn position<'p>(env: &ExecEnv<'p>) -> Option<PositionRef<'p>> {
     let program: &'p Program = env.program;
     let fl = program.labels.get(line.label.0)?;
     let l = fl.lines.get(line.index)?;
-    Some(PositionRef::new(&fl.position.filename, l.line_no))
+    Some(PositionRef::new(fl.position.filename(), l.line_no))
 }
 
 fn display(value: Value) -> String {

@@ -525,10 +525,10 @@ pub fn eval(
                 VarTarget::Builtin(code) | VarTarget::Local { code, .. } => {
                     builtin_keyword(*code, &key, dim, ctx)
                 }
-                VarTarget::UserGlobal(name) | VarTarget::UserChara { name, .. } => {
+                VarTarget::UserGlobal { name, .. } | VarTarget::UserChara { name, .. } => {
                     erd_keyword(name, vref.dimensions, &key, dim, ctx)
                 }
-                VarTarget::UserPrivate(_) => -1,
+                VarTarget::UserPrivate { .. } => -1,
             }
         }
         BuiltinMethodId::GetNumB => {
@@ -556,7 +556,7 @@ pub fn eval(
             let index = usize::try_from(eval_arg_int(args, 1, ctx)?).ok();
             let dim = opt_int(args, 2, ctx)?;
             let name = match &var.target {
-                VarTarget::UserGlobal(name) | VarTarget::UserChara { name, .. }
+                VarTarget::UserGlobal { name, .. } | VarTarget::UserChara { name, .. }
                     if ctx.config.use_erd =>
                 {
                     index.zip(erd_dimension(var.dimensions, dim))

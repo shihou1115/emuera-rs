@@ -28,7 +28,7 @@ const MAX_ZIP_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ENTRY_BYTES: usize = 128 * 1024 * 1024;
 const MAX_TOTAL_EXTRACTED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 64;
-const PROGRESS_EMIT_BYTES: u64 = 128 * 1024;
+const PROGRESS_EMIT_BYTES: u64 = 32 * 1024;
 const TARGET_ASSET_SUFFIX: &str = "-windows-x64.zip";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,6 +377,7 @@ pub fn open_release_page_in_browser(url: &str) -> Result<(), String> {
 pub struct UpdaterClient {
     latest_release_url: String,
     loopback_only: bool,
+    retry_delay: Duration,
 }
 
 impl UpdaterClient {
@@ -384,6 +385,7 @@ impl UpdaterClient {
         Self {
             latest_release_url: DEFAULT_LATEST_RELEASE_URL.to_owned(),
             loopback_only: false,
+            retry_delay: Duration::from_millis(250),
         }
     }
 
@@ -392,6 +394,7 @@ impl UpdaterClient {
         Ok(Self {
             latest_release_url,
             loopback_only: true,
+            retry_delay: Duration::ZERO,
         })
     }
 
@@ -473,6 +476,42 @@ fn probe_dir_writable(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// IPC errors remain strings for compatibility. The dialog consumes this marker.
+const RETRYABLE: &str = "[retryable] ";
+
+fn network_error(message: String, retryable: bool) -> String {
+    if retryable { format!("{RETRYABLE}{message}") } else { message }
+}
+
+fn transient_connection(error: &reqwest::Error) -> bool {
+    use std::error::Error;
+    use std::io::ErrorKind;
+
+    if error.is_redirect() {
+        return false;
+    }
+    if error.is_connect() || error.is_timeout() {
+        return true;
+    }
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && matches!(io.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe)
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
+}
+
+fn transient_http(resp: &reqwest::Response) -> bool {
+    let status = resp.status();
+    resp.headers().get("x-ratelimit-remaining").is_none_or(|v| v != "0")
+        && (status.is_server_error() || matches!(status.as_u16(), 408 | 429))
+}
+
 pub async fn check_for_updates_with(
     client: &UpdaterClient,
     state: &UpdaterState,
@@ -491,7 +530,7 @@ pub async fn check_for_updates_with(
 
     let resp = tokio::select! {
         _ = cancel.cancelled() => return Err("更新の確認を中断しました。".to_owned()),
-        res = send_fut => res.map_err(|e| format!("GitHub Releases への接続に失敗しました: {e}"))?,
+        res = send_fut => res.map_err(|e| network_error(format!("GitHub Releases への接続に失敗しました: {e}"), transient_connection(&e)))?,
     };
 
     let status = resp.status();
@@ -508,17 +547,19 @@ pub async fn check_for_updates_with(
         return Err("GitHub API のレート制限に達しました。しばらく時間をおいてから再試行してください。".to_owned());
     }
     if !status.is_success() {
-        return Err(format!(
+        return Err(network_error(format!(
             "リリース情報の取得に失敗しました (HTTP {})。",
             status.as_u16()
-        ));
+        ), transient_http(&resp)));
     }
 
-    let release: GitHubRelease = tokio::select! {
+    let release_bytes = tokio::select! {
         _ = cancel.cancelled() => return Err("更新の確認を中断しました。".to_owned()),
-        res = resp.json() => res.map_err(|e| format!("リリース情報の JSON 解析に失敗しました: {e}"))?,
+        res = resp.bytes() => res.map_err(|e| network_error(format!("GitHub Releases への接続に失敗しました: {e}"), true))?,
     };
 
+    let release: GitHubRelease = serde_json::from_slice(&release_bytes)
+        .map_err(|e| format!("リリース情報の JSON 解析に失敗しました: {e}"))?;
     let latest_version = normalize_version(&release.tag_name);
     let current_norm = normalize_version(current_version);
     let update_available = is_newer_version(&current_norm, &release.tag_name)?;
@@ -956,39 +997,14 @@ fn rollback_replacements(applied: Vec<(PathBuf, Option<PathBuf>)>) {
     }
 }
 
-pub async fn apply_update_with(
-    client: &UpdaterClient,
-    state: &UpdaterState,
-    tag_name: &str,
-    exe_path: &Path,
-    emit: impl Fn(UpdateProgressEvent) + Send + Sync,
-) -> Result<ApplyUpdateResult, String> {
-    let verified = state.get_verified(tag_name).ok_or_else(|| {
-        "検証済みの更新情報がありません。先に「更新を確認」を実行してください。".to_owned()
-    })?;
-    let (cancel, _guard) = state.try_begin_operation()?;
-
-    let dl_url = client.validate_url(&verified.download_url)?;
-    let exe_dir = exe_path
-        .parent()
-        .ok_or_else(|| "実行ファイルのフォルダが特定できません。".to_owned())?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default();
-    let staging_dir = exe_dir.join(format!(
-        ".emuera-update-staging-{}-{ts}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&staging_dir)
-        .map_err(|e| format!("一時フォルダの作成に失敗しました: {e}"))?;
-    let _staging_guard = StagingDirGuard(staging_dir.clone());
-
-    let staged_files_dir = staging_dir.join("files");
-    fs::create_dir_all(&staged_files_dir)
-        .map_err(|e| format!("一時展開フォルダの作成に失敗しました: {e}"))?;
-    let zip_path = staging_dir.join("update.zip");
-
+async fn download_once(
+    http: &reqwest::Client,
+    dl_url: &reqwest::Url,
+    verified: &VerifiedRelease,
+    zip_path: &Path,
+    cancel: &CancelToken,
+    emit: &impl Fn(UpdateProgressEvent),
+) -> Result<String, String> {
     emit(UpdateProgressEvent {
         stage: "downloading".to_owned(),
         message: "アップデートをダウンロード中…".to_owned(),
@@ -996,16 +1012,15 @@ pub async fn apply_update_with(
         total_bytes: verified.asset_size,
     });
 
-    let http = client.build_http_client(Duration::from_secs(600))?;
     let mut resp = tokio::select! {
         _ = cancel.cancelled() => return Err("アップデートを中断しました。".to_owned()),
-        res = http.get(dl_url).send() => res.map_err(|e| format!("ダウンロード接続エラー: {e}"))?,
+        res = http.get(dl_url.clone()).send() => res.map_err(|e| network_error(format!("ダウンロード接続エラー: {e}"), transient_connection(&e)))?,
     };
     if !resp.status().is_success() {
-        return Err(format!(
+        return Err(network_error(format!(
             "アップデートのダウンロードに失敗しました (HTTP {})。",
             resp.status().as_u16()
-        ));
+        ), transient_http(&resp)));
     }
 
     let total_bytes = resp.content_length().or(verified.asset_size);
@@ -1017,7 +1032,7 @@ pub async fn apply_update_with(
 
     {
         use std::io::Write;
-        let mut out = fs::File::create(&zip_path)
+        let mut out = fs::File::create(zip_path)
             .map_err(|e| format!("ダウンロード一時ファイルの作成に失敗しました: {e}"))?;
         let mut hasher = Sha256::new();
         let mut downloaded = 0u64;
@@ -1026,7 +1041,7 @@ pub async fn apply_update_with(
         loop {
             let chunk = tokio::select! {
                 _ = cancel.cancelled() => return Err("アップデートを中断しました。".to_owned()),
-                res = resp.chunk() => res.map_err(|e| format!("ダウンロード受信エラー: {e}"))?,
+                res = resp.chunk() => res.map_err(|e| network_error(format!("ダウンロード受信エラー: {e}"), true))?,
             };
             let Some(bytes) = chunk else { break };
             downloaded = downloaded.saturating_add(bytes.len() as u64);
@@ -1050,21 +1065,82 @@ pub async fn apply_update_with(
             .map_err(|e| format!("一時ファイルのフラッシュに失敗しました: {e}"))?;
 
         emit(UpdateProgressEvent {
+            stage: "downloading".to_owned(),
+            message: "アップデートをダウンロード中…".to_owned(),
+            downloaded_bytes: downloaded,
+            total_bytes: Some(downloaded),
+        });
+        emit(UpdateProgressEvent {
             stage: "verifying".to_owned(),
             message: "SHA-256 チェックサムを検証中…".to_owned(),
             downloaded_bytes: downloaded,
             total_bytes: total_bytes.or(Some(downloaded)),
         });
 
-        let digest = hasher.finalize();
-        let actual_sha256: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        if actual_sha256 != verified.expected_sha256 {
-            return Err(format!(
-                "SHA-256 チェックサムが一致しません (期待: {}, 実際: {actual_sha256})。",
-                verified.expected_sha256
-            ));
-        }
+        Ok(format!("{:x}", hasher.finalize()))
     }
+}
+
+pub async fn apply_update_with(
+    client: &UpdaterClient,
+    state: &UpdaterState,
+    tag_name: &str,
+    exe_path: &Path,
+    emit: impl Fn(UpdateProgressEvent) + Send + Sync,
+) -> Result<ApplyUpdateResult, String> {
+    let (cancel, _guard) = state.try_begin_operation()?;
+    let verified = state.get_verified(tag_name).ok_or_else(|| {
+        "検証済みの更新情報がありません。先に「更新を確認」を実行してください。".to_owned()
+    })?;
+
+    let dl_url = client.validate_url(&verified.download_url)?;
+    let exe_dir = exe_path
+        .parent()
+        .ok_or_else(|| "実行ファイルのフォルダが特定できません。".to_owned())?;
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let staging_dir = exe_dir.join(format!(
+        ".emuera-update-staging-{}-{ts}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("一時フォルダの作成に失敗しました: {e}"))?;
+    let _staging_guard = StagingDirGuard(staging_dir.clone());
+
+    let staged_files_dir = staging_dir.join("files");
+    fs::create_dir_all(&staged_files_dir)
+        .map_err(|e| format!("一時展開フォルダの作成に失敗しました: {e}"))?;
+    let zip_path = staging_dir.join("update.zip");
+
+    let http = client.build_http_client(Duration::from_secs(600))?;
+    let mut retries = 0;
+    let actual_sha256 = loop {
+        match download_once(&http, &dl_url, &verified, &zip_path, &cancel, &emit).await {
+            Err(err) if retries < 2 && err.starts_with(RETRYABLE) => {
+                retries += 1;
+                tokio::select! {
+                    _ = cancel.cancelled() => return Err("アップデートを中断しました。".to_owned()),
+                    _ = tokio::time::sleep(client.retry_delay * retries) => {}
+                }
+            }
+            result => break result?,
+        }
+    };
+    if actual_sha256 != verified.expected_sha256 {
+        state.store_verified(None);
+        return Err(format!(
+            "SHA-256 チェックサムが一致しません (期待: {}, 実際: {actual_sha256})。",
+            verified.expected_sha256
+        ));
+    }
+    emit(UpdateProgressEvent {
+        stage: "verified".to_owned(),
+        message: "SHA-256 チェックサムを確認しました。".to_owned(),
+        downloaded_bytes: 0,
+        total_bytes: None,
+    });
 
     if cancel.is_cancelled() {
         return Err("アップデートを中断しました。".to_owned());
@@ -1079,8 +1155,9 @@ pub async fn apply_update_with(
 
     let zip_bytes =
         fs::read(&zip_path).map_err(|e| format!("一時アーカイブの読み込みに失敗しました: {e}"))?;
-    let extracted = extract_release_zip(&zip_bytes)?;
-    let planned = plan_replacements(exe_path, extracted)?;
+    let planned = extract_release_zip(&zip_bytes)
+        .and_then(|files| plan_replacements(exe_path, files))
+        .inspect_err(|_| state.store_verified(None))?;
 
     let mut staged_pairs = Vec::with_capacity(planned.len());
     let mut replaced_files = Vec::with_capacity(planned.len());

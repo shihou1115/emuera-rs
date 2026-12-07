@@ -21,6 +21,8 @@ pub struct LineId {
     pub index: usize,
 }
 
+fn unlinked_slot() -> u32 { u32::MAX }
+
 const NO_INDEX: u32 = u32::MAX;
 
 static VOID_ARG: InstructionArg = InstructionArg::Void;
@@ -422,17 +424,76 @@ pub struct LabelCold {
     pub err_message: Option<Box<str>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct FileId(u32);
+
+#[derive(Debug, Default)]
+pub struct FileTable(Box<[std::sync::Arc<str>]>);
+
+/// Positions keep the table alive when a label is cloned independently of its program.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "ScriptPosition", into = "ScriptPosition")]
+pub struct InternedPosition {
+    table: std::sync::Arc<FileTable>,
+    file: FileId,
+    pub line_no: i32,
+}
+
+impl InternedPosition {
+    pub fn filename(&self) -> &std::sync::Arc<str> {
+        &self.table.0[self.file.0 as usize]
+    }
+
+    pub fn as_ref(&self) -> PositionRef<'_> {
+        PositionRef::new(self.filename(), self.line_no)
+    }
+
+    pub fn to_position(&self) -> ScriptPosition {
+        self.as_ref().to_owned()
+    }
+}
+
+impl From<ScriptPosition> for InternedPosition {
+    fn from(position: ScriptPosition) -> Self {
+        Self {
+            table: std::sync::Arc::new(FileTable(Box::new([position.filename]))),
+            file: FileId(0),
+            line_no: position.line_no,
+        }
+    }
+}
+
+impl From<InternedPosition> for ScriptPosition {
+    fn from(position: InternedPosition) -> Self {
+        position.to_position()
+    }
+}
+
+impl PartialEq for InternedPosition {
+    fn eq(&self, other: &Self) -> bool {
+        self.line_no == other.line_no && self.filename() == other.filename()
+    }
+}
+
+impl fmt::Display for InternedPosition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.to_position().fmt(f)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FunctionLabel {
     pub id: LabelId,
     pub name: Box<str>,
     pub key: Box<str>,
-    pub position: ScriptPosition,
+    pub position: InternedPosition,
     pub raw_arg_buf: Box<str>,
     pub lines: Box<[LogicalLine]>,
     pub params: Box<[FunctionParam]>,
     pub cold: Option<Box<LabelCold>>,
     pub file_order: u32,
+    #[serde(default = "unlinked_slot")]
+    pub local_slot: u32,
     local_length: u32,
     locals_length: u32,
     arg_length: u32,
@@ -456,7 +517,7 @@ impl FunctionLabel {
         id: LabelId,
         name: impl Into<Box<str>>,
         key: impl Into<Box<str>>,
-        position: ScriptPosition,
+        position: impl Into<InternedPosition>,
         file_order: usize,
         is_event: bool,
         is_system: bool,
@@ -465,11 +526,12 @@ impl FunctionLabel {
             id,
             name: name.into(),
             key: key.into(),
-            position,
+            position: position.into(),
             raw_arg_buf: Box::from(""),
             lines: Box::new([]),
             params: Box::new([]),
             cold: None,
+            local_slot: u32::MAX,
             file_order: u32::try_from(file_order).expect("file_order overflow"),
             local_length: NO_INDEX,
             locals_length: NO_INDEX,
@@ -628,7 +690,7 @@ impl FunctionLabel {
             .lines
             .get(line_idx)
             .map_or(self.position.line_no, |l| l.line_no);
-        ScriptPosition::new(self.position.filename.clone(), line_no)
+        ScriptPosition::new(self.position.filename().clone(), line_no)
     }
 
     pub fn line_pos_ref(&self, line_idx: usize) -> PositionRef<'_> {
@@ -636,11 +698,11 @@ impl FunctionLabel {
             .lines
             .get(line_idx)
             .map_or(self.position.line_no, |l| l.line_no);
-        PositionRef::new(&self.position.filename, line_no)
+        PositionRef::new(self.position.filename(), line_no)
     }
 
     pub fn pos_for_line(&self, line_no: i32) -> ScriptPosition {
-        ScriptPosition::new(self.position.filename.clone(), line_no)
+        ScriptPosition::new(self.position.filename().clone(), line_no)
     }
 
     pub fn to_user_method_signature(&self) -> Option<UserMethodSignature> {
@@ -690,18 +752,76 @@ impl EventLabelBucket {
 }
 
 /// Complete loaded & linked ERB program IR (`LabelDictionary.cs` + `ErbLoader.cs`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(from = "SavedProgram")]
 pub struct Program {
     pub labels: Vec<FunctionLabel>,
+    #[serde(skip)]
+    pub files: std::sync::Arc<FileTable>,
     pub event_labels: BTreeMap<String, EventLabelBucket>,
     pub non_event_labels: HashMap<String, LabelId>,
     pub overloads: HashMap<String, Vec<LabelId>>,
+    /// Generation counter bumped on hot-reload candidate swap.
+    #[serde(skip)]
+    pub generation: u64,
     /// ENUMFUNC* 用のソート・重複除去済み関数名 (初回参照時に作成)。
     #[serde(skip)]
     pub function_name_cache: FunctionNameCache,
     /// EXISTFUNCTION 用: 関数名 → 最初のラベル (完全一致 / 大文字化)。初回参照時に作成。
     #[serde(skip)]
     pub function_lookup_cache: FunctionLookupCache,
+    #[serde(skip)]
+    pub method_call_cache: MethodCallCache,
+}
+
+#[derive(Deserialize)]
+struct SavedProgram {
+    labels: Vec<FunctionLabel>,
+    event_labels: BTreeMap<String, EventLabelBucket>,
+    non_event_labels: HashMap<String, LabelId>,
+    overloads: HashMap<String, Vec<LabelId>>,
+}
+
+impl From<SavedProgram> for Program {
+    fn from(saved: SavedProgram) -> Self {
+        let mut labels = saved.labels;
+        let mut files = indexmap::IndexSet::<std::sync::Arc<str>>::new();
+        for label in &mut labels {
+            let (index, _) = files.insert_full(label.position.filename().clone());
+            label.position.file = FileId(u32::try_from(index).expect("file index overflow"));
+        }
+        let files = std::sync::Arc::new(FileTable(files.into_iter().collect()));
+        for label in &mut labels {
+            label.position.table = files.clone();
+        }
+        Self {
+            labels, files, event_labels: saved.event_labels,
+            non_event_labels: saved.non_event_labels, overloads: saved.overloads,
+            ..Default::default()
+        }
+    }
+}
+
+/// Calls on the same instruction share a cache only for identical method names and case rules.
+type MethodNames = rustc_hash::FxHashMap<Box<str>, LabelId>;
+type CallSites = rustc_hash::FxHashMap<(LineId, bool), MethodNames>;
+
+#[derive(Debug, Default)]
+pub struct MethodCallCache(std::sync::RwLock<CallSites>);
+
+impl Clone for MethodCallCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Program {
+    fn eq(&self, other: &Self) -> bool {
+        self.labels == other.labels
+            && self.event_labels == other.event_labels
+            && self.non_event_labels == other.non_event_labels
+            && self.overloads == other.overloads
+    }
 }
 
 /// 関数名 → ラベルの索引キャッシュ ([`FunctionNameCache`] と同じく比較・複製では無視)。
@@ -738,6 +858,30 @@ impl PartialEq for FunctionNameCache {
 }
 
 impl Program {
+    pub(crate) fn with_files(files: impl Iterator<Item = std::sync::Arc<str>>) -> Self {
+        Self {
+            files: std::sync::Arc::new(FileTable(files.collect())),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn interned_position(&self, file_order: usize, line_no: i32) -> InternedPosition {
+        InternedPosition {
+            table: self.files.clone(),
+            file: FileId(u32::try_from(file_order).expect("file index overflow")),
+            line_no,
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.method_call_cache = MethodCallCache::default();
+    }
+
     /// ソート・重複除去済みの関数名 (EM+EE `ENUMFUNCBEGINSWITH` など)。毎回 14k 件を複製・ソートしていたのを一度だけにする。
     /// ラベル順で最初に名前が一致するラベル (`ignore_case` なら大文字化して比較)。
     /// 以前は呼び出しのたびに全ラベルを線形走査していた (EXISTFUNCTION で 1 回 20µs 超)。
@@ -782,6 +926,33 @@ impl Program {
         self.non_event_labels.get(key).copied()
     }
 
+    pub fn resolve_method_call(
+        &self,
+        site: Option<LineId>,
+        name: &str,
+        ignore_case: bool,
+        normalize: impl FnOnce(&str) -> String,
+    ) -> Option<LabelId> {
+        let Some(site) = site else {
+            return self.resolve_non_event(&normalize(name));
+        };
+        let site_key = (site, ignore_case);
+        if let Some(id) = self.method_call_cache.0.read().unwrap()
+            .get(&site_key).and_then(|names| names.get(name))
+        {
+            return Some(*id);
+        }
+        let key = normalize(name);
+        let id = self.resolve_non_event(&key)?;
+        let label = self.get_label(id);
+        if !label.is_overloaded && !label.is_event && !self.overloads.contains_key(&key)
+            && !self.event_labels.contains_key(&key)
+        {
+            self.method_call_cache.0.write().unwrap().entry(site_key).or_default().insert(name.into(), id);
+        }
+        Some(id)
+    }
+
     pub fn event_bucket(&self, key: &str) -> Option<&EventLabelBucket> {
         self.event_labels.get(key)
     }
@@ -810,6 +981,7 @@ impl Program {
         config: &Config,
         diag: &mut DiagnosticSink,
     ) {
+        self.method_call_cache = MethodCallCache::default();
         self.event_labels.clear();
         self.non_event_labels.clear();
         self.overloads.clear();
@@ -843,7 +1015,7 @@ impl Program {
                 (
                     l.key.to_string(),
                     l.name.to_string(),
-                    l.position.clone(),
+                    l.position.to_position(),
                     l.is_event,
                     l.is_error,
                     l.is_only,
@@ -894,7 +1066,7 @@ impl Program {
                 }
             } else if let Some(&existing_id) = self.non_event_labels.get(&key) {
                 self.labels[id.0].is_overloaded = true;
-                let existing_pos = self.labels[existing_id.0].position.clone();
+                let existing_pos = self.labels[existing_id.0].position.to_position();
                 self.overloads.entry(key.clone()).or_default().push(id);
                 if !config.allow_function_overloading {
                     let msg = format!(
@@ -975,5 +1147,20 @@ mod size_tests {
             "InstructionArg size = {}",
             size_of::<InstructionArg>()
         );
+    }
+}
+
+#[cfg(test)]
+mod file_table_tests {
+    use super::*;
+
+    #[test]
+    fn positions_compare_by_filename_across_file_tables() {
+        let a = Program::with_files(["a.erb", "b.erb"].into_iter().map(Into::into));
+        let b = Program::with_files(["b.erb", "a.erb"].into_iter().map(Into::into));
+        assert_eq!(a.interned_position(0, 7), b.interned_position(1, 7));
+        assert_ne!(a.interned_position(0, 7), b.interned_position(0, 7));
+        let json = serde_json::to_value(a.interned_position(0, 7)).unwrap();
+        assert_eq!(json, serde_json::json!({"filename":"a.erb","line_no":7}));
     }
 }

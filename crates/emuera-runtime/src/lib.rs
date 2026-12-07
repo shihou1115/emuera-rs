@@ -9,6 +9,7 @@ pub mod console;
 mod debug_cmd;
 pub mod llm;
 pub mod exec_ops;
+pub mod hot_reload;
 pub mod process;
 pub mod save_load;
 pub mod state;
@@ -29,6 +30,7 @@ pub use emuera_console::{
 };
 pub use llm::{AsyncLlmKind, AsyncLlmRequest, AsyncLlmResponse, AsyncLlmStatus, CompactJsonSchema,
     LlmChatTurn, LlmHistory, LlmJsonValue, LlmMemoryEntry, LlmMemoryStore, build_chara_brief, build_chara_profile};
+pub use hot_reload::{HotReload, HotReloadOutcome, SourceFingerprint, SwapRejection};
 pub use process::{Process, RunOutcome, RuntimeGame};
 pub use save_load::{EraDataResult, EraDataState, EraSaveFileType};
 pub use state::{

@@ -5,8 +5,61 @@ use emuera_data::VariableCode;
 use serde::{Deserialize, Serialize};
 
 /// Target storage descriptor for a variable reference.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "SavedVarTarget", into = "SavedVarTarget")]
 pub enum VarTarget {
+    Builtin(VariableCode),
+    Local {
+        code: VariableCode,
+        sub_key: Option<Box<str>>,
+        slot: u32,
+    },
+    UserGlobal { name: Box<str>, slot: u32 },
+    UserChara {
+        name: Box<str>,
+        slot: u32,
+    },
+    UserPrivate { name: Box<str>, slot: u32 },
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum TargetIdentity<'a> {
+    Builtin(VariableCode),
+    Local(VariableCode, Option<&'a str>),
+    Global(&'a str),
+    Chara(&'a str, u32),
+    Private(&'a str),
+}
+
+impl VarTarget {
+    fn identity(&self) -> TargetIdentity<'_> {
+        match self {
+            Self::Builtin(code) => TargetIdentity::Builtin(*code),
+            Self::Local { code, sub_key, .. } => TargetIdentity::Local(*code, sub_key.as_deref()),
+            Self::UserGlobal { name, .. } => TargetIdentity::Global(name),
+            Self::UserChara { name, slot } => TargetIdentity::Chara(name, *slot),
+            Self::UserPrivate { name, .. } => TargetIdentity::Private(name),
+        }
+    }
+}
+
+impl PartialEq for VarTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for VarTarget {}
+
+impl std::hash::Hash for VarTarget {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.identity().hash(state);
+    }
+}
+
+// Slot indices are link-time data. Persist the historical name-based descriptors.
+#[derive(Serialize, Deserialize)]
+enum SavedVarTarget {
     Builtin(VariableCode),
     Local {
         code: VariableCode,
@@ -18,6 +71,30 @@ pub enum VarTarget {
         slot: u32,
     },
     UserPrivate(Box<str>),
+}
+
+impl From<VarTarget> for SavedVarTarget {
+    fn from(value: VarTarget) -> Self {
+        match value {
+            VarTarget::Builtin(c) => Self::Builtin(c),
+            VarTarget::Local { code, sub_key, .. } => Self::Local { code, sub_key },
+            VarTarget::UserGlobal { name, .. } => Self::UserGlobal(name),
+            VarTarget::UserPrivate { name, .. } => Self::UserPrivate(name),
+            VarTarget::UserChara { name, slot } => Self::UserChara { name, slot },
+        }
+    }
+}
+
+impl From<SavedVarTarget> for VarTarget {
+    fn from(value: SavedVarTarget) -> Self {
+        match value {
+            SavedVarTarget::Builtin(c) => Self::Builtin(c),
+            SavedVarTarget::Local { code, sub_key } => Self::Local { code, sub_key, slot: u32::MAX },
+            SavedVarTarget::UserGlobal(name) => Self::UserGlobal { name, slot: u32::MAX },
+            SavedVarTarget::UserPrivate(name) => Self::UserPrivate { name, slot: u32::MAX },
+            SavedVarTarget::UserChara { name, slot } => Self::UserChara { name, slot },
+        }
+    }
 }
 
 /// Variable reference expression (`VariableTerm` / `VariableNoArgTerm`).
@@ -39,16 +116,16 @@ impl VariableRef {
     pub fn name(&self) -> &str {
         match &self.target {
             VarTarget::Builtin(c) | VarTarget::Local { code: c, .. } => c.canonical_name(),
-            VarTarget::UserGlobal(n)
+            VarTarget::UserGlobal { name: n, .. }
             | VarTarget::UserChara { name: n, .. }
-            | VarTarget::UserPrivate(n) => n,
+            | VarTarget::UserPrivate { name: n, .. } => n,
         }
     }
 
     pub fn var_code(&self) -> Option<VariableCode> {
         match self.target {
             VarTarget::Builtin(c) | VarTarget::Local { code: c, .. } => Some(c),
-            VarTarget::UserGlobal(_) | VarTarget::UserChara { .. } | VarTarget::UserPrivate(_) => {
+            VarTarget::UserGlobal { .. } | VarTarget::UserChara { .. } | VarTarget::UserPrivate { .. } => {
                 None
             }
         }

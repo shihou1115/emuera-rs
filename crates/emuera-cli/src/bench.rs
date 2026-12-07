@@ -7,6 +7,7 @@ use emuera_runtime::{
 use serde::Serialize;
 use std::{
     cell::Cell,
+    fmt::Write as _,
     fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -21,13 +22,13 @@ const DEFAULT_MAX_STEPS: u64 = 1_000_000;
 
 pub(super) fn usage() {
     println!(
-        "  emuera-cli bench <game_dir> [--runs <n>] [--steps <n>] [--max-steps <n>] [--json]"
+        "  emuera-cli bench <game_dir> [--runs <n>] [--steps <n>] [--max-steps <n>] [--json]\n  emuera-cli bench --synthetic-large [--runs <n>] [--steps <n>] [--max-steps <n>] [--json]"
     );
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BenchOptions {
-    pub game_dir: PathBuf,
+    pub game_dir: Option<PathBuf>,
     pub runs: usize,
     pub steps: u64,
     pub max_steps: u64,
@@ -37,18 +38,19 @@ pub(crate) struct BenchOptions {
 impl BenchOptions {
     pub(crate) fn parse(args: &[String]) -> Result<Option<Self>, String> {
         let mut options = Self {
-            game_dir: PathBuf::new(),
+            game_dir: None,
             runs: DEFAULT_RUNS,
             steps: DEFAULT_STEPS,
             max_steps: DEFAULT_MAX_STEPS,
             json: false,
         };
         let mut iter = args.iter().map(String::as_str);
-        let mut game_dir = None;
+        let mut synthetic = false;
 
         while let Some(arg) = iter.next() {
             match arg {
                 "-h" | "--help" => return Ok(None),
+                "--synthetic-large" if !synthetic => synthetic = true,
                 "--json" => options.json = true,
                 "--runs" | "--steps" | "--max-steps" => {
                     let value = iter
@@ -82,14 +84,18 @@ impl BenchOptions {
                     }
                 }
                 flag if flag.starts_with('-') => return Err(format!("Unknown flag: {flag}")),
-                path if game_dir.is_none() => {
-                    game_dir = Some(emuera_core::resolve_game_dir(Path::new(path)));
+                path if options.game_dir.is_none() => {
+                    options.game_dir = Some(emuera_core::resolve_game_dir(Path::new(path)));
                 }
                 other => return Err(format!("Unexpected argument: {other}")),
             }
         }
 
-        options.game_dir = game_dir.ok_or_else(|| "Missing <game_dir> argument".to_owned())?;
+        match (options.game_dir.is_some(), synthetic) {
+            (true, true) => return Err("Choose either <game_dir> or --synthetic-large".into()),
+            (false, false) => return Err("Missing <game_dir> argument".into()),
+            _ => {}
+        }
         Ok(Some(options))
     }
 }
@@ -106,11 +112,16 @@ pub(crate) struct BenchRunReport {
     pub outcome: &'static str,
     pub turns: u64,
     pub vm_steps: u64,
+    pub csv_load_ms: f64,
+    pub erb_load_ms: f64,
     pub load_ms: f64,
     pub exec_ms: f64,
     pub total_ms: f64,
     pub ms_per_turn: Option<f64>,
     pub steps_per_sec: f64,
+    pub after_load_kib: u64,
+    pub after_run_kib: u64,
+    pub peak_kib: u64,
     pub memory_before_kib: u64,
     pub memory_after_load_kib: u64,
     pub memory_after_run_kib: u64,
@@ -170,6 +181,8 @@ pub(crate) struct BenchMemorySummary {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct BenchSummary {
+    pub csv_load_ms: BenchStats,
+    pub erb_load_ms: BenchStats,
     pub load_ms: BenchStats,
     pub exec_ms: BenchStats,
     pub total_ms: BenchStats,
@@ -191,9 +204,9 @@ pub(crate) struct BenchReport {
     pub summary: BenchSummary,
 }
 
-struct TemporarySave(PathBuf);
+struct TemporaryDirectory(PathBuf);
 
-impl TemporarySave {
+impl TemporaryDirectory {
     fn new() -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = SystemTime::now()
@@ -215,10 +228,33 @@ impl TemporarySave {
     }
 }
 
-impl Drop for TemporarySave {
+impl Drop for TemporaryDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// One pair of expression methods per character, all called once per simulated turn.
+const SYNTHETIC_CAST: usize = 256;
+
+fn generate_synthetic_large() -> io::Result<TemporaryDirectory> {
+    let dir = TemporaryDirectory::new()?;
+    let csv = dir.0.join("csv");
+    let erb = dir.0.join("erb");
+    fs::create_dir(&csv)?;
+    fs::create_dir(&erb)?;
+    fs::write(csv.join("GAMEBASE.CSV"), "\u{feff}コード,99999\nタイトル,Synthetic Large\nバージョン,1000\n")?;
+    let mut script = format!("\u{feff}@SYSTEM_TITLE\n#DIM DYNAMIC SCORE\nFOR LOCAL, 0, {SYNTHETIC_CAST}\nADDCHARA LOCAL\nNEXT\n$TURN\n");
+    let mut methods = String::new();
+    for i in 0..SYNTHETIC_CAST {
+        fs::write(csv.join(format!("CHARA{i}.CSV")), format!("\u{feff}番号,{i}\n名前,Actor{i}\n"))?;
+        writeln!(script, "SCORE = BENCH_VALUE_{i}({i})\nPRINTFORML %BENCH_NAME_{i}({i})% slot={{{i},4}} score={{SCORE,8}} turn={{LOCAL:1}}").unwrap();
+        writeln!(methods, "@BENCH_VALUE_{i}(ARG)\n#FUNCTION\n#DIM DYNAMIC VALUE_SLOT\nVALUE_SLOT = CFLAG:ARG:0 + ARG + 1\nCFLAG:ARG:0 = VALUE_SLOT\nRETURNF VALUE_SLOT\n@BENCH_NAME_{i}(ARG)\n#FUNCTIONS\nRETURNF NAME:ARG").unwrap();
+    }
+    script.push_str("INPUT\nLOCAL:1++\nGOTO TURN\n");
+    script.push_str(&methods);
+    fs::write(erb.join("bench.erb"), script)?;
+    Ok(dir)
 }
 
 pub(super) fn command(args: &[String]) -> ExitCode {
@@ -258,27 +294,103 @@ pub(super) fn command(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+// Keep this sequence aligned with RuntimeGame::load_with_options. Its public API
+// returns only the finished game, so time the same stages around their actual work.
+fn load_timed(
+    path: &Path,
+    save_dir: Option<PathBuf>,
+    warnings: &mut Vec<Warning>,
+) -> Result<(RuntimeGame, f64, f64), emuera_core::EmueraError> {
+    use emuera_content::ContentStore;
+    use emuera_core::{Config, DiagnosticSink, EmueraError, RenameMap, ReplaceConfig, SettingJson, ci_join};
+    use emuera_data::{ConstantData, GameBase, VariableData};
+    use emuera_script::{ErbLoadOptions, ErbLoader, HeaderFileLoader, IdentifierDictionary};
+
+    let start = Instant::now();
+    let game_dir = emuera_core::resolve_game_dir(path);
+    let csv_dir = ci_join(&game_dir, "csv");
+    let erb_dir = ci_join(&game_dir, "erb");
+    for (name, dir) in [("csv", &csv_dir), ("erb", &erb_dir)] {
+        if !dir.is_dir() {
+            return Err(EmueraError::exe(format!("{name} folder not found: {}", dir.display())));
+        }
+    }
+    let mut diag = DiagnosticSink::new(1, false);
+    // Each benchmark run uses a fresh, empty save directory.
+    let mut config = Config::load_from_dir(&game_dir, &csv_dir, false, &mut diag)?;
+    diag.min_level = config.display_warning_level;
+    let mut replace = ReplaceConfig::default();
+    if config.use_replace_file {
+        replace.load_from_file(&ci_join(&csv_dir, "_Replace.csv"), config.use_language, &mut diag)?;
+    }
+    let rename = if config.use_rename_file {
+        RenameMap::load_from_file(&ci_join(&csv_dir, "_Rename.csv"), config.use_language)?
+    } else {
+        RenameMap::default()
+    };
+    let setting = SettingJson::load_from_dir(&game_dir, &mut diag);
+    config.emuera_net_vvii = setting.emuera_net_vvii || game_dir != path;
+    config.use_scoped_variable_instruction = setting.use_scoped_variable_instruction;
+    let mut contents = ContentStore::default();
+    contents.load_contents(&game_dir, &config, &mut diag)?;
+    let game_base = GameBase::load_from_csv(&ci_join(&csv_dir, "GAMEBASE.CSV"), &config, &mut diag)?;
+    let mut constant = ConstantData::load_data(&csv_dir, &config, &mut diag)?;
+    let mut var_data = VariableData::new(game_base, &constant, &replace);
+    let mut idents = IdentifierDictionary::new(&config, &constant);
+
+    let erb_start = Instant::now();
+    let csv_load_ms = (erb_start - start).as_secs_f64() * 1000.0;
+    let header = HeaderFileLoader::load_header_files(
+        &erb_dir, &config, &replace, &rename, &constant, &mut var_data, &mut idents, &mut diag,
+    )?;
+    if !header.had_error
+        && let Err(error) = HeaderFileLoader::load_erd_files(
+            &csv_dir, &erb_dir, &config, &var_data, &mut constant, &mut diag,
+        )
+    {
+        warnings.extend(diag.drain());
+        return Err(error);
+    }
+    let program = ErbLoader::load_erb_dir(
+        &erb_dir, &config, &replace, &rename, &constant, &mut var_data, &mut idents, &mut diag,
+        ErbLoadOptions::default(),
+    );
+    if program.is_err() || header.had_error {
+        warnings.extend(diag.drain());
+        program?;
+        return Err(EmueraError::exe("script loading reported errors"));
+    }
+    let (program, _) = program?;
+    let erb_load_ms = erb_start.elapsed().as_secs_f64() * 1000.0;
+    Ok((RuntimeGame {
+        config, setting, replace, constant, var_data, idents, program, diag, contents,
+        rng: Sfmt19937::from_seed(1), game_dir, save_dir, debug_mode: false,
+    }, csv_load_ms, erb_load_ms))
+}
+
 pub(crate) fn execute_bench(
     options: &BenchOptions,
 ) -> Result<BenchReport, Box<dyn std::error::Error>> {
+    let synthetic;
+    let game_dir = match &options.game_dir {
+        Some(path) => path.as_path(),
+        None => {
+            synthetic = generate_synthetic_large()?;
+            &synthetic.0
+        }
+    };
     let mut runs = Vec::with_capacity(options.runs);
     let mut game_title = String::new();
 
     for run_idx in 0..options.runs {
         emuera_core::reclaim_memory();
-        let temp_save = TemporarySave::new()?;
+        let temp_save = TemporaryDirectory::new()?;
         let mem_before = sample_memory_kib();
 
         let load_start = Instant::now();
         let mut warnings: Vec<Warning> = Vec::new();
-        let mut game = RuntimeGame::load_with_options(
-            &options.game_dir,
-            Some(temp_save.0.clone()),
-            false,
-            false,
-            false,
-            &mut warnings,
-        )?;
+        let (mut game, csv_load_ms, erb_load_ms) =
+            load_timed(game_dir, Some(temp_save.0.clone()), &mut warnings)?;
         let load_ms = load_start.elapsed().as_secs_f64() * 1000.0;
         if run_idx == 0 {
             game_title = game.var_data.game_base.title.clone();
@@ -334,11 +446,16 @@ pub(crate) fn execute_bench(
             outcome,
             turns,
             vm_steps,
+            csv_load_ms,
+            erb_load_ms,
             load_ms,
             exec_ms,
             total_ms,
             ms_per_turn,
             steps_per_sec,
+            after_load_kib: mem_after_load.current_kib,
+            after_run_kib: mem_after_run.current_kib,
+            peak_kib: peak_memory_kib,
             memory_before_kib: mem_before.current_kib,
             memory_after_load_kib: mem_after_load.current_kib,
             memory_after_run_kib: mem_after_run.current_kib,
@@ -354,7 +471,7 @@ pub(crate) fn execute_bench(
 
     let summary = build_summary(&runs);
     Ok(BenchReport {
-        game_dir: options.game_dir.display().to_string(),
+        game_dir: options.game_dir.as_ref().map_or_else(|| "--synthetic-large".into(), |p| p.display().to_string()),
         game_title,
         platform: std::env::consts::OS,
         runs_requested: options.runs,
@@ -511,6 +628,8 @@ fn build_summary(runs: &[BenchRunReport]) -> BenchSummary {
         .max(final_mem.peak_kib);
 
     BenchSummary {
+        csv_load_ms: BenchStats::from_values(&runs.iter().map(|r| r.csv_load_ms).collect::<Vec<_>>()),
+        erb_load_ms: BenchStats::from_values(&runs.iter().map(|r| r.erb_load_ms).collect::<Vec<_>>()),
         load_ms: BenchStats::from_values(&load_vals),
         exec_ms: BenchStats::from_values(&exec_vals),
         total_ms: BenchStats::from_values(&total_vals),
@@ -549,12 +668,14 @@ fn print_human_report(report: &BenchReport) {
     );
     for run in &report.runs {
         println!(
-            "  Run #{}: outcome={}, turns={}, vm_steps={}, load={:.2} ms, exec={:.2} ms, total={:.2} ms, rss_load={} KiB, rss_run={} KiB, peak={} KiB",
+            "  Run #{}: outcome={}, turns={}, vm_steps={}, load={:.2} ms, csv_load_ms={:.2}, erb_load_ms={:.2}, exec_ms={:.2}, total={:.2} ms, after_load_kib={}, after_run_kib={}, peak_kib={}",
             run.run_index,
             run.outcome,
             run.turns,
             run.vm_steps,
             run.load_ms,
+            run.csv_load_ms,
+            run.erb_load_ms,
             run.exec_ms,
             run.total_ms,
             run.memory_after_load_kib,
@@ -703,7 +824,7 @@ mod tests {
     #[test]
     fn parses_defaults_and_options() {
         let default_opts = parse(&["game"]).unwrap().unwrap();
-        assert_eq!(default_opts.game_dir, Path::new("game"));
+        assert_eq!(default_opts.game_dir.as_deref(), Some(Path::new("game")));
         assert_eq!(default_opts.runs, DEFAULT_RUNS);
         assert_eq!(default_opts.steps, DEFAULT_STEPS);
         assert_eq!(default_opts.max_steps, DEFAULT_MAX_STEPS);
@@ -727,6 +848,71 @@ mod tests {
         assert!(custom.json);
     }
 
+
+    #[test]
+    fn benchmark_games_keep_v017_save_bytes() {
+        let synthetic = generate_synthetic_large().unwrap();
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/llm-demo");
+        for (name, dir) in [("synthetic", &synthetic.0), ("llm-demo", &demo)] {
+            let saves = TemporaryDirectory::new().unwrap();
+            let (mut game, _, _) = load_timed(dir, Some(saves.0.clone()), &mut Vec::new()).unwrap();
+            game.rng = Sfmt19937::from_seed(1);
+            game.config.system_save_in_binary = true;
+            game.config.zip_save_data = true;
+            let buttons = Rc::new(Cell::new(0));
+            let console = CapturedConsole {
+                inner: HeadlessConsole::new(),
+                output: Rc::new(Cell::new(None)),
+                button_generation: Some(buttons.clone()),
+            };
+            let mut process = Process::new(game, Box::new(console));
+            let (_, turns) = drive_bench_process(&mut process, 50, 1_000_000, &buttons).unwrap();
+            assert_eq!(turns, 50);
+            let g = process.game();
+            emuera_runtime::save_load::save_to(&saves.0, 0, "golden", &g.config, &g.constant, &g.var_data).unwrap();
+            let path = emuera_runtime::save_load::save_file_path(&saves.0, &g.config, 0).unwrap();
+            let bytes = fs::read(path).unwrap();
+            let expected: &[u8] = match name {
+                "synthetic" => include_bytes!("../tests/fixtures/v017-synthetic.bin"),
+                _ => include_bytes!("../tests/fixtures/v017-llm-demo.bin"),
+            };
+            assert_eq!(bytes.len(), expected.len(), "{name}");
+            assert_eq!(bytes.iter().zip(expected).position(|(a, b)| a != b), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn synthetic_large_loads_and_executes_every_method() {
+        let options = parse(&["--runs", "1", "--synthetic-large", "--steps", "1", "--json"]).unwrap().unwrap();
+        assert!(options.game_dir.is_none());
+        let report = execute_bench(&options).unwrap();
+        assert_eq!(report.game_title, "Synthetic Large");
+        let run = &report.runs[0];
+        assert_eq!((run.outcome, run.turns, run.warnings_count), ("turns_reached", 1, 0));
+        let json = serde_json::to_value(&report).unwrap();
+        let run = &json["runs"][0];
+        for key in ["csv_load_ms", "erb_load_ms", "exec_ms"] {
+            assert!(run[key].as_f64().unwrap() > 0.0);
+            assert_eq!(json["summary"][key]["median"], run[key]);
+        }
+        for (key, legacy) in [("after_load_kib", "memory_after_load_kib"), ("after_run_kib", "memory_after_run_kib"), ("peak_kib", "peak_memory_kib")] {
+            assert!(run[key].is_u64());
+            assert_eq!(run[key], run[legacy]);
+        }
+    }
+
+    #[test]
+    fn synthetic_directory_owns_the_generated_cast_and_script() {
+        let game = generate_synthetic_large().unwrap();
+        let path = game.0.clone();
+        assert_eq!(fs::read_dir(path.join("csv")).unwrap().count(), SYNTHETIC_CAST + 1);
+        let script = fs::read_to_string(path.join("erb/bench.erb")).unwrap();
+        assert_eq!(script.lines().filter(|line| *line == "#FUNCTION").count(), SYNTHETIC_CAST);
+        assert_eq!(script.lines().filter(|line| *line == "#FUNCTIONS").count(), SYNTHETIC_CAST);
+        drop(game);
+        assert!(!path.exists());
+    }
+
     #[test]
     fn validates_bench_arguments() {
         assert!(parse(&["--help"]).unwrap().is_none());
@@ -742,6 +928,9 @@ mod tests {
             &["game", "--max-steps", "0"],
             &["game", "--unknown"],
             &["game", "extra"],
+            &["game", "--synthetic-large"],
+            &["--synthetic-large", "game"],
+            &["--synthetic-large", "--synthetic-large"],
         ] {
             assert!(parse(bad).is_err(), "expected error for {bad:?}");
         }
@@ -801,7 +990,7 @@ mod tests {
             "FOR LOCAL, 0, 10\n\tPRINTFORML line {LOCAL}\nNEXT\nPRINTBUTTON \"Next\", 1\nPRINTL\nINPUT\nQUIT",
         );
         let opts = BenchOptions {
-            game_dir: game.0.clone(),
+            game_dir: Some(game.0.clone()),
             runs: 2,
             steps: 5,
             max_steps: 10_000,
@@ -829,7 +1018,7 @@ mod tests {
             return;
         }
         let opts = BenchOptions {
-            game_dir: demo,
+            game_dir: Some(demo),
             runs: 1,
             steps: 10,
             max_steps: 100_000,

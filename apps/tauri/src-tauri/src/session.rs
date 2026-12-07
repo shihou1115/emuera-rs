@@ -1,9 +1,11 @@
-use std::{cell::Cell, ffi::OsString, fs, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{cell::Cell, collections::BTreeSet, ffi::OsString, fs, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 use emuera_console::{CbgViewSnapshot, DisplayLine, FrontendEvent, SoundCommand, TooltipSettings};
 use emuera_core::{Config, RgbColor, ScriptPosition, Warning, decode_era_bytes, encode_era_str};
 use emuera_core::key_macro::{KeyMacroStore, MAX_FKEY, MAX_GROUP};
 use emuera_runtime::{DefinedNameType, IdentifierDictionary, HeadlessConsole, InputRequest, InputResponse, InputType, Process, RunOutcome, RuntimeGame};
+use emuera_runtime::{HotReloadOutcome, SourceFingerprint};
+use crate::erb_reload::{ReloadErbMode, ReloadErbReport, ReloadErbResult, ReloadFallbackReason, ReloadOutcome, saturating_u32};
 use serde::{Deserialize, Serialize};
 use emuera_data::{CsvNameTable, VariableCode};
 
@@ -131,6 +133,12 @@ pub struct SessionSnapshot {
     /// EM+EE SETBGIMAGE layers and HTML_PRINT_ISLAND lines currently shown.
     pub bg_images: Vec<emuera_console::BackgroundImageLayer>,
     pub html_island: Vec<DisplayLine>,
+    /// v0.1.8 Track B: bumped on every patch apply / undo, reset on load_game.
+    #[serde(default)]
+    pub source_revision: u64,
+    /// v0.1.8 Track B: game-relative files written since the last load / reload.
+    #[serde(default)]
+    pub dirty_sources: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -250,6 +258,12 @@ pub struct AppSession {
     bg_color: Option<RgbColor>,
     tooltip: Option<TooltipSettings>,
     cbg: CbgViewSnapshot,
+    /// Hashes of the sources the running program was loaded from (differential reload).
+    source_fingerprint: Option<SourceFingerprint>,
+    /// Bumped on every successful apply / undo, and reset to 0 on load_game.
+    source_revision: u64,
+    /// Game-relative files written since the last load/reload (normalized, sorted).
+    dirty_sources: BTreeSet<String>,
 }
 
 impl Default for AppSession {
@@ -259,6 +273,8 @@ impl Default for AppSession {
             debug_mode: false, error: None, warnings: Vec::new(), warnings_sent: Cell::new(0), anime_timer_ms: 0,
             load_seq: 0, session_epoch: 0, mouse_pos: (0, 0), client_width: None, client_height: None, step_budget: 50_000,
             outcome: None, await_until: None, quit: false, bg_color: None, tooltip: None, cbg: CbgViewSnapshot::default(),
+            source_fingerprint: None,
+            source_revision: 0, dirty_sources: BTreeSet::new(),
         }
     }
 }
@@ -414,6 +430,7 @@ impl AppSession {
             quit: self.quit, error: self.error.clone(), warnings: self.warnings.clone(),
             bg_images: self.process.as_ref().map(|p| p.console().bg_images().to_vec()).unwrap_or_default(),
             html_island: self.process.as_ref().map(|p| p.console().html_island().to_vec()).unwrap_or_default(),
+            source_revision: self.source_revision, dirty_sources: self.dirty_sources.iter().cloned().collect(),
         }
     }
 
@@ -447,9 +464,14 @@ impl AppSession {
         self.tooltip = None;
         self.cbg = CbgViewSnapshot::default();
         self.load_seq = self.load_seq.saturating_add(1);
+        self.source_fingerprint = None;
+        self.source_revision = 0;
+        self.dirty_sources.clear();
+        crate::patch_apply::on_game_loaded(&game_dir);
 
         match RuntimeGame::load_with_options(&game_dir, save_dir, debug_mode, false, false, &mut self.warnings) {
             Ok(mut game) => {
+                self.source_fingerprint = game.source_fingerprint(game.diag.warnings().to_vec()).ok();
                 self.warnings.extend(game.diag.drain());
                 let mut console = HeadlessConsole::new();
                 self.tooltip = Some(console.tooltip().clone());
@@ -744,7 +766,8 @@ impl AppSession {
         }
     }
 
-    pub fn reload_erb(&mut self) -> SessionSnapshot { self.reboot_game() }
+    /// Differential reload with automatic fallback; see [`Self::reload_erb_with`].
+    pub fn reload_erb(&mut self) -> SessionSnapshot { self.reload_erb_with(ReloadErbMode::Differential).snapshot }
 
     pub fn update_host_input(&mut self, input: HostInput) -> HostState {
         if let Some(width) = input.client_width { self.client_width = Some(width); }
@@ -984,7 +1007,10 @@ pub struct AssetResponse {
 }
 
 pub fn handle_emuera_asset_request(session: &mut AppSession, path: &str, now_ms: u64) -> AssetResponse {
-    let path = path.split('?').next().unwrap_or_default();
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let mut versions = query.split('&').filter_map(|field| field.strip_prefix("v="));
+    let current = versions.next().and_then(|v| v.parse::<u64>().ok()) == Some(session.current_asset_version())
+        && versions.next().is_none();
     // EM+EE sound files: `/sound/<name>` from the game's `sound/` folder (no sub-folders or `..`).
     if let Some(name) = path.strip_prefix("/sound/") {
         let file = decode_sprite_name(name).and_then(|name| {
@@ -1008,14 +1034,15 @@ pub fn handle_emuera_asset_request(session: &mut AppSession, path: &str, now_ms:
     let png = session.process_mut().and_then(|process| {
         if let Some(name) = path.strip_prefix("/sprite/") {
             let name = decode_sprite_name(name)?;
-            process.contents_mut().render_sprite_png(&name, now_ms)
+            process.contents_mut().render_sprite_asset(&name, now_ms)
         } else {
             let id = path.strip_prefix("/graphics/")?.parse().ok()?;
-            process.contents().render_graphics_png(id)
+            Some((process.contents().render_graphics_png(id)?, "image/png", false))
         }
     });
     match png {
-        Some(body) => AssetResponse { status: 200, content_type: "image/png", cache_control: "no-store", body },
+        Some((body, content_type, is_static)) => AssetResponse { status: 200, content_type,
+            cache_control: if current && is_static { "private, max-age=31536000, immutable" } else { "no-store" }, body },
         None => AssetResponse { status: 404, content_type: "text/plain", cache_control: "no-store", body: b"Not Found".to_vec() },
     }
 }
@@ -1624,6 +1651,82 @@ impl AppSession {
     }
 }
 
+// ---- v0.1.8 Track C ----
+impl AppSession {
+    /// `reload_erb` (docs/V0_1_8_CONTRACTS.md §3). A differential reload that cannot be applied
+    /// safely falls back to [`Self::reboot_game`]; a script error keeps the running program.
+    /// The session epoch only advances when the game is rebooted.
+    pub fn reload_erb_with(&mut self, mode: ReloadErbMode) -> ReloadErbResult {
+        let started = Instant::now();
+        let mut report = ReloadErbReport::new(mode);
+        let (fallback, detail) = match mode {
+            ReloadErbMode::Full => (Some(ReloadFallbackReason::Requested), None),
+            ReloadErbMode::Differential => self.differential_reload(&mut report),
+        };
+        let snapshot = match fallback {
+            Some(reason) => {
+                report.outcome = ReloadOutcome::FullReboot;
+                report.fallback_reason = Some(reason);
+                let mut snapshot = self.reboot_game();
+                report.warning_count = saturating_u32(snapshot.warnings.len());
+                if let Some(detail) = detail {
+                    self.warnings.push(Warning {
+                        message: format!("差分再読込の内部エラー: {detail}"), position: None,
+                        level: emuera_core::WarningLevel::Warn,
+                    });
+                    snapshot = self.get_session_state();
+                }
+                snapshot
+            }
+            None => self.get_session_state(),
+        };
+        report.elapsed_ms = saturating_u32(started.elapsed().as_millis());
+        ReloadErbResult { snapshot, report }
+    }
+
+    /// Returns why a full reboot is needed (and the cause of an internal failure), or `None`
+    /// when `report` already describes the result.
+    fn differential_reload(&mut self, report: &mut ReloadErbReport) -> (Option<ReloadFallbackReason>, Option<String>) {
+        let quit = self.quit;
+        let Some(process) = self.process.as_mut().filter(|_| !quit) else {
+            return (Some(ReloadFallbackReason::NotRunning), None);
+        };
+        let Some(baseline) = self.source_fingerprint.as_ref() else {
+            return (Some(ReloadFallbackReason::Internal), Some("読込時のファイル情報がありません".into()));
+        };
+        let reload = process.hot_reload_erb(baseline);
+        report.set_changed_files(reload.changed_files);
+        match reload.outcome {
+            HotReloadOutcome::NoChanges => {
+                self.dirty_sources.clear();
+            }
+            HotReloadOutcome::Swapped { fingerprint, swapped_functions, warnings } => {
+                report.outcome = ReloadOutcome::Differential;
+                report.set_swapped_functions(swapped_functions);
+                report.warning_count = saturating_u32(warnings.len());
+                // Replace the previous load's script warnings, so fixed ones disappear.
+                let stale: Vec<&Warning> = baseline.load_warnings().iter()
+                    .filter(|w| emuera_runtime::hot_reload::is_script_warning(w)).collect();
+                self.warnings.retain(|w| !stale.contains(&w));
+                self.warnings.extend(warnings);
+                self.source_fingerprint = Some(fingerprint);
+                self.dirty_sources.clear();
+                crate::diag_batch::clear_memo();
+            }
+            HotReloadOutcome::ParseError { new_warnings } => {
+                report.fallback_reason = Some(ReloadFallbackReason::ParseError);
+                report.warning_count = saturating_u32(new_warnings.len());
+                self.warnings.extend(new_warnings);
+            }
+            HotReloadOutcome::Rejected { reason, blocking_functions, detail } => {
+                report.set_blocking_functions(blocking_functions);
+                return (Some(reason.into()), detail);
+            }
+        }
+        (None, None)
+    }
+}
+
 /// Events that silence BGM and sound effects before a reboot's fresh screen is shown.
 fn reboot_stop_sound_events() -> Vec<FrontendEvent> {
     vec![FrontendEvent::Sound(SoundCommand::StopSound), FrontendEvent::Sound(SoundCommand::StopBgm)]
@@ -1694,5 +1797,42 @@ mod scene_text_tests {
         let (scene, _) = scene_text_from(&lines);
         assert_eq!(scene.lines().count(), SCENE_MAX_LINES);
         assert!(scene.ends_with("行39"));
+    }
+}
+
+// ---- v0.1.8 Track B ----
+impl AppSession {
+    /// The resolved game directory (after `emuera_core::resolve_game_dir`).
+    pub fn game_dir(&self) -> Option<&Path> { self.game_dir.as_deref() }
+
+    pub fn save_dir(&self) -> Option<&Path> { self.save_dir.as_deref() }
+
+    pub fn source_revision(&self) -> u64 { self.source_revision }
+
+    pub fn dirty_sources(&self) -> &BTreeSet<String> { &self.dirty_sources }
+
+    /// `UseLanguage` of the loaded game (the default config when none is loaded).
+    pub fn use_language(&self) -> emuera_core::UseLanguage {
+        self.process.as_ref().map_or_else(|| Config::default().use_language, |p| p.game().config.use_language)
+    }
+
+    /// `Program::generation` of the loaded program (0 when none is loaded).
+    pub fn program_generation(&self) -> u64 {
+        self.process.as_ref().map_or(0, |p| p.game().program.generation())
+    }
+
+    /// Records files written by a patch apply / undo and bumps `source_revision`.
+    pub fn note_sources_written(&mut self, files: impl IntoIterator<Item = String>) -> u64 {
+        self.dirty_sources.extend(files);
+        self.source_revision = self.source_revision.saturating_add(1);
+        self.source_revision
+    }
+
+    /// [`AppSession::analyze_diagnostic`] with a caller-provided source reader, so a batch can share
+    /// one read per file. `read` must behave like [`AppSession::read_game_source_file`].
+    pub fn analyze_diagnostic_with_reader(
+        &self, message: &str, position: Option<&ScriptPosition>, read: impl Fn(&str) -> Option<(String, String)>,
+    ) -> crate::diag_analysis::DiagnosticAnalysis {
+        crate::diag_analysis::analyze(message, position, self.game_dir.as_deref(), self.process.as_ref().map(Process::game), read)
     }
 }

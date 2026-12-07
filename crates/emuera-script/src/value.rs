@@ -480,6 +480,8 @@ pub enum GraphicsCall {
 
 /// Bridge trait for Phase 3/4 `#FUNCTION`/`#FUNCTIONS` calls and function-scoped private `#DIM` vars.
 pub trait UserMethodInvoker {
+    fn current_local_slot(&self) -> u32 { u32::MAX }
+
     /// EM+EE GGETFONT: font name set by GSETFONT ("" when none).
     fn graphics_font_name(&self, _id: i64) -> String {
         String::new()
@@ -515,6 +517,16 @@ pub trait UserMethodInvoker {
         env: &EvalEnvRef<'_>,
     ) -> Result<Value, EmueraError>;
 
+    fn get_private_var_at(
+        &self,
+        name: &str,
+        _slot: u32,
+        indices: &[i64],
+        env: &EvalEnvRef<'_>,
+    ) -> Result<Value, EmueraError> {
+        self.get_private_var(name, indices, env)
+    }
+
     fn set_private_var(
         &mut self,
         name: &str,
@@ -522,6 +534,17 @@ pub trait UserMethodInvoker {
         value: Value,
         env: &mut EvalEnv<'_>,
     ) -> Result<(), EmueraError>;
+
+    fn set_private_var_at(
+        &mut self,
+        name: &str,
+        _slot: u32,
+        indices: &[i64],
+        value: Value,
+        env: &mut EvalEnv<'_>,
+    ) -> Result<(), EmueraError> {
+        self.set_private_var(name, indices, value, env)
+    }
 
     fn plus_private_var(
         &mut self,
@@ -531,11 +554,31 @@ pub trait UserMethodInvoker {
         env: &mut EvalEnv<'_>,
     ) -> Result<i64, EmueraError>;
 
+    fn plus_private_var_at(
+        &mut self,
+        name: &str,
+        _slot: u32,
+        indices: &[i64],
+        delta: i64,
+        env: &mut EvalEnv<'_>,
+    ) -> Result<i64, EmueraError> {
+        self.plus_private_var(name, indices, delta, env)
+    }
+
     fn private_var_lengths(
         &self,
         name: &str,
         env: &EvalEnvRef<'_>,
     ) -> Result<crate::VarLengths, EmueraError>;
+
+    fn private_var_lengths_at(
+        &self,
+        name: &str,
+        _slot: u32,
+        env: &EvalEnvRef<'_>,
+    ) -> Result<crate::VarLengths, EmueraError> {
+        self.private_var_lengths(name, env)
+    }
 
     /// `CHKDATA(slot)`.
     fn chk_data(&mut self, _slot: i64, env: &mut EvalEnv<'_>) -> Result<i64, EmueraError> {

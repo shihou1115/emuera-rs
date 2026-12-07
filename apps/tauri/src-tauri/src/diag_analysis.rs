@@ -34,6 +34,8 @@ pub enum DiagnosticCategory {
     ArgumentCount,
     ExpressionError,
     NameConflict,
+    /// `IF`/`ENDIF`, `SELECTCASE`/`ENDSELECT`, `REPEAT`/`REND`, `FOR`/`NEXT`… nesting errors.
+    ControlFlow,
     #[default]
     Other,
 }
@@ -302,6 +304,8 @@ fn classify_message(message: &str) -> MessageDetail<'_> {
         "対応する'%'が見つかりません", "対応する'}'が見つかりません", "エスケープ文字\\の後に文字がありません",
     ].iter().any(|part| message.contains(part)) {
         (ExpressionError, None, Usage::Value)
+    } else if let Some(detail) = control_flow_message(message) {
+        (ControlFlow, Some(detail.keyword), Usage::Instruction)
     } else {
         (Other, None, Usage::Value)
     };
@@ -783,12 +787,13 @@ fn ranked_candidates<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> Ve
         if let Some(distance) = edit_distance(&query, &candidate, limit, &mut prev_prev, &mut prev, &mut curr)
             && is_identifier(other)
         {
-            matches.push((distance, query.len().abs_diff(candidate.len()), other));
+            let prefix = query.iter().zip(&candidate).take_while(|(a, b)| a == b).count();
+            matches.push((distance, std::cmp::Reverse(prefix), query.len().abs_diff(candidate.len()), other));
         }
     }
     matches.sort_unstable();
     let mut seen = HashSet::new();
-    matches.into_iter().filter_map(|(_, _, name)| seen.insert(name.to_uppercase()).then_some(name))
+    matches.into_iter().filter_map(|(_, _, _, name)| seen.insert(name.to_uppercase()).then_some(name))
         .take(5).map(str::to_owned).collect()
 }
 
@@ -908,11 +913,11 @@ fn replacement_for(
     Some(replacement)
 }
 
-pub(crate) fn analyze<'game>(
+pub(crate) fn analyze(
     message: &str,
     position: Option<&ScriptPosition>,
     root: Option<&Path>,
-    game: Option<&'game RuntimeGame>,
+    game: Option<&RuntimeGame>,
     read: impl Fn(&str) -> Option<(String, String)>,
 ) -> DiagnosticAnalysis {
     let detail = classify_message(message);
@@ -1010,7 +1015,7 @@ pub(crate) fn analyze<'game>(
         };
         match kind {
             IdentifierKind::UserFunction => {
-                definition = user_label.and_then(|label| lookup.definition(&label.position, name, ic_func));
+                definition = user_label.and_then(|label| lookup.definition(&label.position.to_position(), name, ic_func));
             }
             IdentifierKind::UserVariable if name_type != Some(DefinedNameType::UserGlobalVariable)
                 && !(primary && message.ends_with("ユーザー定義の広域変数名に使用されています")) =>
@@ -1024,11 +1029,12 @@ pub(crate) fn analyze<'game>(
                 } else {
                     ranked_candidates(name, VariableCode::all_defined()
                         .filter(|code| idents.is_none_or(|idents| !idents.is_forbidden_var(*code)))
-                        .map(|code| -> &'game str { code.canonical_name() })
+                        .map(|code| -> &str { code.canonical_name() })
                         .chain(game.into_iter().flat_map(|game|
                             game.var_data.user_def_defs.iter().chain(&game.var_data.user_def_chara_defs)
                                 .map(|def| def.name.as_str())))
-                        .chain(csv.clone().flatten().map(|(name, _)| name.as_str())))
+                        .chain(csv.clone().flatten().map(|(name, _)| name.as_str()))
+                        .chain(private_declarations.iter().map(|(declared, _, _)| *declared)))
                 };
             }
             _ => {}
@@ -1103,10 +1109,29 @@ pub(crate) fn analyze<'game>(
             label: format!("文字として表示するため '\\{open}' にエスケープ"),
             edit: Some(QuickFixEdit { file: file.clone(), line: line_no, original: current.into(), replacement: escaped }),
         });
+        if let Some(closed) = close_form_delimiter(current, offset, open, |name| {
+            resolve_var_is_str(name, game, &private_declarations, ic_var).is_some()
+                || idents.is_some_and(|idents| idents.get_builtin_method(name).is_some() || idents.has_macro(name))
+        }) {
+            let close = if open == '{' { '}' } else { '%' };
+            // Translation key: '{0}' を補って閉じる
+            quick_fixes.push(QuickFix {
+                kind: QuickFixKind::Syntax,
+                label: format!("'{close}' を補って閉じる"),
+                edit: Some(QuickFixEdit { file: file.clone(), line: line_no, original: current.into(), replacement: closed }),
+            });
+        }
     }
     if let Some(sig) = &signature {
         // Translation key: 「{0}」の引数仕様
         quick_fixes.push(QuickFix { kind: QuickFixKind::Signature, label: format!("「{}」の引数仕様", sig.name), edit: None });
+        quick_fixes.extend(argument_fixes(sig, current, &tokens, source.as_ref().map(|(file, _)| file.as_str()).zip(line),
+            |arg| resolve_var_is_str(arg, game, &private_declarations, ic_var)));
+    }
+    if detail.category == DiagnosticCategory::ControlFlow
+        && let (Some((file, _)), Some(i), Some((start, end, _))) = (&source, index, span)
+    {
+        quick_fixes.extend(control_flow_fixes(message, file, &lines, i, start, end));
     }
     if let Some(ident) = identifiers.first().filter(|ident| matches_primary(ident.name.as_str())) {
         let name = &ident.name;
@@ -1148,6 +1173,271 @@ pub(crate) fn analyze<'game>(
 
     DiagnosticAnalysis { category: detail.category, resolved_file: source.map(|(file, _)| file),
         line, function, identifiers, signature, quick_fixes }
+}
+
+/// Closes an unclosed `%` / `{` right after the expression that follows it, but only when that
+/// expression starts with a known name (`known`), so prose such as `%男の逸物` is never turned into code.
+fn close_form_delimiter(line: &str, offset: usize, open: char, known: impl Fn(&str) -> bool) -> Option<String> {
+    let close = if open == '{' { '}' } else { '%' };
+    let rest = line.get(offset + open.len_utf8()..)?;
+    // An ASCII name ends where non-ASCII text starts (`%CALLNAMEの` → `CALLNAME`); a Japanese name is the
+    // whole identifier run and must itself be known.
+    let run = |text: &str| -> usize {
+        let ascii = text.chars().next().is_some_and(|c| c.is_ascii());
+        text.char_indices().find(|&(_, c)| !identifier_char(c) || (ascii && !c.is_ascii())).map_or(text.len(), |(i, _)| i)
+    };
+    let name_len = run(rest);
+    let name = &rest[..name_len];
+    if !is_identifier(name) || !known(name) {
+        return None;
+    }
+    // `NAME`, `NAME:ARG`, `NAME:ARG:ARG` with ASCII arguments; a non-ASCII argument is ambiguous.
+    let mut end = name_len;
+    while rest[end..].starts_with(':') {
+        let after = &rest[end + 1..];
+        if !after.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        end += 1 + run(after);
+    }
+    let insert_at = offset + open.len_utf8() + end;
+    let mut closed = line.to_owned();
+    closed.insert(insert_at, close);
+    Some(closed)
+}
+
+/// Byte ranges of the top-level arguments of the first call of `name` on `line`, and the `)` offset.
+fn call_arguments(line: &str, tokens: &[Token<'_>], name: &str) -> Option<(Vec<(usize, usize)>, usize)> {
+    let token = tokens.iter().find(|t| t.usage == Usage::Call && t.name.eq_ignore_ascii_case(name))?;
+    let after_name = token.offset + token.name.len();
+    let open = after_name + line[after_name..].find(|c: char| !c.is_whitespace())?;
+    if !line[open..].starts_with('(') {
+        return None;
+    }
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut start = open + 1;
+    let mut index = open + 1;
+    while index < line.len() {
+        let ch = line[index..].chars().next()?;
+        let next = index + ch.len_utf8();
+        match ch {
+            '"' => { index = skip_quoted_string_in(line, next); continue; }
+            '(' | '[' => depth += 1,
+            ')' | ']' if depth > 0 => depth -= 1,
+            ')' => {
+                if !line[start..index].trim().is_empty() || !args.is_empty() {
+                    args.push((start, index));
+                }
+                return Some((args, index));
+            }
+            ',' if depth == 0 => { args.push((start, index)); start = next; }
+            _ => {}
+        }
+        index = next;
+    }
+    None
+}
+
+/// Extra-argument removal and FINDELEMENT array-type hints for an argument-count diagnostic.
+fn argument_fixes(
+    sig: &BuiltinSignature, line: &str, tokens: &[Token<'_>], location: Option<(&str, usize)>,
+    var_is_str: impl Fn(&str) -> Option<bool>,
+) -> Vec<QuickFix> {
+    let mut fixes = Vec::new();
+    let Some((args, close)) = call_arguments(line, tokens, &sig.name) else { return fixes };
+    let is_find = matches!(sig.name.as_str(), "FINDELEMENT" | "FINDLASTELEMENT");
+    let array_is_str = is_find.then(|| args.first().and_then(|&(s, e)| {
+        let arg = line[s..e].trim();
+        is_identifier(arg).then(|| var_is_str(arg)).flatten()
+    })).flatten();
+    let max = match (is_find, array_is_str) {
+        (true, Some(false)) => Some(4),
+        _ => sig.max_args,
+    };
+    if let (Some(max), Some((file, line_no))) = (max, location)
+        && max > 0 && args.len() > max
+    {
+        let keep_end = line[..args[max - 1].1].trim_end().len();
+        let replacement = format!("{}{}", &line[..keep_end], &line[close..]);
+        // Translation key: 余分な引数を削除（{0} 個 → {1} 個）
+        fixes.push(QuickFix {
+            kind: QuickFixKind::Signature,
+            label: format!("余分な引数を削除（{} 個 → {max} 個）", args.len()),
+            edit: Some(QuickFixEdit { file: file.into(), line: line_no, original: line.into(), replacement }),
+        });
+    }
+    if let (Some(is_str), Some(&(s, e))) = (array_is_str, args.get(1)) {
+        let value = line[s..e].trim();
+        let array = line[args[0].0..args[0].1].trim();
+        let numeric = !value.is_empty() && value.trim_start_matches('-').chars().all(|c| c.is_ascii_digit());
+        if !is_str && value.starts_with('"') {
+            // Translation key: 「{0}」は整数配列ですが、検索値が文字列です
+            fixes.push(QuickFix { kind: QuickFixKind::Signature, label: format!("「{array}」は整数配列ですが、検索値が文字列です"), edit: None });
+        } else if is_str && numeric {
+            // Translation key: 「{0}」は文字列配列ですが、検索値が数値です
+            fixes.push(QuickFix { kind: QuickFixKind::Signature, label: format!("「{array}」は文字列配列ですが、検索値が数値です"), edit: None });
+        }
+    }
+    fixes
+}
+
+/// A control-flow diagnostic of the ERB loader (`erb_loader/control_flow.rs`).
+struct ControlFlowMessage<'a> {
+    /// The instruction the diagnostic is reported on.
+    keyword: &'a str,
+    kind: ControlFlowKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlFlowKind {
+    /// "IFに対応するENDIFがありません" (reported on the opener).
+    Unclosed,
+    /// "対応するIFのないENDIFです" (reported on the closer / middle keyword).
+    Orphan,
+    /// "ループ外でBREAKが使用されています", "ELSEの後にELSEIFが置かれています"…
+    Misplaced,
+}
+
+fn control_flow_message(message: &str) -> Option<ControlFlowMessage<'_>> {
+    let message = message.trim();
+    if let Some((opener, rest)) = message.split_once("に対応する")
+        && rest.ends_with("がありません")
+        && is_identifier(opener)
+    {
+        return Some(ControlFlowMessage { keyword: opener, kind: ControlFlowKind::Unclosed });
+    }
+    if let Some(rest) = message.strip_prefix("対応する")
+        && let Some((_, keyword)) = rest.strip_suffix("です").and_then(|r| r.split_once("のない"))
+        && is_identifier(keyword)
+    {
+        return Some(ControlFlowMessage { keyword, kind: ControlFlowKind::Orphan });
+    }
+    let misplaced = message.strip_prefix("ループ外で").and_then(|r| r.strip_suffix("が使用されています"))
+        .or_else(|| ["ELSEの後に", "CASEELSEの後に"].iter()
+            .find_map(|p| message.strip_prefix(p)).and_then(|r| r.strip_suffix("が置かれています")));
+    misplaced.filter(|keyword| is_identifier(keyword))
+        .map(|keyword| ControlFlowMessage { keyword, kind: ControlFlowKind::Misplaced })
+}
+
+const BLOCKS: &[(&str, &str, &[&str])] = &[
+    ("IF", "ENDIF", &["ELSEIF", "ELSE"]),
+    ("SELECTCASE", "ENDSELECT", &["CASE", "CASEELSE"]),
+    ("REPEAT", "REND", &[]),
+    ("FOR", "NEXT", &[]),
+    ("WHILE", "WEND", &[]),
+    ("DO", "LOOP", &[]),
+];
+
+fn block_of_opener(keyword: &str) -> Option<&'static (&'static str, &'static str, &'static [&'static str])> {
+    BLOCKS.iter().find(|(open, _, _)| keyword.eq_ignore_ascii_case(open))
+}
+
+fn block_of_closer(keyword: &str) -> Option<&'static (&'static str, &'static str, &'static [&'static str])> {
+    BLOCKS.iter().find(|(_, close, _)| keyword.eq_ignore_ascii_case(close))
+}
+
+fn line_keyword(line: &str) -> Option<&str> {
+    let code = line.split_once(';').map_or(line, |(code, _)| code);
+    leading_instruction(code).map(|(token, _)| token.name)
+}
+
+fn indent_of(line: &str) -> &str {
+    &line[..line.len() - line.trim_start().len()]
+}
+
+fn indent_width(line: &str) -> usize {
+    indent_of(line).chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
+}
+
+fn is_code_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty() && !trimmed.starts_with(';')
+}
+
+/// Open blocks (`(opener index into BLOCKS, line index)`) just before `until`, scanning `start..until`.
+fn open_blocks(lines: &[&str], start: usize, until: usize) -> Vec<(usize, usize)> {
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for (i, line) in lines.iter().enumerate().take(until).skip(start) {
+        let Some(keyword) = line_keyword(line) else { continue };
+        if let Some(pos) = BLOCKS.iter().position(|(open, _, _)| keyword.eq_ignore_ascii_case(open)) {
+            stack.push((pos, i));
+        } else if let Some(pos) = BLOCKS.iter().position(|(_, close, _)| keyword.eq_ignore_ascii_case(close))
+            && let Some(depth) = stack.iter().rposition(|(open, _)| *open == pos)
+        {
+            stack.truncate(depth);
+        }
+    }
+    stack
+}
+
+fn insert_before(file: &str, lines: &[&str], at: usize, text: String) -> QuickFixEdit {
+    QuickFixEdit { file: file.into(), line: at + 1, original: lines[at].into(), replacement: format!("{text}\n{}", lines[at]) }
+}
+
+/// Fixes for `IF`/`SELECTCASE`/`REPEAT`/`FOR`/`WHILE`/`DO` nesting diagnostics inside `start..end`.
+fn control_flow_fixes(message: &str, file: &str, lines: &[&str], index: usize, start: usize, end: usize) -> Vec<QuickFix> {
+    let mut fixes = Vec::new();
+    let Some(detail) = control_flow_message(message) else { return fixes };
+    match detail.kind {
+        ControlFlowKind::Unclosed => {
+            let Some(&(opener, closer, middles)) = block_of_opener(detail.keyword) else { return fixes };
+            // Translation key: {0}（{1} 行目）のブロックが閉じられていません
+            fixes.push(QuickFix { kind: QuickFixKind::ShowDefinition,
+                label: format!("{opener}（{} 行目）のブロックが閉じられていません", index + 1), edit: None });
+            let base = indent_width(lines[index]);
+            let indent = indent_of(lines[index]).to_owned();
+            let body: Vec<usize> = (index + 1..end).filter(|&i| is_code_line(lines[i])).collect();
+            // Indentation must show the block's extent: at least one deeper line right after the opener.
+            if body.first().is_none_or(|&i| indent_width(lines[i]) <= base) {
+                return fixes;
+            }
+            let dedent = body.iter().copied().find(|&i| indent_width(lines[i]) <= base
+                && !line_keyword(lines[i]).is_some_and(|k| middles.iter().any(|m| k.eq_ignore_ascii_case(m))));
+            match dedent {
+                Some(at) => {
+                    // Translation key: {0} 行目の前に {1} を挿入
+                    fixes.push(QuickFix { kind: QuickFixKind::Syntax, label: format!("{} 行目の前に {closer} を挿入", at + 1),
+                        edit: Some(insert_before(file, lines, at, format!("{indent}{closer}"))) });
+                }
+                None => {
+                    let Some(&last) = body.last() else { return fixes };
+                    // Translation key: 関数の末尾に {0} を挿入
+                    fixes.push(QuickFix { kind: QuickFixKind::Syntax, label: format!("関数の末尾に {closer} を挿入"),
+                        edit: Some(QuickFixEdit { file: file.into(), line: last + 1, original: lines[last].into(),
+                            replacement: format!("{}\n{indent}{closer}", lines[last]) }) });
+                }
+            }
+        }
+        ControlFlowKind::Orphan => {
+            let keyword = detail.keyword;
+            let open = open_blocks(lines, start, index);
+            if let Some(&(pos, open_line)) = open.last() {
+                let (opener, closer, _) = BLOCKS[pos];
+                // Translation key: {0}（{1} 行目）が {2} で閉じられていません
+                fixes.push(QuickFix { kind: QuickFixKind::ShowDefinition,
+                    label: format!("{opener}（{} 行目）が {closer} で閉じられていません", open_line + 1), edit: None });
+                if block_of_closer(keyword).is_some_and(|(_, close, _)| !close.eq_ignore_ascii_case(closer)) {
+                    let indent = indent_of(lines[open_line]).to_owned();
+                    // Translation key: {0} 行目の前に {1} を挿入
+                    fixes.push(QuickFix { kind: QuickFixKind::Syntax, label: format!("{} 行目の前に {closer} を挿入", index + 1),
+                        edit: Some(insert_before(file, lines, index, format!("{indent}{closer}"))) });
+                }
+            } else if block_of_closer(keyword).is_some() {
+                // Translation key: 対応のない {0} の行を削除
+                fixes.push(QuickFix { kind: QuickFixKind::Syntax, label: format!("対応のない {} の行を削除", keyword.to_ascii_uppercase()),
+                    edit: Some(QuickFixEdit { file: file.into(), line: index + 1, original: lines[index].into(), replacement: String::new() }) });
+            }
+        }
+        ControlFlowKind::Misplaced => {
+            if let Some(&(pos, open_line)) = open_blocks(lines, start, index).last() {
+                // Translation key: 直前のブロック: {0}（{1} 行目）
+                fixes.push(QuickFix { kind: QuickFixKind::ShowDefinition,
+                    label: format!("直前のブロック: {}（{} 行目）", BLOCKS[pos].0, open_line + 1), edit: None });
+            }
+        }
+    }
+    fixes
 }
 
 fn function_excerpt(file: &str, lines: &[&str], index: usize, start: usize, end: usize, name: &str) -> FunctionExcerpt {

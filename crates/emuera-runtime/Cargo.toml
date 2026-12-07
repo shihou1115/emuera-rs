@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+smallvec = { workspace = true, features = ["serde"] }
 rustc-hash = { workspace = true }
 emuera-content = { path = "../emuera-content" }
 emuera-console = { path = "../emuera-console" }
@@ -16,4 +17,5 @@ encoding_rs.workspace = true
 flate2 = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true

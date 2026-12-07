@@ -368,6 +368,52 @@ pub fn group_warnings(items: &[WarningInput]) -> Vec<WarningGroup> {
     groups
 }
 
+/// Error envelope of the v0.1.8 commands (`Result<T, IpcError>`). `message.code` equals `code`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcError {
+    /// Stable machine code, e.g. "patch.mismatch". Never localized.
+    pub code: String,
+    /// Localizable message (same shape as the existing `UiMessage`).
+    pub message: UiMessage,
+    /// Optional game-relative file the error is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// True when retrying the same request can succeed without user action (I/O lock, busy).
+    #[serde(default)]
+    pub retryable: bool,
+}
+
+impl IpcError {
+    pub fn new(code: impl Into<String>, params: Vec<String>, fallback_ja: impl Into<String>) -> Self {
+        let code = code.into();
+        Self { message: UiMessage::new(code.clone(), params, fallback_ja), code, file: None, retryable: false }
+    }
+
+    pub fn with_file(mut self, file: impl Into<String>) -> Self {
+        self.file = Some(file.into());
+        self
+    }
+
+    pub fn retryable(mut self) -> Self {
+        self.retryable = true;
+        self
+    }
+}
+
+impl From<String> for IpcError {
+    fn from(error: String) -> Self {
+        Self::new("internal", vec![error.clone()], error)
+    }
+}
+
+impl std::fmt::Display for IpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message.fallback_ja)
+    }
+}
+
+impl std::error::Error for IpcError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

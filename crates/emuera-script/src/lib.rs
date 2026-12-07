@@ -38,7 +38,8 @@ pub use erb_parser::{
 pub use eval::{eval_case_match, eval_expr, eval_int, eval_str, eval_str_form, restructure};
 pub use header::{HeaderFileLoader, HeaderLoadResult};
 pub use ident::{
-    DefinedNameType, IdentifierDictionary, ResolvedVariable, UserMethodParam, UserMethodSignature,
+    DeclarationDiff, DefinedNameType, IdentifierDictionary, ResolvedVariable, UserMethodParam,
+    UserMethodSignature,
 };
 pub use instruction::{ArgKind, FunctionCode, InstructionFlags, InstructionMeta, PrintKind, PrintProps};
 pub use methods::runtime_bridge::{format_chara_brief, format_chara_profile};

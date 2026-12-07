@@ -1,4 +1,4 @@
-use std::{cell::Cell, collections::{HashMap, hash_map::Entry}, fs, ops::Deref, path::{Path, PathBuf}, sync::{Arc, Mutex}};
+use std::{cell::Cell, collections::{HashMap, VecDeque, hash_map::Entry}, fs, ops::Deref, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
 use emuera_core::{Config, DiagnosticSink, EmueraError, ScriptPosition, UseLanguage, WarningLevel, decode_era_bytes};
 use image::RgbaImage;
@@ -315,11 +315,56 @@ fn scale(value: i64, dest: i32, source: i32) -> i32 {
         .clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
 }
 
+// Long mixed-case ASCII names use a scan when the scratch space is insufficient.
+fn normalized<'a>(name: &'a str, scratch: &'a mut [u8; 256]) -> Option<std::borrow::Cow<'a, str>> {
+    if !name.is_ascii() { return Some(name.to_uppercase().into()); }
+    if !name.bytes().any(|c| c.is_ascii_lowercase()) { return Some(name.into()); }
+    let out = scratch.get_mut(..name.len())?;
+    out.copy_from_slice(name.as_bytes());
+    out.make_ascii_uppercase();
+    Some(std::str::from_utf8(out).unwrap().into())
+}
+
+#[derive(Debug)]
+struct EncodedSprite {
+    name: String,
+    revision: u64,
+    mime: &'static str,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+struct SpriteCache {
+    entries: VecDeque<EncodedSprite>,
+    bytes: usize,
+}
+
+impl SpriteCache {
+    fn get(&mut self, name: &str, revision: u64) -> Option<(Vec<u8>, &'static str, bool)> {
+        let i = self.entries.iter().position(|e| e.revision == revision && e.name == name)?;
+        let hit = self.entries.remove(i)?;
+        let result = (hit.bytes.clone(), hit.mime, true);
+        self.entries.push_back(hit);
+        Some(result)
+    }
+
+    fn insert(&mut self, entry: EncodedSprite) {
+        const LIMIT: usize = 64 * 1024 * 1024;
+        if entry.bytes.len() > LIMIT { return; }
+        while self.entries.len() >= 1024 || self.bytes + entry.bytes.len() > LIMIT {
+            self.bytes -= self.entries.pop_front().unwrap().bytes.len();
+        }
+        self.bytes += entry.bytes.len();
+        self.entries.push_back(entry);
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ContentStore {
     const_images: HashMap<String, ConstImageMeta>,
     image_cache: Mutex<ImageCache>,
     sprites: HashMap<String, Sprite>,
+    encoded: SpriteCache,
     graphics: HashMap<i32, GraphicsImage>,
     graphics_epoch: u64,
     asset_revision: u64,
@@ -376,6 +421,11 @@ impl ContentStore {
         (cache.entries.len(), cache.total_bytes)
     }
 
+    fn bump_revision(&mut self) {
+        self.asset_revision = self.asset_revision.wrapping_add(1);
+        self.encoded = SpriteCache::default();
+    }
+
     pub fn asset_revision(&self) -> u64 {
         self.asset_revision
     }
@@ -385,21 +435,27 @@ impl ContentStore {
     }
 
     pub fn graphics_mut(&mut self, id: i32) -> &mut GraphicsImage {
-        self.asset_revision = self.asset_revision.wrapping_add(1);
+        self.bump_revision();
         self.graphics.entry(id).or_insert_with(|| GraphicsImage::with_epoch(id, self.graphics_epoch))
     }
 
     pub fn sprite(&self, name: &str) -> Option<&Sprite> {
-        self.sprites.get(&name.to_uppercase())
+        match normalized(name, &mut [0; 256]) {
+            Some(key) => self.sprites.get(key.as_ref()),
+            None => self.sprites.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v),
+        }
     }
 
     pub fn sprite_mut(&mut self, name: &str) -> Option<&mut Sprite> {
-        self.asset_revision = self.asset_revision.wrapping_add(1);
-        self.sprites.get_mut(&name.to_uppercase())
+        self.bump_revision();
+        match normalized(name, &mut [0; 256]) {
+            Some(key) => self.sprites.get_mut(key.as_ref()),
+            None => self.sprites.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v),
+        }
     }
 
     pub fn insert_sprite(&mut self, name: &str, sprite: Sprite) {
-        self.asset_revision = self.asset_revision.wrapping_add(1);
+        self.bump_revision();
         self.sprites.insert(name.to_uppercase(), sprite);
     }
 
@@ -410,15 +466,22 @@ impl ContentStore {
         self.sprites.retain(|_, s| !include_csv && matches!(s, Sprite::SpriteF(_)));
         let removed = before - self.sprites.len();
         if removed > 0 {
-            self.asset_revision = self.asset_revision.wrapping_add(1);
+            self.bump_revision();
         }
         removed
     }
 
     pub fn sprite_dispose(&mut self, name: &str) -> bool {
-        let removed = self.sprites.remove(&name.to_uppercase()).is_some();
+        let removed = match normalized(name, &mut [0; 256]) {
+            Some(key) => self.sprites.remove(key.as_ref()).is_some(),
+            None => {
+                let before = self.sprites.len();
+                self.sprites.retain(|key, _| !key.eq_ignore_ascii_case(name));
+                before != self.sprites.len()
+            }
+        };
         if removed {
-            self.asset_revision = self.asset_revision.wrapping_add(1);
+            self.bump_revision();
         }
         removed
     }
@@ -451,7 +514,7 @@ impl ContentStore {
     }
 
     pub fn draw_graphics(&mut self, dest_id: i32, src_id: i32, dest: Rect, src: Rect, cm: Option<&ColorMatrix>) {
-        self.asset_revision = self.asset_revision.wrapping_add(1);
+        self.bump_revision();
         if dest_id == src_id {
             if let Some(image) = self.graphics.get_mut(&dest_id) {
                 image.g_draw_self(dest, src, cm);
@@ -462,7 +525,7 @@ impl ContentStore {
     }
 
     pub fn draw_graphics_with_mask(&mut self, dest_id: i32, src_id: i32, mask_id: i32, x: i32, y: i32) {
-        self.asset_revision = self.asset_revision.wrapping_add(1);
+        self.bump_revision();
         // Removing the target gives independent access to the other inputs.
         let Some(mut target) = self.graphics.remove(&dest_id) else { return };
         let original = (dest_id == src_id || dest_id == mask_id).then(|| target.canvas.clone());
@@ -476,7 +539,7 @@ impl ContentStore {
     }
 
     pub fn draw_sprite(&mut self, dest_id: i32, name: &str, dest: Rect, cm: Option<&ColorMatrix>, now_ms: u64) {
-        self.asset_revision = self.asset_revision.wrapping_add(1);
+        self.bump_revision();
         // Take the target out so the source bitmap can be borrowed instead of cloned (a sheet
         // image is often megabytes and games draw dozens of sprites per screen).
         let Some(mut target) = self.graphics.remove(&dest_id) else { return };
@@ -507,6 +570,44 @@ impl ContentStore {
         self.sprite_png(name, now_ms)
     }
 
+    pub fn render_sprite_asset(&mut self, name: &str, now_ms: u64) -> Option<(Vec<u8>, &'static str, bool)> {
+        let key = name.to_uppercase();
+        if let Some(hit) = self.encoded.get(&key, self.asset_revision) { return Some(hit); }
+        let Sprite::SpriteF(sprite) = self.sprites.get(&key)? else {
+            return Some((self.sprite_png(name, now_ms)?, "image/png", false));
+        };
+        let raw = self.whole_file_asset(sprite);
+        let (bytes, mime) = match raw {
+            Some(asset) => asset,
+            None => (self.sprite_png(name, now_ms)?, "image/png"),
+        };
+        self.encoded.insert(EncodedSprite { name: key, revision: self.asset_revision, mime, bytes: bytes.clone() });
+        Some((bytes, mime, true))
+    }
+
+    fn whole_file_asset(&self, sprite: &SpriteF) -> Option<(Vec<u8>, &'static str)> {
+        let meta = self.const_images.get(&sprite.parent)?;
+        let full = Rect::new(0, 0, meta.width as i32, meta.height as i32);
+        if sprite.src_rect != full || sprite.dest_base_size != (full.w, full.h) {
+            return None;
+        }
+        let ext = meta.path.extension()?.to_str()?;
+        let (mime, format, animation) = if ext.eq_ignore_ascii_case("png") {
+            ("image/png", image::ImageFormat::Png, b"acTL")
+        } else if ext.eq_ignore_ascii_case("webp") {
+            ("image/webp", image::ImageFormat::WebP, b"ANIM")
+        } else { return None };
+        let data = fs::read(&meta.path).ok()?;
+        if image::guess_format(&data).ok()? != format || data.windows(4).any(|w| w == animation) { return None; }
+        let pixels = image::load_from_memory_with_format(&data, format).ok()?.to_rgba8();
+        let cached = self.image_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&sprite.parent);
+        // Compositing onto transparent black clears hidden RGB at alpha zero.
+        if pixels.dimensions() != (meta.width, meta.height)
+            || pixels.pixels().any(|p| p[3] == 0 && p.0 != [0; 4])
+            || cached.is_some_and(|bitmap| *bitmap != pixels) { return None; }
+        Some((data, mime))
+    }
+
     pub(crate) fn sprite_png(&self, name: &str, now_ms: u64) -> Option<Vec<u8>> {
         let sprite = self.sprite(name)?;
         let (w, h) = self.sprite_size(name)?;
@@ -535,7 +636,7 @@ impl ContentStore {
     }
 
     pub fn unload_graphic_list(&mut self) {
-        self.asset_revision = self.asset_revision.wrapping_add(1);
+        self.bump_revision();
         self.graphics_epoch = self.graphics.values().map(|image| image.epoch)
             .fold(self.graphics_epoch, u64::max) + 1;
         self.graphics.clear();
@@ -742,6 +843,42 @@ fn csv_paths(dir: &Path, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
 #[cfg(test)]
 mod cache_budget_tests {
     use super::*;
+
+    #[test]
+    fn lookup_matches_unicode_uppercase_for_all_accessors() {
+        for name in ["", "sprite", "sPrItE", "\u{ff41}", "\u{df}", "s\u{df}a", &"aB".repeat(300)] {
+            let mut store = ContentStore::default();
+            store.insert_sprite(name, Sprite::SpriteAnime(SpriteAnime::new(3, 4)));
+            for query in [name.to_owned(), name.to_lowercase(), name.to_uppercase(), format!("{name}!")] {
+                let expected = store.sprites.get(&query.to_uppercase()).map(Sprite::size);
+                assert_eq!(store.sprite(&query).map(Sprite::size), expected);
+                assert_eq!(store.sprite_mut(&query).map(|s| s.size()), expected);
+                assert_eq!(store.sprite_dispose(&query), expected.is_some());
+                store.insert_sprite(name, Sprite::SpriteAnime(SpriteAnime::new(3, 4)));
+            }
+        }
+    }
+
+    #[test]
+    fn encoded_lru_enforces_both_limits_and_drops_stale_revisions() {
+        let mut store = ContentStore::default();
+        let entry = |name: String, size| EncodedSprite { name, revision: 0, mime: "image/png", bytes: vec![0; size] };
+        for i in 0..1024 { store.encoded.insert(entry(i.to_string(), 1)); }
+        assert!(store.encoded.get("0", 0).is_some());
+        store.encoded.insert(entry("extra".into(), 1));
+        assert!(store.encoded.get("1", 0).is_none());
+        assert!(store.encoded.get("0", 1).is_none());
+        store.encoded.insert(entry("large".into(), 64 * 1024 * 1024));
+        assert_eq!(store.encoded.entries.len(), 1);
+        store.graphics_mut(1);
+        assert_eq!(store.encoded.bytes, 0);
+        store.encoded.insert(entry("again".into(), 1));
+        store.unload_graphic_list();
+        assert!(store.encoded.entries.is_empty());
+        store.encoded.insert(entry("again".into(), 1));
+        store.unload_contents();
+        assert!(store.encoded.entries.is_empty());
+    }
 
     #[test]
     fn lowering_budget_evicts_lru_and_oversized_images_are_not_retained() {

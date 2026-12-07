@@ -339,3 +339,27 @@ fn draw_text_outlined_strokes_pen_colour_around_fill_deterministically() {
     let solid = plain.enumerate_pixels().find(|(_, _, p)| p[3] == 255).expect("a solid glyph pixel");
     assert_eq!(a.get_pixel(solid.0, solid.1).0, [255, 255, 255, 255]);
 }
+
+#[test]
+fn whole_file_assets_match_rendered_pixels_and_crops_use_png() {
+    let dir = TestDir::new();
+    let root = dir.0.join("resources");
+    fs::create_dir(&root).unwrap();
+    let pixels = RgbaImage::from_fn(3, 1, |x, _| match x {
+        0 => Rgba([0; 4]), 1 => Rgba([19, 92, 13, 71]), _ => Rgba([7, 8, 9, 255]),
+    });
+    for (ext, mime) in [("png", "image/png"), ("webp", "image/webp")] {
+        let file = root.join(format!("sheet.{ext}"));
+        pixels.save(&file).unwrap();
+        fs::write(root.join("sheet.csv"), format!("full,sheet.{ext}\ncrop,sheet.{ext},1,0,1,1")).unwrap();
+        let mut store = ContentStore::default();
+        store.load_contents(&dir.0, &Config::default(), &mut DiagnosticSink::default()).unwrap();
+        let asset = store.render_sprite_asset("full", 0).unwrap();
+        assert_eq!(asset, (fs::read(file).unwrap(), mime, true));
+        assert_eq!(image::load_from_memory(&asset.0).unwrap().to_rgba8(), read_png(store.sprite_png("FULL", 0).unwrap()));
+        assert_eq!(asset, store.render_sprite_asset("Full", 22).unwrap());
+        let crop = store.render_sprite_asset("crop", 0).unwrap();
+        assert_eq!(crop.1, "image/png");
+        assert_eq!(read_png(crop.0).dimensions(), (1, 1));
+    }
+}

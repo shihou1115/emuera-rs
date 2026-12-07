@@ -567,13 +567,7 @@ function refreshLineSprite(img, ctx, tick = img.dataset.spriteTick) {
 /** Rows per `.line-chunk` block (see createLineRenderer). */
 export const LINE_CHUNK_ROWS = 256;
 
-/**
- * Keeps the console rows in the DOM, grouped into `.line-chunk` blocks of LINE_CHUNK_ROWS rows.
- * With a large history (MaxLog 50000) a flat list makes every print re-run layout over all rows
- * (dropping the oldest row moves every sibling): ~20-40 ms per frame at 50000 rows. Chunks keep
- * that to a few hundred boxes. No CSS containment is used, so sprites and <div>s that overflow
- * their row still draw over the following rows.
- */
+/** Keep row identity across updates while detaching distant chunks from layout. */
 export function createLineRenderer(container, baseCtx) {
   let lastCtxKey = "";
   let lastLines = null;
@@ -613,8 +607,132 @@ export function createLineRenderer(container, baseCtx) {
       img.removeAttribute?.("src");
     }
   };
+  const doc = container.ownerDocument;
+  const owners = new WeakMap();
+  const chunkNodes = new WeakMap();
+  let chunkObserver;
+  let dragging = false;
+  const observeRow = (row) => {
+    if (!spriteObserver) return;
+    for (const img of spritesIn(row)) {
+      img.dataset.spriteHidden = "1";
+      observed.add(img);
+      spriteObserver.observe(img);
+    }
+  };
+  const restore = (c) => {
+    if (!c?.heights) return;
+    const before = c.el.getBoundingClientRect();
+    const top = viewport?.getBoundingClientRect().top;
+    let anchorIndex = 0;
+    let anchorTop = before.top;
+    if (before.bottom <= top) {
+      anchorIndex = c.n;
+      anchorTop = before.bottom;
+    } else if (before.top < top) {
+      while (anchorIndex < c.n - 1 && anchorTop + c.heights[anchorIndex] <= top) {
+        anchorTop += c.heights[anchorIndex++];
+      }
+    }
+    c.el.style.height = "";
+    c.el.className = "line-chunk";
+    c.el.replaceChildren(...c.members);
+    c.heights = null;
+    for (const row of c.members) observeRow(row);
+    if (viewport && before.top < top) {
+      const after = anchorIndex === c.n ? c.el.getBoundingClientRect().bottom
+        : c.members[anchorIndex].getBoundingClientRect().top;
+      viewport.scrollTop += after - anchorTop;
+    }
+  };
+  const selected = (c) => {
+    const selection = doc.getSelection?.();
+    if (selection?.containsNode(c.el, true)) return true;
+    for (let i = 0; i < (selection?.rangeCount ?? 0); i++) {
+      if (selection.getRangeAt(i).intersectsNode(c.el)) return true;
+    }
+    return false;
+  };
+  const hide = (c) => {
+    if (c.heights || dragging || c === chunks.at(-1) || c === chunks.at(-2) || selected(c)
+        || c.el.contains(doc.activeElement) || c.el.querySelector(".btn:hover, button:hover, .search-current")) return;
+    const height = c.el.getBoundingClientRect().height;
+    if (!height) return;
+    c.heights = c.members.map(row => row.getBoundingClientRect().height);
+    for (const row of c.members) releaseRow(row);
+    c.el.style.height = height + "px";
+    c.el.className = "line-chunk line-chunk-virtual";
+    c.el.replaceChildren();
+  };
+  const restoreSelection = () => {
+    for (const c of chunks) if (c.heights && selected(c)) restore(c);
+  };
+  doc?.addEventListener?.("selectionchange", restoreSelection);
+  doc?.addEventListener?.("copy", restoreSelection, true);
+  doc?.addEventListener?.("pointerdown", () => { dragging = true; });
+  const endDrag = () => {
+    if (dragging && chunks.length > 2) watchChunks();
+    dragging = false;
+  };
+  doc?.addEventListener?.("pointerup", endDrag);
+  doc?.addEventListener?.("pointercancel", endDrag);
+  const viewport = container.closest?.("#console-viewport");
+  const watchChunks = () => {
+    chunkObserver?.disconnect();
+    if (!Observer || chunks.length < 3) return;
+    const height = viewport?.clientHeight || doc.defaultView.innerHeight || 1;
+    chunkObserver = new Observer(entries => {
+      for (const entry of entries) {
+        const c = chunkNodes.get(entry.target);
+        if (!c) continue;
+        if (entry.isIntersecting) restore(c);
+        else hide(c);
+      }
+    }, { root: viewport ?? null, rootMargin: (2 * height) + "px 0px" });
+    for (const c of chunks) chunkObserver.observe(c.el);
+  };
+  const Resize = doc?.defaultView?.ResizeObserver;
+  let layoutKey;
+  const invalidate = () => {
+    const view = doc.defaultView;
+    const css = view.getComputedStyle(container);
+    const key = [container.clientWidth, viewport?.clientHeight, view.devicePixelRatio, css.font, css.lineHeight].join("|");
+    if (layoutKey === key) return;
+    layoutKey = key;
+    // Keep estimates until a chunk comes near the viewport and regains natural layout.
+    watchChunks();
+  };
+  if (Resize) {
+    const resize = new Resize(invalidate);
+    resize.observe(container);
+    if (viewport) resize.observe(viewport);
+    doc.fonts?.addEventListener("loadingdone", watchChunks);
+    doc.defaultView.addEventListener?.("resize", invalidate);
+  }
+  const revealRow = (indexOrElement) => {
+    const row = typeof indexOrElement === "number" ? rows[indexOrElement] : indexOrElement;
+    restore(owners.get(row));
+    return row;
+  };
+  const discard = (c) => {
+    chunkObserver?.unobserve(c.el);
+    chunkNodes.delete(c.el);
+    container.removeChild(c.el);
+  };
+  const trimChunk = (c, start, count) => {
+    const removed = c.members.splice(start, count);
+    if (c.heights) {
+      c.heights.splice(start, count);
+      c.el.style.height = c.heights.reduce((sum, height) => sum + height, 0) + "px";
+    } else {
+      for (const row of removed) c.el.removeChild(row);
+    }
+    c.n -= count;
+  };
   const reset = () => {
     for (const row of rows) releaseRow(row);
+    chunkObserver?.disconnect();
+    for (const c of chunks) chunkNodes.delete(c.el);
     container.replaceChildren();
     rows = [];
     rowLines = [];
@@ -627,11 +745,12 @@ export function createLineRenderer(container, baseCtx) {
     while (k < count) {
       const c = chunks[removedChunks];
       if (c.n <= count - k) {
-        container.removeChild(c.el);
+        discard(c);
         k += c.n;
         removedChunks++;
       } else {
-        for (; k < count; k++, c.n--) c.el.removeChild(rows[k]);
+        trimChunk(c, 0, count - k);
+        k = count;
       }
     }
     chunks.splice(0, removedChunks);
@@ -644,8 +763,9 @@ export function createLineRenderer(container, baseCtx) {
     for (let i = stop; i < rows.length; i++) releaseRow(rows[i]);
     while (k > stop && chunks.length) {
       const c = chunks[chunks.length - 1];
-      if (c.n <= k - stop) { container.removeChild(c.el); k -= c.n; chunks.pop(); continue; }
-      for (; k > stop; c.n--) c.el.removeChild(rows[--k]);
+      if (c.n <= k - stop) { discard(c); k -= c.n; chunks.pop(); continue; }
+      trimChunk(c, c.n - (k - stop), k - stop);
+      k = stop;
     }
     rows.length = stop;
     rowLines.length = stop;
@@ -653,19 +773,23 @@ export function createLineRenderer(container, baseCtx) {
   const push = (el, doc, line) => {
     let c = chunks[chunks.length - 1];
     if (!c || c.n >= LINE_CHUNK_ROWS) {
-      c = { el: doc.createElement("div"), n: 0 };
+      c = { el: doc.createElement("div"), n: 0, members: [] };
       c.el.className = "line-chunk";
       container.appendChild(c.el);
       chunks.push(c);
-    }
-    c.el.appendChild(el);
-    if (spriteObserver) {
-      for (const img of spritesIn(el)) {
-        img.dataset.spriteHidden = "1";
-        observed.add(img);
-        spriteObserver.observe(img);
+      chunkNodes.set(c.el, c);
+      if (chunks.length === 3) watchChunks();
+      else chunkObserver?.observe(c.el);
+      if (chunkObserver && chunks.length > 3) {
+        const older = chunks.at(-3).el;
+        chunkObserver.unobserve(older);
+        chunkObserver.observe(older);
       }
     }
+    c.el.appendChild(el);
+    observeRow(el);
+    owners.set(el, c);
+    c.members.push(el);
     c.n++;
     rows.push(el);
     rowLines.push(line);
@@ -674,6 +798,9 @@ export function createLineRenderer(container, baseCtx) {
   return {
     /** Row elements, oldest first (read-only). */
     rows: () => rows,
+    revealRow,
+    rowCount: () => rows.length,
+    rowText: index => rowLines[index] ? linePlainText(rowLines[index]) : "",
     render(lines, ctxPatch = {}) {
       const ctx = { ...baseCtx, ...ctxPatch, deferLineSprites: Boolean(spriteObserver) };
       spriteCtx = ctx;
@@ -695,6 +822,7 @@ export function createLineRenderer(container, baseCtx) {
       let i = 0;
       while (i < rowLines.length && i < lines.length && rowLines[i] === lines[i]) i++;
       if (rowLines.length > i) dropBack(rowLines.length - i);
+      for (const c of chunks.slice(-2)) restore(c);
       const doc = ctx.doc ?? container.ownerDocument;
       for (let j = i; j < lines.length; j++) {
         const l = lines[j];
@@ -718,7 +846,7 @@ export function createLineRenderer(container, baseCtx) {
       const view = ctx.viewportRect?.();
       if (!view) { for (const row of rows) refresh(row); return; }
       for (let k = rows.length - 1; k >= 0; k--) {
-        const r = rows[k].getBoundingClientRect();
+        const r = revealRow(k).getBoundingClientRect();
         if (r.bottom < view.top) break;
         if (r.top <= view.bottom) refresh(rows[k]);
       }

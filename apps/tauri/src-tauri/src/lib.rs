@@ -1,11 +1,16 @@
 pub mod ai;
 pub mod commands;
 pub mod diag_analysis;
+pub mod diag_batch;
 pub mod diag_patch;
+pub mod editor_open;
+pub mod erb_reload;
+pub mod patch_apply;
 pub mod sidecar;
 pub mod recent;
 pub mod session;
 pub mod ui_error;
+pub mod ui_state;
 pub mod updater;
 
 use commands::*;
@@ -393,6 +398,7 @@ pub fn run() {
         .manage(UiState::default())
         .manage(ai::AiHub::default())
         .manage(updater::UpdaterState::default())
+        .manage(ui_state::UiStateStore::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -424,14 +430,22 @@ pub fn run() {
                     _ => Color(32, 32, 32, 255),
                 };
                 let _ = window.set_background_color(Some(bg));
+                // v0.1.8 E: restore the saved window geometry (clamped to the connected monitors).
+                if let Ok(dir) = handle.path().app_data_dir() {
+                    ui_state::restore_main_window(&window, &app.state::<ui_state::UiStateStore>(), dir);
+                }
             }
             Ok(())
         })
+        .on_window_event(ui_state::on_window_event)
         .on_menu_event(|app, event| {
             let _ = app.emit(MENU_EVENT, event.id().0.clone());
         })
         .register_asynchronous_uri_scheme_protocol("emuera", |ctx, request, responder| {
-            let path = request.uri().path().to_owned();
+            let path = request
+                .uri()
+                .path_and_query()
+                .map_or_else(|| request.uri().path().to_owned(), |pq| pq.as_str().to_owned());
             let raw_path = path.split('?').next().unwrap_or_default();
             if let Some(id) = raw_path.strip_prefix("/comfy/") {
                 let valid = !id.is_empty()
@@ -522,6 +536,14 @@ pub fn run() {
             summarize_warnings,
             analyze_diagnostic,
             explain_diagnostic,
+            patch_apply::preview_diagnostic_patch,
+            patch_apply::apply_diagnostic_patch,
+            patch_apply::undo_diagnostic_patch,
+            patch_apply::list_patch_history,
+            diag_batch::analyze_diagnostics_batch,
+            editor_open::get_editor_settings,
+            editor_open::save_editor_settings,
+            editor_open::open_source_location,
             suggest_debug_watches,
             analyze_debug_trace,
             filter_choices,
@@ -554,6 +576,8 @@ pub fn run() {
             apply_update,
             cancel_update,
             open_release_page,
+            ui_state::get_ui_state,
+            ui_state::save_ui_state,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Emuera");

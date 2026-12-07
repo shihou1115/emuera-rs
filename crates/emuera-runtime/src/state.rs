@@ -141,19 +141,18 @@ pub enum ResolvedRefTarget {
 pub struct PrivateSlot {
     pub is_str: bool,
     pub lengths: Vec<usize>,
-    pub ints: Vec<i64>,
-    pub strs: Vec<Option<String>>,
+    pub ints: smallvec::SmallVec<[i64; 1]>,
+    pub strs: smallvec::SmallVec<[Option<String>; 1]>,
 }
 
 impl PrivateSlot {
     pub fn new(is_str: bool, lengths: Vec<usize>) -> Self {
-        let total: usize = lengths.iter().product::<usize>().max(1);
-        let total = if lengths.is_empty() { 1 } else { total };
+        let total = lengths.iter().product::<usize>().max(1);
         Self {
             is_str,
+            ints: smallvec::SmallVec::from_elem(0, if is_str { 0 } else { total }),
+            strs: smallvec::SmallVec::from_elem(None, if is_str { total } else { 0 }),
             lengths,
-            ints: if is_str { Vec::new() } else { vec![0; total] },
-            strs: if is_str { vec![None; total] } else { Vec::new() },
         }
     }
 
@@ -348,7 +347,7 @@ pub struct CallFrame {
     /// Dynamic privates of `current_label`, indexed like its `private_vars`.
     pub privates: PrivateSlots,
     /// One slot per parameter; `Some` for `REF` parameters.
-    pub ref_args: Vec<Option<ResolvedRefTarget>>,
+    pub ref_args: smallvec::SmallVec<[Option<ResolvedRefTarget>; 4]>,
     /// Bound `REF` variables inside this frame keyed by normalized variable name.
     pub ref_binds: rustc_hash::FxHashMap<String, Option<ResolvedRefTarget>>,
     pub loops: Vec<LoopRuntimeState>,
@@ -376,7 +375,7 @@ impl CallFrame {
             event: None,
             local_key: local_key.into(),
             privates: Default::default(),
-            ref_args: Vec::new(),
+            ref_args: smallvec::SmallVec::new(),
             ref_binds: Default::default(),
             loops: Vec::new(),
             loop_states: Default::default(),

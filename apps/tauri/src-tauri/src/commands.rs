@@ -337,16 +337,20 @@ pub async fn reboot_game(window: Window, host: State<'_, SessionHost>) -> Sessio
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn reload_erb(window: Window, host: State<'_, SessionHost>) -> SessionResult<SessionSnapshot> {
-    let (snap, seq, geom) = host.call(move |s| {
-        let snap = s.reload_erb();
-        Ok((snap, s.load_seq(), s.window_geometry()))
+pub async fn reload_erb(window: Window, host: State<'_, SessionHost>, mode: Option<crate::erb_reload::ReloadErbMode>) -> SessionResult<crate::erb_reload::ReloadErbResult> {
+    let (result, seq, geom) = host.call(move |s| {
+        let result = s.reload_erb_with(mode.unwrap_or_default());
+        Ok((result, s.load_seq(), s.window_geometry()))
     })?;
-    if let Some(geom) = geom {
+    // A differential reload keeps the window as the player left it.
+    if result.report.outcome == crate::erb_reload::ReloadOutcome::FullReboot
+        && let Some(geom) = geom
+    {
         host.applied_window_seq.store(seq, Ordering::SeqCst);
         apply_window_geometry(&window, &geom);
     }
-    Ok(snap)
+    let _ = window.emit("erb-reloaded", &result.report);
+    Ok(result)
 }
 
 #[tauri::command(rename_all = "snake_case")]
