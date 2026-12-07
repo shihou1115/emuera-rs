@@ -21,7 +21,7 @@
 
 ### テスト・CI ゲート・`v0.2.0` 安定版ドキュメント同期
 - **新規テスト**: 1,200 ターン連続＋セーブ／ロード＋`CLEARLINE` ソークテスト、破損セーブ・不正バイト列・深い式ネストの境界テスト（`stability_soak_v019`）、ERB パッチ適用→Undo→差分リロード連続サイクル結合テスト（`stability_v019_integration`）を追加しました
-- **`emuera-console` プロファイル**: `--synthetic-large` プロファイルを確認し、既存実装がすでに効率的で出力完全互換を最優先すべきと判断したため変更は見送りました
+- **`emuera-console` プロファイル・ベンチマーク検証**: `--synthetic-large` プロファイルを確認し、既存実装がすでに効率的で出力完全互換を最優先すべきと判断したため変更は見送りました。計測比較（`--synthetic-large` 合計中央値 `51.58 ms → 49.88 ms`、`examples/llm-demo` `6.09 ms → 5.47 ms`）は `docs/BENCHMARK_V0_1_9.md` に記録しています
 - **CI ゲート追加**: `.github/workflows/ci.yml` に `package-release.py check-version` とダミーバイナリによる Windows/Linux パッケージング dry-run 検証を追加しました
 - **ドキュメント同期**: `README.md` / `README.ja.md` / `docs/ARCHITECTURE.md` / `docs/LLM_GUIDE.md` / `docs/EM_EE_COMPAT_PLAN.md`（互換性マトリクス・既知の制限追加）を同期し、`docs/STABILITY_CHECKLIST_V0_2_0.md` を新規作成しました
 
