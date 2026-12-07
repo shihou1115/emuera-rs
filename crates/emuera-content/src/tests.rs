@@ -494,11 +494,24 @@ fn verify_path_rejects_linked_intermediate_directories() {
         eprintln!("skipping directory link assertions: OS denied link creation");
         return;
     }
+    // Rust's std reports name-surrogate reparse points (symlinks and NTFS junctions) as symlinks,
+    // and those stay unconditionally refused. Non-surrogate reparse points such as OneDrive's
+    // IO_REPARSE_TAG_CLOUD are not, and are allowed only when the canonical root check applies.
+    let in_link_is_symlink = fs::symlink_metadata(root_dir.join("in_link")).unwrap().file_type().is_symlink();
     for canonical in [None, Some(fs::canonicalize(&root_dir).unwrap())] {
+        let has_canonical = canonical.is_some();
         let root = ResourceRoot { dir: root_dir.clone(), canonical };
         assert!(root.verify_path(&root_dir.join("real").join("a.png")).is_some());
-        assert_eq!(root.verify_path(&root_dir.join("out_link").join("a.png")), None);
-        assert_eq!(root.verify_path(&root_dir.join("in_link").join("a.png")), None);
+        // A link leading outside `resources/` is always refused.
+        assert_eq!(root.verify_path(&root_dir.join("out_link").join("a.png")), None, "canonical={has_canonical}");
+        let inner = root.verify_path(&root_dir.join("in_link").join("a.png"));
+        if has_canonical && !in_link_is_symlink {
+            // A non-symlink reparse point whose canonical target stays inside `resources/` is
+            // allowed (OneDrive cloud-reparse compatibility).
+            assert!(inner.is_some_and(|p| p.starts_with(fs::canonicalize(&root_dir).unwrap())));
+        } else {
+            assert_eq!(inner, None, "canonical={has_canonical} symlink={in_link_is_symlink}");
+        }
     }
 }
 

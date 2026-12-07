@@ -917,10 +917,16 @@ impl ResourceRoot {
             }
             #[cfg(windows)]
             {
-                // Junctions / other reparse points are not reported as symlinks.
+                // Windows 11 OneDrive Files On-Demand sets FILE_ATTRIBUTE_REPARSE_POINT
+                // (IO_REPARSE_TAG_CLOUD) on ordinary synced files and folders, so rejecting every
+                // reparse point would break games stored in OneDrive. When the root could be
+                // canonicalized, `fs::canonicalize(&cur)` below resolves any NTFS junction and the
+                // `canon.starts_with(root)` check blocks escapes outside `resources/`. Without a
+                // canonical root (e.g. a RAM-disk fallback) reject reparse points conservatively so
+                // junctions cannot be followed.
                 use std::os::windows::fs::MetadataExt;
                 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                if self.canonical.is_none() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                     return None;
                 }
             }

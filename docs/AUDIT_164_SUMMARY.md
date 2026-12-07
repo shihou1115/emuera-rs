@@ -53,3 +53,13 @@
 | 7 | P2 | `apps/tauri/src-tauri/src/recent.rs` | `\?\UNC\server\share\…`（`UNC` は大小無視）を `\server\share\…` と同じキーへ正規化。 | `\?\UNC\Server\Share\Game`・`\?\unc\Server\Share//Game/` |
 
 **検証結果（本修正後）**: `cargo clippy --workspace --all-targets -- -D warnings` 警告 0 / `cargo test --workspace` 737 passed・0 failed・3 ignored / `real_game_read_only_title_smoke` 1 passed（実ゲーム読み込み） / フロントエンド `node --test` 207 passed・0 failed。
+
+---
+
+## OneDrive 互換調整と `v0.1.10` 版数準備
+
+- **`ResourceRoot::verify_path` の調整**（`crates/emuera-content/src/resources.rs`）: Windows 11 の OneDrive ファイル オンデマンドは通常の同期ファイル／フォルダにも `FILE_ATTRIBUTE_REPARSE_POINT`（`IO_REPARSE_TAG_CLOUD`）を付与するため、`0x400` による一律拒否を `self.canonical.is_none()`（RAM ディスク等で root を正規化できない fallback）の場合に限定しました。`canonical` が `Some(root)` の場合は `fs::canonicalize` 後の `starts_with(root)` で `resources/` 外への脱出を防ぎます。`is_symlink()` による拒否は無条件のまま維持しており、Rust std はシンボリックリンクと NTFS ジャンクション（name-surrogate リパースポイント）を `is_symlink() == true` と報告するため、ジャンクションは `resources/` 内を指す場合も含め引き続き拒否されます（クラウドタグは name-surrogate ではないため影響を受けません）。
+- **テスト更新**: `verify_path_rejects_linked_intermediate_directories` は `out_link`（`resources/` 外を指すリンク）を `canonical: None` / `Some` の両方で拒否することを確認し、`in_link`（`resources/real` を指すリンク）は `canonical: None` では拒否、`Some` ではシンボリックリンク扱いでない非 surrogate リパースポイントの場合のみ許可（正規化後パスが `resources/` 内）と判定します。`image_dir_swapped_for_link_after_load_is_not_followed` は変更なしで通過します。
+- **版数**: `Cargo.toml` の `[workspace.package].version` と `apps/tauri/src-tauri/tauri.conf.json` を `0.1.10` へ更新し、`docs/RELEASE_NOTES_V0_1_10.md` を追加しました。
+
+**検証結果（`v0.1.10` 準備後）**: `cargo clippy --workspace --all-targets -- -D warnings` 警告 0 / `cargo test --workspace` 737 passed・0 failed・3 ignored（44 テストバイナリ） / `real_game_read_only_title_smoke` 1 passed / フロントエンド `node --test` 207 passed・0 failed / `python scripts/package-release.py check-version --tag v0.1.10` 成功（`v0.1.10`）。
