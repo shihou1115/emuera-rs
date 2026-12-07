@@ -78,7 +78,7 @@ export function llmStatusView(st) {
 
 export function createAiPanel({
   doc, win, $, invoke, viewport, viewportBox, input, getState, plainLog, focusInput, toast, guarded,
-  onOpenImageTab, onSnapshotChange,
+  onOpenImageTab, onSnapshotChange, subscribeDanbooru,
 }) {
   const llmChip = $("llm-chip");
   // LLM の接続状態 (ステータスバー)。有効時だけ表示し、1 分ごとと設定保存時・ゲーム読み込み時に確認する。
@@ -151,8 +151,8 @@ export function createAiPanel({
 
   function openLlmSettings(section) {
     return guarded(() => showLlmDialog({
-      doc, invoke, section,
-      translateNames: (args) => invokeAi("danbooru_translate_names", args),
+      doc, invoke, section, subscribeDanbooru,
+      translateNames: (args, opts) => invokeAi("danbooru_translate_names", args, opts),
       onSaved: (config) => { panel.onLlmConfigSaved(config); toast("LLM 接続設定を保存しました", 3000); },
       onError: (e) => toast(String(e), 10000),
     }));
@@ -227,7 +227,8 @@ export function createAiPanel({
     const { output, automatic, onData, onError } = options;
     cancelAi(channel);
     const reqConfigGen = configGeneration;
-    const request = { id: nextRequestId(feature ?? command), feature, output, abort: new AbortController() };
+    const startEpoch = currentEpoch();
+    const request = { id: nextRequestId(feature ?? command), feature, output, abort: new AbortController(), epoch: startEpoch };
     aiRequests.set(channel, request);
     if (output) output.textContent = "";
     aiStatus("実行中");
@@ -235,7 +236,11 @@ export function createAiPanel({
     try {
       const result = await invokeAi(command, args, { signal: request.abort.signal, id: request.id, automatic, request });
       if (request.abort.signal.aborted || reqConfigGen !== configGeneration) return;
-      if (!result || result.cancelled || (request.epoch != null && request.epoch !== request.epoch)) {
+      const nowEpoch = currentEpoch();
+      const epochMismatch = (request.epoch != null && nowEpoch != null && request.epoch !== nowEpoch)
+        || (result?.epoch != null && request.epoch != null && result.epoch !== request.epoch)
+        || (result?.epoch != null && nowEpoch != null && result.epoch !== nowEpoch);
+      if (!result || result.cancelled || epochMismatch) {
         statusMessage = "中断しました";
         if (output) output.textContent = statusMessage;
         return;

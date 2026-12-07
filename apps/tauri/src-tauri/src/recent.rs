@@ -1,7 +1,11 @@
 //! Recently played games (launcher list) and game-folder resolution for drag & drop.
 //! Pure functions over a JSON file so they can be tested without Tauri.
 
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,12 +29,44 @@ pub struct RecentGameView {
     pub exists: bool,
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+fn normalize_path_key(path: &Path, windows: bool) -> String {
+    let mut s = path.to_string_lossy().into_owned();
+    if windows {
+        s = s.replace('/', "\\");
+        if let Some(rest) = s.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            s = rest.to_owned();
+        }
+        let is_unc = s.starts_with(r"\\");
+        let mut collapsed = String::with_capacity(s.len());
+        let mut prev_sep = false;
+        for (idx, ch) in s.chars().enumerate() {
+            if ch == '\\' {
+                if !prev_sep || (is_unc && idx == 1) {
+                    collapsed.push(ch);
+                }
+                prev_sep = true;
+            } else {
+                collapsed.push(ch);
+                prev_sep = false;
+            }
+        }
+        s = collapsed;
+        while s.ends_with('\\') && s.len() > 1 && !(s.len() == 3 && s.as_bytes()[1] == b':') {
+            s.pop();
+        }
+        s.to_lowercase()
     } else {
-        a == b
+        while s.ends_with('/') && s.len() > 1 {
+            s.pop();
+        }
+        s
     }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    normalize_path_key(a, cfg!(windows)) == normalize_path_key(b, cfg!(windows))
 }
 
 pub fn load(file: &Path) -> Vec<RecentGame> {
@@ -41,11 +77,25 @@ pub fn load(file: &Path) -> Vec<RecentGame> {
 }
 
 pub fn save(file: &Path, list: &[RecentGame]) -> Result<(), String> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
-    fs::write(file, json).map_err(|e| e.to_string())
+    let file_name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| RECENT_FILE_NAME.to_owned());
+    let temp = file.with_file_name(format!(
+        "{file_name}-{}-{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = fs::write(&temp, &json).and_then(|()| fs::rename(&temp, file));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|e| e.to_string())
 }
 
 /// Moves (or inserts) `path` to the front, newest first, capped at [`MAX_RECENT`].
@@ -129,6 +179,20 @@ mod tests {
 
     fn entry(path: &str, t: u64) -> RecentGame {
         RecentGame { path: PathBuf::from(path), title: path.into(), last_played: t }
+    }
+
+    #[test]
+    fn path_keys_normalize_separators_verbatim_prefix_and_trailing_slashes() {
+        let key = |p: &str| normalize_path_key(Path::new(p), true);
+        assert_eq!(key(r"C:\Games\Era\"), key("c:/games//era"));
+        assert_eq!(key(r"\\?\C:\Games\Era"), key(r"C:\Games\Era"));
+        assert_eq!(key(r"C:\"), r"c:\");
+        assert_eq!(key(r"\\server\share\x"), r"\\server\share\x");
+        assert_ne!(key(r"C:\Games\Era"), key(r"C:\Games\Era2"));
+        let unix = |p: &str| normalize_path_key(Path::new(p), false);
+        assert_eq!(unix("/games/era/"), "/games/era");
+        assert_eq!(unix("/"), "/");
+        assert_ne!(unix("/Games/Era"), unix("/games/era"));
     }
 
     #[test]

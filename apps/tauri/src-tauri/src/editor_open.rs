@@ -12,6 +12,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
@@ -28,8 +29,11 @@ const SETTINGS_FILE: &str = "editor.json";
 
 /// Program stems that are shells or script hosts (checked case-insensitively, before and after PATH resolution).
 pub const SHELL_DENY_LIST: &[&str] = &[
-    "cmd", "powershell", "pwsh", "sh", "bash", "zsh", "fish", "dash", "wscript", "cscript", "mshta",
-    "rundll32", "regsvr32", "osascript", "env", "start", "xargs",
+    "cmd", "powershell", "powershell_ise", "pwsh", "sh", "bash", "zsh", "fish", "dash", "csh",
+    "tcsh", "ksh", "mksh", "busybox", "wsl", "conhost", "wscript", "cscript", "mshta", "rundll32",
+    "regsvr32", "osascript", "env", "start", "xargs", "python", "python2", "python3", "pythonw",
+    "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "luajit", "awk", "gawk",
+    "nawk", "mawk", "sed", "tclsh", "wish",
 ];
 /// Characters rejected in arguments to `.cmd` / `.bat` programs.
 pub const BATCH_METACHARACTERS: &[char] = &['"', '%', '!', '^', '&', '|', '<', '>', '\r', '\n'];
@@ -224,16 +228,39 @@ fn shell_forbidden(program: &str) -> IpcError {
         format!("シェルやスクリプト実行環境はエディタとして指定できません: {program}"))
 }
 
-/// Rejects shells and script hosts by file stem (case-insensitive).
-pub fn check_program_allowed(program: &Path) -> Result<(), IpcError> {
+fn is_denied_stem(stem: &str) -> bool {
+    if SHELL_DENY_LIST.contains(&stem) {
+        return true;
+    }
+    const VERSIONED_PREFIXES: &[&str] = &["python", "pythonw", "perl", "ruby", "php", "lua", "node"];
+    VERSIONED_PREFIXES.iter().any(|prefix| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+    })
+}
+
+fn check_single_path_allowed(program: &Path, report_as: &str) -> Result<(), IpcError> {
     let raw = program.to_string_lossy();
     let basename = raw.rsplit(['/', '\\']).next().unwrap_or(raw.as_ref());
+    let lower_base = basename.to_ascii_lowercase();
     let stem = Path::new(basename)
         .file_stem()
         .map(|s| s.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    if SHELL_DENY_LIST.contains(&stem.as_str()) {
-        return Err(shell_forbidden(&raw));
+    if is_denied_stem(&stem) || is_denied_stem(&lower_base) {
+        return Err(shell_forbidden(report_as));
+    }
+    Ok(())
+}
+
+/// Rejects shells and script hosts by file stem (case-insensitive), including symlink targets.
+pub fn check_program_allowed(program: &Path) -> Result<(), IpcError> {
+    let raw = program.to_string_lossy();
+    check_single_path_allowed(program, &raw)?;
+    if let Ok(canonical) = fs::canonicalize(program)
+        && canonical != program
+    {
+        check_single_path_allowed(&canonical, &raw)?;
     }
     Ok(())
 }
@@ -318,7 +345,11 @@ pub fn validate_template(template: &str) -> Result<ParsedTemplate, IpcError> {
     check_program_allowed(Path::new(&parsed.program))?;
     let resolved = resolve_program(&parsed.program).ok_or_else(|| program_not_found(&parsed.program))?;
     check_program_allowed(&resolved)?;
-    if is_batch_program(&resolved) {
+    let canonical = fs::canonicalize(&resolved).ok();
+    if let Some(canon) = canonical.as_deref() {
+        check_program_allowed(canon)?;
+    }
+    if is_batch_program(&resolved) || canonical.as_deref().is_some_and(is_batch_program) {
         check_batch_args(parsed.literal_text())?;
     }
     Ok(parsed)
@@ -404,6 +435,10 @@ pub fn open_location(
     check_program_allowed(Path::new(&parsed.program))?;
     let program = resolve_program(&parsed.program).ok_or_else(|| program_not_found(&parsed.program))?;
     check_program_allowed(&program)?;
+    let canonical = fs::canonicalize(&program).ok();
+    if let Some(canon) = canonical.as_deref() {
+        check_program_allowed(canon)?;
+    }
     let values = Substitutions {
         file: path.to_string_lossy().into_owned(),
         line: request.line.filter(|l| *l > 0).unwrap_or(1),
@@ -411,7 +446,7 @@ pub fn open_location(
         dir: path.parent().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
     };
     let args = parsed.expand(&values);
-    if is_batch_program(&program) {
+    if is_batch_program(&program) || canonical.as_deref().is_some_and(is_batch_program) {
         check_batch_args(args.iter().map(String::as_str))?;
     }
     launcher.launch(&program, &args, game_dir).map_err(spawn_failed)?;
@@ -438,7 +473,12 @@ pub fn store_settings(app_data_dir: &Path, settings: &EditorSettings) -> Result<
     let normalized = EditorSettings { command_template: template };
     let bytes = serde_json::to_vec_pretty(&normalized).map_err(|e| IpcError::from(e.to_string()))?;
     fs::create_dir_all(app_data_dir).map_err(|e| IpcError::from(e.to_string()))?;
-    let temp = app_data_dir.join(format!("{SETTINGS_FILE}-{}.tmp", std::process::id()));
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let temp = app_data_dir.join(format!(
+        "{SETTINGS_FILE}-{}-{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     fs::write(&temp, &bytes)
         .and_then(|()| fs::rename(&temp, app_data_dir.join(SETTINGS_FILE)))
         .map_err(|e| {
@@ -467,5 +507,5 @@ pub async fn open_source_location(
     app: AppHandle, host: State<'_, SessionHost>, request: OpenSourceLocationRequest,
 ) -> Result<OpenSourceLocationResult, IpcError> {
     let settings = load_settings(&app_data(&app)?);
-    host.call(move |session| Ok(open_location(session, &settings, &request, &mut SystemLauncher))).map_err(IpcError::from)?
+    host.call_await(move |session| Ok(open_location(session, &settings, &request, &mut SystemLauncher))).await.map_err(IpcError::from)?
 }

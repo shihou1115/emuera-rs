@@ -129,6 +129,11 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       clientDivObserver.observe(row);
     }
   };
+  const untrackClientDiv = (row) => {
+    if (!clientDivRows.has(row)) return;
+    clientDivRows.delete(row);
+    clientDivObserver?.unobserve(row);
+  };
   let composing = false;
   let lastLength = 0;
   let renderer = null;
@@ -141,6 +146,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   let launcherOverlay = false; // launcher opened from the menu while a game is loaded
   let recentFetched = false;
   let loading = false;
+  let openingGame = false;
   let menuKey = "";
   let zoom = 1;
   let zoomTimer = null;
@@ -187,6 +193,10 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
 
   asyncCancelButton.addEventListener("click", () => ctrl.cancelAsync());
 
+  const subscribeDanbooru = (fn) => {
+    danbooruProgressListeners.add(fn);
+    return () => danbooruProgressListeners.delete(fn);
+  };
   let comfyPanel;
   aiPanel = createAiPanel({
     doc,
@@ -201,6 +211,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     focusInput,
     toast,
     guarded,
+    subscribeDanbooru,
     onOpenImageTab: () => comfyPanel.refreshImages(),
     onSnapshotChange: (state) => {
       resetSemanticSearch();
@@ -324,6 +335,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       },
       onTooltip: (text, e, on) => showTooltip(text, e.clientX, e.clientY, on, "button"),
       trackClientDiv,
+      untrackClientDiv,
       viewportRect: () => viewport.getBoundingClientRect?.() ?? null,
     };
     if (!renderer) renderer = createLineRenderer(lines, ctx);
@@ -378,7 +390,9 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     }
     if (c.htmlIsland !== lastIsland) {
       lastIsland = c.htmlIsland;
-      renderHtmlIsland(doc, $("html-island"), c.htmlIsland ?? [], ctx);
+      const islandEl = $("html-island");
+      for (const child of [...(islandEl?.children ?? [])]) untrackClientDiv(child);
+      renderHtmlIsland(doc, islandEl, c.htmlIsland ?? [], ctx);
     }
     // MOVETEXTBOX applies only while INPUT / INPUTS waits; afterwards the box returns.
     const place = c.textBoxPlace;
@@ -680,7 +694,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   $("search-mode-ai").addEventListener("click", () => setSearchMode(true));
   $("search-run-ai").addEventListener("click", runSemanticSearch);
   searchBar.addEventListener("keydown", (e) => {
-    if (semanticSearch && e.key === "Escape" && !e.isComposing) { e.stopPropagation(); closeSearch(); }
+    if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); e.stopPropagation(); closeSearch(); }
   });
   searchInput.addEventListener("input", () => semanticSearch ? resetSemanticSearch() : runSearch());
   searchInput.addEventListener("keydown", (e) => {
@@ -729,25 +743,31 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
 
   // ---------- opening games
   async function openGame(path, { confirmed = false } = {}) {
-    await guarded(async () => {
-      if (!path) {
-        path = await invoke("pick_game_dir", {});
-        if (!path) return;
-      }
-      const running = !!ctrl.state.snapshot?.loaded && !ctrl.state.quit;
-      if (running && !confirmed && !confirmUi("現在のゲームを終了して開きますか？")) return;
-      loading = true;
-      showLauncher(true);
-      try {
-        const snap = await ctrl.loadGame(path);
-        if (snap?.loaded) launcherOverlay = false;
-      } finally {
-        loading = false;
-        render("state");
-      }
-      await macros.refresh();
-      focusInput();
-    });
+    if (openingGame || loading) return;
+    openingGame = true;
+    try {
+      await guarded(async () => {
+        if (!path) {
+          path = await invoke("pick_game_dir", {});
+          if (!path) return;
+        }
+        const running = !!ctrl.state.snapshot?.loaded && !ctrl.state.quit;
+        if (running && !confirmed && !confirmUi("現在のゲームを終了して開きますか？")) return;
+        loading = true;
+        showLauncher(true);
+        try {
+          const snap = await ctrl.loadGame(path);
+          if (snap?.loaded) launcherOverlay = false;
+        } finally {
+          loading = false;
+          render("state");
+        }
+        await macros.refresh();
+        focusInput();
+      });
+    } finally {
+      openingGame = false;
+    }
   }
   $("open-btn").addEventListener("click", () => openGame());
   $("load-btn").addEventListener("click", () => { const v = $("path-input").value.trim(); if (v) openGame(v); });
@@ -810,10 +830,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       onError: (e) => toast(String(e), 10000),
     }),
     macro: () => showMacroDialog({ doc, macros, invokeAi: aiPanel.invokeAi, onError: (e) => toast(String(e)) }),
-    llm: () => guarded(() => showLlmDialog({ doc, invoke, translateNames: (args) => aiPanel.invokeAi("danbooru_translate_names", args), subscribeDanbooru: (fn) => {
-      danbooruProgressListeners.add(fn);
-      return () => danbooruProgressListeners.delete(fn);
-    }, onSaved: (config) => {
+    llm: () => guarded(() => showLlmDialog({ doc, invoke, translateNames: (args, opts) => aiPanel.invokeAi("danbooru_translate_names", args, opts), subscribeDanbooru, onSaved: (config) => {
       aiPanel.onLlmConfigSaved(config);
       toast("LLM 接続設定を保存しました", 3000);
     }, onError: (e) => toast(String(e), 10000) })),
@@ -898,7 +915,12 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     });
     if (action) {
       e.preventDefault();
-      if (action.type === "fill") { input.value = action.text; input.setSelectionRange(input.value.length, input.value.length); }
+      if (action.type === "fill") {
+        input.value = action.text;
+        input.setSelectionRange(input.value.length, input.value.length);
+        lastLength = input.value.length;
+        ctrl.updateHostInput({ text_box: input.value });
+      }
       else if (action.type === "save") { macros.setMacro(action.fkey, action.text).catch((err) => toast(String(err))); }
       else if (action.type === "group") { macros.setActiveGroup(action.group); toast(`マクログループ ${action.group}`, 3000); }
       else if (action.type === "clipboard") actions.cliplog();
@@ -913,13 +935,19 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       if (p) { input.value = ""; lastLength = 0; p.catch(() => {}); }
     } else if (e.key === "Escape") {
       e.preventDefault();
+      if (ctrl.state.pending_async) return;
       ctrl.state.mesSkip = true;
       const p = ctrl.onEnter(input.value, { isComposing: false, mesSkip: true });
-      if (p) { input.value = ""; p.catch(() => {}); }
+      if (p) { input.value = ""; lastLength = 0; p.catch(() => {}); }
     } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       e.preventDefault();
       const r = ctrl.state.history.movePrev(e.key === "ArrowUp" ? -1 : 1);
-      if (r) { input.value = r.text; if (r.selectAll) input.select(); }
+      if (r) {
+        input.value = r.text;
+        lastLength = input.value.length;
+        ctrl.updateHostInput({ text_box: input.value });
+        if (r.selectAll) input.select();
+      }
     }
   });
   input.addEventListener("keyup", () => ctrl.state.mesSkip && (ctrl.state.mesSkip = false));

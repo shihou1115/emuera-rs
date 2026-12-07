@@ -417,6 +417,7 @@ export const EN = {
     "Running a large local LLM and an embedding model on one GPU at once can run out of VRAM.",
   "ローカル限定設定により外部通信をブロックしました": "Blocked a remote connection (local-only setting)",
   "外部サービスへの送信確認": "Send to a remote service?",
+  "送信先 {0}": "Destination: {0}",
   "外部サービスに送信されます。送信内容と接続先を確認してください。": "This will be sent to a remote service. Check the content and the destination.",
   "外部送信の確認が必要です": "Sending needs your confirmation",
   "今回のみ送信する": "Send this time only",

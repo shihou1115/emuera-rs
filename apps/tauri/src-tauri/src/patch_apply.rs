@@ -1160,6 +1160,11 @@ pub fn apply_patch(session: &mut AppSession, store: &PatchStore, request: &Apply
     if let Some(stored) = journal.entries.iter_mut().find(|e| e.id == id) {
         stored.state = PatchEntryState::Applied;
     }
+    if let Err(error) = store.save_journal(&game_dir, &journal) {
+        restore(&prepared, prepared.len());
+        set_state(store, &game_dir, &mut journal, &id, PatchEntryState::RolledBack);
+        return Err(io_error(None, &error));
+    }
     store.prune(&game_dir, &mut journal, &id);
     let _ = store.save_journal(&game_dir, &journal);
     let revision = session.note_sources_written(prepared.iter().map(|f| f.relative.clone()));
@@ -1220,7 +1225,12 @@ pub fn undo_patch(session: &mut AppSession, store: &PatchStore, request: &UndoPa
     if let Some(stored) = journal.entries.iter_mut().find(|e| e.id == entry.id) {
         *stored = updated.clone();
     }
-    let _ = store.save_journal(&game_dir, &journal);
+    if let Err(error) = store.save_journal(&game_dir, &journal) {
+        for (path, _, current, _) in files.iter().rev() {
+            let _ = replace_file(path, current);
+        }
+        return Err(io_error(None, &error));
+    }
     let revision = session.note_sources_written(entry.files.iter().map(|f| f.file.clone()));
     Ok(UndoPatchResult {
         suggested_reload_mode: suggested_mode(entry.files.iter().map(|f| f.file.as_str())),
@@ -1253,25 +1263,25 @@ fn app_store(app: &AppHandle) -> Result<PatchStore, IpcError> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preview_diagnostic_patch(host: State<'_, SessionHost>, request: PatchPreviewRequest) -> Result<PatchPreview, IpcError> {
-    host.call(move |session| Ok(preview_patch(session, &request))).map_err(IpcError::from)?
+    host.call_await(move |session| Ok(preview_patch(session, &request))).await.map_err(IpcError::from)?
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn apply_diagnostic_patch(app: AppHandle, host: State<'_, SessionHost>, request: ApplyPatchRequest) -> Result<ApplyPatchResult, IpcError> {
     let store = app_store(&app)?;
-    host.call(move |session| Ok(apply_patch(session, &store, &request))).map_err(IpcError::from)?
+    host.call_await(move |session| Ok(apply_patch(session, &store, &request))).await.map_err(IpcError::from)?
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn undo_diagnostic_patch(app: AppHandle, host: State<'_, SessionHost>, request: UndoPatchRequest) -> Result<UndoPatchResult, IpcError> {
     let store = app_store(&app)?;
-    host.call(move |session| Ok(undo_patch(session, &store, &request))).map_err(IpcError::from)?
+    host.call_await(move |session| Ok(undo_patch(session, &store, &request))).await.map_err(IpcError::from)?
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn list_patch_history(app: AppHandle, host: State<'_, SessionHost>, limit: Option<u32>) -> Result<PatchHistory, IpcError> {
     let store = app_store(&app)?;
-    host.call(move |session| Ok(patch_history(session, &store, limit))).map_err(IpcError::from)?
+    host.call_await(move |session| Ok(patch_history(session, &store, limit))).await.map_err(IpcError::from)?
 }
 
 #[cfg(test)]

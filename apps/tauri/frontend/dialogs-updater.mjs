@@ -103,6 +103,7 @@ export function showUpdateDialog({
   let unsub = null;
   const m = openModal(doc, "アップデートを確認", {
     wide: true,
+    canClose: () => !model.locked,
     onClose: () => {
       unsub?.();
       unsub = null;

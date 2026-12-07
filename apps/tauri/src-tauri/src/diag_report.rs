@@ -135,22 +135,77 @@ pub fn redact_diagnostic_text(text: &str, secrets: &[&str]) -> String {
     redact_diagnostic_text_with_home(text, secrets, home.as_deref())
 }
 
+/// Redacts explicit secrets, URL credentials (`scheme://user:pass@host`), `Bearer <token>`, and
+/// common API key prefixes without touching unrelated local paths.
+pub(crate) fn redact_credentials(text: &str, secrets: &[&str]) -> String {
+    let out = redact_secrets(text, secrets);
+    let out = redact_url_credentials(&out);
+    let out = redact_bearer(&out);
+    redact_api_keys(&out)
+}
+
 fn redact_diagnostic_text_with_home(text: &str, secrets: &[&str], home: Option<&str>) -> String {
     let mut out = redact_secrets(text, secrets);
     if let Some(home) = home {
         out = redact_home_prefix(&out, home);
     }
+    out = redact_url_credentials(&out);
     out = redact_bearer(&out);
-    out = redact_sk_keys(&out);
+    out = redact_api_keys(&out);
     redact_user_home(&out)
+}
+
+fn is_path_like_secret(secret: &str) -> bool {
+    secret.contains('/')
+        || secret.contains('\\')
+        || (secret.len() >= 2
+            && secret.as_bytes()[0].is_ascii_alphabetic()
+            && secret.as_bytes()[1] == b':')
+}
+
+fn replace_ascii_case_insensitive(text: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() || needle.len() > text.len() {
+        return text.to_owned();
+    }
+    let bytes = text.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let nlen = needle_bytes.len();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i + nlen <= bytes.len() {
+        if text.is_char_boundary(i)
+            && text.is_char_boundary(i + nlen)
+            && bytes[i..i + nlen].eq_ignore_ascii_case(needle_bytes)
+        {
+            out.push_str(&text[copied..i]);
+            out.push_str(replacement);
+            i += nlen;
+            copied = i;
+        } else {
+            i += 1;
+        }
+    }
+    if copied == 0 {
+        return text.to_owned();
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 fn redact_secrets(text: &str, secrets: &[&str]) -> String {
     let mut needles: Vec<String> = Vec::new();
     for secret in secrets.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        for variant in [secret.to_owned(), secret.replace('\\', "/"), secret.replace('/', "\\")] {
-            if !needles.contains(&variant) {
-                needles.push(variant);
+        let trimmed_sep = secret.trim_end_matches(['/', '\\']);
+        let bases: [&str; 2] = [secret, trimmed_sep];
+        for base in bases {
+            if base.is_empty() {
+                continue;
+            }
+            for variant in [base.to_owned(), base.replace('\\', "/"), base.replace('/', "\\")] {
+                if !needles.contains(&variant) {
+                    needles.push(variant);
+                }
             }
         }
     }
@@ -158,10 +213,55 @@ fn redact_secrets(text: &str, secrets: &[&str]) -> String {
     needles.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let mut out = text.to_owned();
     for needle in &needles {
-        if out.contains(needle.as_str()) {
+        if is_path_like_secret(needle) {
+            out = replace_ascii_case_insensitive(&out, needle.as_str(), REDACTED);
+        } else if out.contains(needle.as_str()) {
             out = out.replace(needle.as_str(), REDACTED);
         }
     }
+    out
+}
+
+fn redact_url_credentials(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        if &bytes[i..i + 3] == b"://" {
+            let auth_start = i + 3;
+            let mut j = auth_start;
+            let mut last_at = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                if b == b'@' {
+                    last_at = Some(j);
+                } else if b.is_ascii_whitespace()
+                    || matches!(b, b'/' | b'?' | b'#' | b'"' | b'\'' | b')' | b']' | b'>' | b'}')
+                {
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(at_pos) = last_at
+                && at_pos > auth_start
+                && &text[auth_start..at_pos] != REDACTED
+            {
+                out.push_str(&text[copied..auth_start]);
+                out.push_str(REDACTED);
+                copied = at_pos;
+                i = at_pos + 1;
+                continue;
+            }
+            i = auth_start;
+            continue;
+        }
+        i += 1;
+    }
+    if copied == 0 {
+        return text.to_owned();
+    }
+    out.push_str(&text[copied..]);
     out
 }
 
@@ -200,19 +300,44 @@ fn redact_bearer(text: &str) -> String {
     out
 }
 
-fn redact_sk_keys(text: &str) -> String {
+const API_KEY_PREFIXES: &[(&[u8], usize)] = &[
+    (b"sk-", MIN_SK_KEY_CHARS),
+    (b"AIza", 16),
+    (b"gsk_", 12),
+    (b"xai-", 12),
+    (b"hf_", 12),
+    (b"github_pat_", 16),
+    (b"ghp_", 16),
+    (b"gho_", 16),
+    (b"ghu_", 16),
+    (b"ghs_", 16),
+    (b"ghr_", 16),
+    (b"AKIA", 12),
+    (b"r8_", 12),
+    (b"csk-", 12),
+    (b"tvly-", 12),
+];
+
+fn redact_api_keys(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     let mut i = 0;
-    while i + 3 <= bytes.len() {
+    while i < bytes.len() {
         let boundary = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'-');
-        if boundary && &bytes[i..i + 3] == b"sk-" {
-            let mut j = i + 3;
+        let matched = if boundary {
+            API_KEY_PREFIXES.iter().find(|&&(prefix, _)| {
+                i + prefix.len() <= bytes.len() && &bytes[i..i + prefix.len()] == prefix
+            })
+        } else {
+            None
+        };
+        if let Some(&(prefix, min_rest)) = matched {
+            let mut j = i + prefix.len();
             while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-') {
                 j += 1;
             }
-            if j - (i + 3) >= MIN_SK_KEY_CHARS {
+            if j - (i + prefix.len()) >= min_rest {
                 out.push_str(&text[copied..i]);
                 out.push_str(REDACTED);
                 copied = j;
@@ -587,6 +712,42 @@ mod tests {
         assert_eq!(redact_diagnostic_text("abcdef", &["abc", "abcdef"]), REDACTED);
         // Idempotent.
         assert_eq!(redact_diagnostic_text(&out, &[]), out);
+    }
+
+    #[test]
+    fn url_credentials_and_extra_api_key_prefixes() {
+        assert_eq!(
+            redact_diagnostic_text("GET https://bob:pa55@api.example.com/v1 failed", &[]),
+            "GET https://<REDACTED>@api.example.com/v1 failed"
+        );
+        assert_eq!(redact_diagnostic_text("http://localhost:8188/prompt", &[]), "http://localhost:8188/prompt");
+        assert_eq!(redact_diagnostic_text("mail me@example.com", &[]), "mail me@example.com");
+        assert_eq!(redact_diagnostic_text("key ghp_0123456789abcdefXYZ end", &[]), "key <REDACTED> end");
+        assert_eq!(redact_diagnostic_text("AIzaSyA0123456789abcdefgh", &[]), REDACTED);
+        assert_eq!(redact_diagnostic_text("gsk_short", &[]), "gsk_short");
+        // Idempotent.
+        let once = redact_diagnostic_text("https://u:p@h/x", &[]);
+        assert_eq!(redact_diagnostic_text(&once, &[]), once);
+        // The credentials-only variant leaves local paths alone.
+        assert_eq!(
+            redact_credentials("C:/Users/alice/x https://u:p@h Bearer abc key=XyZ-secret", &["XyZ-secret"]),
+            "C:/Users/alice/x https://<REDACTED>@h Bearer <REDACTED> key=<REDACTED>"
+        );
+    }
+
+    #[test]
+    fn path_secrets_match_case_insensitively_and_without_trailing_separator() {
+        let out = redact_diagnostic_text(r"open d:\games\myera\ERB\a.erb", &[r"D:\Games\MyEra\"]);
+        assert_eq!(out, r"open <REDACTED>ERB\a.erb");
+        let out = redact_diagnostic_text(r"open d:\games\myera", &[r"D:\Games\MyEra\"]);
+        assert_eq!(out, "open <REDACTED>");
+        // v0.1.9 invariant: explicit secrets nested in the home dir are redacted before the home prefix.
+        let out = redact_diagnostic_text_with_home(
+            "/home/runner/work/game_dir_secret/erb",
+            &["/home/runner/work/game_dir_secret"],
+            Some("/home/runner"),
+        );
+        assert_eq!(out, "<REDACTED>/erb");
     }
 
     #[test]

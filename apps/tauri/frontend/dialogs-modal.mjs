@@ -13,13 +13,13 @@ export function el(doc, tag, props = {}, ...kids) {
   return e;
 }
 
-export function openModal(doc, title, { wide = false, onClose } = {}) {
+export function openModal(doc, title, { wide = false, onClose, canClose } = {}) {
   const overlay = el(doc, "div", { class: "modal-overlay" });
   const box = el(doc, "div", { class: "modal" + (wide ? " wide" : ""), role: "dialog", "aria-modal": "true" });
   const head = el(doc, "div", { class: "modal-head" }, el(doc, "span", { text: title }));
   const body = el(doc, "div", { class: "modal-body" });
   const foot = el(doc, "div", { class: "modal-foot" });
-  const close = () => { onClose?.(); overlay.remove(); };
+  const close = () => { if (canClose && !canClose()) return; onClose?.(); overlay.remove(); };
   head.appendChild(el(doc, "button", { class: "x", type: "button", text: "×", onclick: close, "aria-label": "閉じる" }));
   box.append(head, body, foot);
   overlay.appendChild(box);

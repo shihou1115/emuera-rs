@@ -696,13 +696,32 @@ pub struct AiHub {
     comfy_temp_dirs: Mutex<(Option<PathBuf>, Option<PathBuf>)>,
     /// `<app data>/comfy_appearance`: per-variant character appearance tags.
     appearance_dir: Mutex<Option<PathBuf>>,
+    /// Serialises read-modify-write of per-variant character appearance books.
+    appearance_lock: Mutex<()>,
     /// Serialises read-modify-write of the Danbooru dictionary.
     danbooru_lock: Mutex<()>,
     /// Cancel flag of the running bulk Danbooru prefetch, if one runs.
     danbooru_prefetch: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    /// In-flight `(request_id, epoch)` scopes pre-approved for combined auto-prompt + ComfyUI runs.
+    auto_comfyui_approved: Mutex<HashSet<(String, u64)>>,
     circuit: Mutex<CircuitState>,
     /// Recent `.llm_mem.json` warnings taken from the game process (newest last).
     runtime_warnings: Mutex<VecDeque<UiMessage>>,
+}
+
+pub(crate) struct AutoComfyUiApprovalGuard<'a> {
+    hub: &'a AiHub,
+    key: (String, u64),
+}
+
+impl Drop for AutoComfyUiApprovalGuard<'_> {
+    fn drop(&mut self) {
+        self.hub
+            .auto_comfyui_approved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
 }
 
 #[derive(Default)]
@@ -881,6 +900,15 @@ impl AiHub {
             SendDecision::BlockedRemote { .. } => return Err(RemoteSendDenied::Blocked),
             SendDecision::NeedsConfirmation { endpoint, preview } => (endpoint, preview),
         };
+        if matches!(request.0, "generate_scene_prompt" | "comfyui_generate")
+            && self
+                .auto_comfyui_approved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&(request.1.to_owned(), request.2))
+        {
+            return Ok(());
+        }
         let endpoint = tauri::Url::parse(&endpoint).map_or(endpoint, |url| url.to_string());
         let binding = self.confirmation_hasher.hash_one((
             request, &endpoint, &preview, payload_binding, model, api_key,
@@ -948,6 +976,94 @@ impl AiHub {
         )
     }
 
+    /// Authorizes a combined `auto_prompt` + ComfyUI generation flow with a single confirmation
+    /// token when ComfyUI (with or without LLM) requires remote confirmation, preventing token
+    /// conflict and infinite approval loops between the two remote steps.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn authorize_auto_comfyui(
+        &self,
+        llm_cfg: &LlmConfig,
+        comfy_cfg: &ComfyUiConfig,
+        request_id: &str,
+        epoch: u64,
+        instruction: Option<&str>,
+        req: &ComfyGenerateRequest,
+        approval: RemoteApproval<'_>,
+    ) -> Result<Option<AutoComfyUiApprovalGuard<'_>>, RemoteSendDenied> {
+        let profile = llm_cfg
+            .profile_override("structured_json")
+            .is_some()
+            .then_some("structured_json");
+        let resolved_llm = llm_cfg.resolve_profile(profile);
+        let llm_decision = evaluate_send_policy(&resolved_llm, false, "");
+        let comfy_decision = evaluate_comfyui_send_policy(comfy_cfg, false, "");
+        if matches!(llm_decision, SendDecision::BlockedRemote { .. })
+            || matches!(comfy_decision, SendDecision::BlockedRemote { .. })
+        {
+            return Err(RemoteSendDenied::Blocked);
+        }
+        let SendDecision::NeedsConfirmation { endpoint: comfy_endpoint, .. } = comfy_decision else {
+            return Ok(None);
+        };
+        let secrets = [
+            llm_cfg.api_key.as_str(),
+            resolved_llm.api_key.as_str(),
+            comfy_cfg.api_key.as_str(),
+        ];
+        let comfy_ep_redacted = crate::diag_report::redact_credentials(&comfy_endpoint, &secrets);
+        let (combined_endpoint, preview) = match llm_decision {
+            SendDecision::NeedsConfirmation { endpoint: llm_endpoint, .. } => {
+                let llm_ep_redacted = crate::diag_report::redact_credentials(&llm_endpoint, &secrets);
+                (
+                    format!("{llm_ep_redacted} → {comfy_ep_redacted}"),
+                    format!(
+                        "場面ログからプロンプトを生成し、ComfyUI で画像を生成します。\nLLM: {llm_ep_redacted}\nComfyUI: {comfy_ep_redacted}"
+                    ),
+                )
+            }
+            _ => (
+                comfy_ep_redacted.clone(),
+                format!(
+                    "場面ログからプロンプトを生成し、ComfyUI で画像を生成します。\nComfyUI: {comfy_ep_redacted}"
+                ),
+            ),
+        };
+        let binding = json!([
+            instruction.unwrap_or_default(),
+            req.negative,
+            req.width,
+            req.height,
+            req.steps,
+            req.cfg,
+            req.seed,
+            resolved_llm.base_url,
+            resolved_llm.model,
+            comfy_cfg.base_url,
+            comfy_cfg.checkpoint,
+            comfy_cfg.workflow_json,
+        ])
+        .to_string();
+        let combined_model = format!("{}|{}", resolved_llm.model, comfy_cfg.checkpoint);
+        let combined_key = format!("{}|{}", resolved_llm.api_key, comfy_cfg.api_key);
+        self.authorize_decision(
+            SendDecision::NeedsConfirmation {
+                endpoint: combined_endpoint,
+                preview,
+            },
+            ("generate_comfyui_image_auto", request_id, epoch),
+            approval,
+            &binding,
+            &combined_model,
+            &combined_key,
+        )?;
+        let key = (request_id.to_owned(), epoch);
+        self.auto_comfyui_approved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone());
+        Ok(Some(AutoComfyUiApprovalGuard { hub: self, key }))
+    }
+
     pub fn get_comfy_image(&self, id: &str) -> Option<(Vec<u8>, String)> {
         self.comfy_images.lock().unwrap_or_else(|e| e.into_inner()).get(id)
     }
@@ -975,6 +1091,7 @@ impl AiHub {
 
     /// The saved appearance tags for `variant`; unreadable or missing files read as empty.
     pub fn appearance_book(&self, variant: &str) -> emuera_llm::AppearanceBook {
+        let _guard = self.appearance_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.appearance_path(variant)
             .and_then(|path| emuera_llm::AppearanceBook::load(&path).ok())
             .unwrap_or_default()
@@ -982,6 +1099,7 @@ impl AiHub {
 
     /// Saves one character's tags (empty removes them) and returns the cleaned tags.
     pub fn save_appearance(&self, variant: &str, name: &str, tags: &str) -> Result<String, String> {
+        let _guard = self.appearance_lock.lock().unwrap_or_else(|e| e.into_inner());
         let path = self.appearance_path(variant).ok_or("外見タグの保存先が設定されていません。")?;
         let mut book = emuera_llm::AppearanceBook::load(&path)
             .map_err(|e| format!("外見タグのファイルを読み込めません ({}): {e}", path.display()))?;
@@ -1449,7 +1567,8 @@ impl AiHub {
             Ok(client) => client.with_remote_confirmation(),
             Err(error) => {
                 outcome.error_detail = Some(classify_comfy_error_detail(&error));
-                return outcome.fail(error.to_string());
+                let redacted = crate::diag_report::redact_credentials(&error.to_string(), &[config.api_key.as_str()]);
+                return outcome.fail(redacted);
             }
         };
         let secrets = [config.api_key.as_str()];
