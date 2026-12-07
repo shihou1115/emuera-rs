@@ -123,19 +123,23 @@ fn redact_home_prefix(text: &str, home: &str) -> String {
 
 /// Removes secrets from diagnostic text:
 ///
-/// 1. the current OS user home directory (`USERPROFILE` / `HOME`, including names with spaces)
+/// 1. every non-empty entry of `secrets` (also with `\` and `/` swapped, so a game directory —
+///    even inside the OS home folder — is caught whole in either spelling) becomes `<REDACTED>`;
+/// 2. the current OS user home directory (`USERPROFILE` / `HOME`, including names with spaces)
 ///    becomes `<USER_HOME>`;
-/// 2. every non-empty entry of `secrets` (also with `\` and `/` swapped, so a game directory is
-///    caught in either spelling) becomes `<REDACTED>`;
 /// 3. `Bearer <token>` keeps the word and replaces the token, `sk-…` keys become `<REDACTED>`;
 /// 4. generic `X:\Users\<name>` (any drive, case-insensitive, either separator), `/Users/<name>`
 ///    and `/home/<name>` patterns become `<USER_HOME>`.
 pub fn redact_diagnostic_text(text: &str, secrets: &[&str]) -> String {
-    let mut out = match current_user_home_dir() {
-        Some(home) => redact_home_prefix(text, &home),
-        None => text.to_owned(),
-    };
-    out = redact_secrets(&out, secrets);
+    let home = current_user_home_dir();
+    redact_diagnostic_text_with_home(text, secrets, home.as_deref())
+}
+
+fn redact_diagnostic_text_with_home(text: &str, secrets: &[&str], home: Option<&str>) -> String {
+    let mut out = redact_secrets(text, secrets);
+    if let Some(home) = home {
+        out = redact_home_prefix(&out, home);
+    }
     out = redact_bearer(&out);
     out = redact_sk_keys(&out);
     redact_user_home(&out)
@@ -704,5 +708,20 @@ mod tests {
         let spaced_home = redact_home_prefix(r"failed at C:\Users\Jane Doe\MyEra\save00.sav", r"C:\Users\Jane Doe");
         assert_eq!(spaced_home, r"failed at <USER_HOME>\MyEra\save00.sav");
         assert_eq!(redact_home_prefix("/home/Jane Doe/era/a.erb", "/home/Jane Doe"), "<USER_HOME>/era/a.erb");
+
+        // Explicit secret nested inside user home must become <REDACTED> as a whole, not leak its suffix.
+        let win_nested = redact_diagnostic_text_with_home(
+            r"missing C:\Users\Jane Doe\SecretGame\csv while log is C:\Users\Jane Doe\logs\app.log",
+            &[r"C:\Users\Jane Doe\SecretGame"],
+            Some(r"C:\Users\Jane Doe"),
+        );
+        assert_eq!(win_nested, r"missing <REDACTED>\csv while log is <USER_HOME>\logs\app.log");
+
+        let unix_nested = redact_diagnostic_text_with_home(
+            "csv folder not found: /home/runner/work/emuera-rs/target/missing/csv",
+            &["/home/runner/work/emuera-rs/target/missing"],
+            Some("/home/runner"),
+        );
+        assert_eq!(unix_nested, "csv folder not found: <REDACTED>/csv");
     }
 }
