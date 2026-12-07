@@ -138,15 +138,26 @@ pub trait ConsoleQuery {
     }
     /// EM+EE `HTML_STRINGLINES`: number of lines when wrapped at `width` half-width columns.
     fn html_string_lines(&self, html: &str, width: i64, config: &Config) -> i64 {
-        let (mut lines, mut rest) = (0, html.to_owned());
-        loop {
+        let plain = crate::methods::string::html_plain_text(html);
+        let limit = width.max(0) as usize;
+        let mut lines = 0i64;
+        for segment in plain.split('\n') {
             lines += 1;
-            let (_, tail) = self.html_substring(&rest, width, config);
-            if tail.is_empty() || tail == rest {
-                return lines;
+            if limit == 0 || segment.is_empty() {
+                continue;
             }
-            rest = tail;
+            let mut used = 0usize;
+            for ch in segment.chars() {
+                let w = emuera_core::strlen_lang(ch.encode_utf8(&mut [0; 4]), config.use_language);
+                if used > 0 && used + w > limit {
+                    lines += 1;
+                    used = w;
+                } else {
+                    used += w;
+                }
+            }
         }
+        lines
     }
     /// EM+EE `HTML_SUBSTRING`: splits the printed text at `width` half-width columns.
     fn html_substring(&self, html: &str, width: i64, config: &Config) -> (String, String) {

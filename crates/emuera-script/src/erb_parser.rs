@@ -296,6 +296,17 @@ pub(crate) fn parse_line_borrowed<'a>(
 
     if line.starts_with(";!;") || line.starts_with(";^;") || (debug_mode && line.starts_with(";#;")) {
         line = line[3..].trim_start_matches([' ', '\t']);
+        while let Some(rest) = line.strip_prefix('　') {
+            if !config.system_allow_full_space {
+                diag.warn(
+                    "行頭に予期しない全角スペースを発見しました(SystemAllowFullSpaceオプションで許可できます)",
+                    position.map(PositionRef::to_owned),
+                    WarningLevel::Warn,
+                );
+                break;
+            }
+            line = rest.trim_start_matches([' ', '\t']);
+        }
     }
 
     match line.chars().next().unwrap_or('\0') {

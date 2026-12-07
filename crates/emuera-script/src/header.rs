@@ -1,4 +1,5 @@
 use crate::dim::parse_dim_line;
+use crate::erb_loader::preprocess::PPState;
 use crate::ident::IdentifierDictionary;
 use crate::value::{EvalContext, HeadlessConsoleQuery, VarsRef};
 use emuera_core::{
@@ -146,6 +147,7 @@ fn load_single_header(
     reader.set_replace_continuation_br(config.replace_continuation_br.clone());
     let rename_ref = if use_rename { Some(rename) } else { None };
     let mut no_error = true;
+    let mut pp = PPState::default();
 
     loop {
         let lex_opts = LexOptions {
@@ -155,7 +157,7 @@ fn load_single_header(
             use_macro: idents.use_macro(),
             has_rename_dic: use_rename,
         };
-        let line_opt = match reader.read_enabled_line(false, rename_ref, &lex_opts) {
+        let line_opt = match reader.read_enabled_line_numbered(pp.is_skipping(), rename_ref, &lex_opts) {
             Ok(v) => v,
             Err(e) => {
                 diag.warn(
@@ -170,13 +172,27 @@ fn load_single_header(
                 return false;
             }
         };
-        let Some(mut st) = line_opt else {
+        let Some((line_no, line_str)) = line_opt else {
             break;
         };
         if !no_error {
             return false;
         }
-        let pos = ScriptPosition::new(filename, reader.line_no());
+        let pos = ScriptPosition::new(filename, line_no);
+        let warn_count_before = diag.warnings().len();
+        if pp.try_consume(&line_str, idents, false, diag, pos.as_ref()) {
+            if diag.warnings()[warn_count_before..]
+                .iter()
+                .any(|w| w.level == WarningLevel::Error)
+            {
+                no_error = false;
+            }
+            continue;
+        }
+        if pp.is_skipping() {
+            continue;
+        }
+        let mut st = StringStream::new(&line_str);
         LexicalAnalyzer::skip_white_space(&mut st, &lex_opts);
         if st.current() != '#' {
             diag.warn(
@@ -267,6 +283,15 @@ fn load_single_header(
                 return false;
             }
         }
+    }
+
+    if pp.has_open_frames() {
+        diag.warn(
+            "ファイルの終端までに[ENDIF]または[SKIPEND]が閉じられていません",
+            Some(ScriptPosition::new(filename, reader.line_no().max(1))),
+            WarningLevel::Error,
+        );
+        no_error = false;
     }
 
     no_error

@@ -240,12 +240,22 @@ fn parse_form_str_stream(
     ctx: &mut EvalContext<'_>,
     debug_mode: bool,
 ) -> Result<StrFormExpr, EmueraError> {
+    parse_form_str_stream_inner(st, end_with, false, ctx, debug_mode)
+}
+
+fn parse_form_str_stream_inner(
+    st: &mut StringStream,
+    end_with: FormStrEndWith,
+    trim: bool,
+    ctx: &mut EvalContext<'_>,
+    debug_mode: bool,
+) -> Result<StrFormExpr, EmueraError> {
     let opts = lex_opts(ctx, debug_mode);
     let pos = ctx.position.map(PositionRef::to_owned);
     let word = LexicalAnalyzer::analyse_formatted_string(
         st,
         end_with,
-        false,
+        trim,
         &opts,
         ctx.idents,
         Some((ctx.diag, pos.as_ref())),
@@ -494,17 +504,21 @@ pub fn build_instruction_arg(
             if code == FunctionCode::CUSTOMDRAWLINE && raw_arg.is_empty() {
                 return Err(EmueraError::code("CUSTOMDRAWLINEに文字が指定されていません"));
             }
-            if code == FunctionCode::BEGIN {
+            if matches!(code, FunctionCode::BEGIN | FunctionCode::FORCE_BEGIN) {
                 let mut st = StringStream::new(raw_arg);
                 let opts = lex_opts(ctx, debug_mode);
                 LexicalAnalyzer::skip_white_space(&mut st, &opts);
                 let kw = LexicalAnalyzer::read_first_identifier(&mut st, &opts)?;
                 if kw.is_empty() {
-                    return Err(EmueraError::code("BEGINにキーワードが指定されていません"));
+                    return Err(EmueraError::code(format!(
+                        "{fn_name}にキーワードが指定されていません"
+                    )));
                 }
                 LexicalAnalyzer::skip_white_space(&mut st, &opts);
                 if !st.eos() && st.current() != ';' {
-                    return Err(EmueraError::code("BEGINの後に余分な文字があります"));
+                    return Err(EmueraError::code(format!(
+                        "{fn_name}の後に余分な文字があります"
+                    )));
                 }
                 return Ok(InstructionArg::RawStr(kw.into_boxed_str()));
             }
@@ -939,16 +953,19 @@ pub fn build_instruction_arg(
                 wc.shift_next();
                 if let emuera_core::Word::Identifier(id) = wc.current_word() {
                     let up = id.to_ascii_uppercase();
-                    if up == "FORWARD" || up == "ASC" {
-                        order = SortOrder::Ascending;
+                    if up == "FORWARD" || up == "ASC" || up == "BACK" || up == "DESC" {
+                        order = if up == "FORWARD" || up == "ASC" {
+                            SortOrder::Ascending
+                        } else {
+                            SortOrder::Descending
+                        };
                         wc.shift_next();
-                        if wc.current_word().word_type() == ',' {
-                            wc.shift_next();
-                        }
-                    } else if up == "BACK" || up == "DESC" {
-                        order = SortOrder::Descending;
-                        wc.shift_next();
-                        if wc.current_word().word_type() == ',' {
+                        if !wc.eol() {
+                            if wc.current_word().word_type() != ',' {
+                                return Err(EmueraError::code(format!(
+                                    "{fn_name}の引数の区切りが不正です"
+                                )));
+                            }
                             wc.shift_next();
                         }
                     }
@@ -2120,15 +2137,7 @@ fn build_set_arg(
                 lhs.name()
             )));
         }
-        let mut sf = parse_form_str_stream(&mut st, FormStrEndWith::EoL, ctx, debug_mode)?;
-        // `AnalyseFormattedString(.., trim: true)`: eramaker-style trim of half-width spaces
-        // and tabs only (a full-width space stays).
-        if let Some(first) = sf.literals.first_mut() {
-            *first = first.trim_start_matches([' ', '\t']).into();
-        }
-        if let Some(last) = sf.literals.last_mut() {
-            *last = last.trim_end_matches([' ', '\t']).into();
-        }
+        let sf = parse_form_str_stream_inner(&mut st, FormStrEndWith::EoL, true, ctx, debug_mode)?;
         return Ok(InstructionArg::Set(Box::new(SetArg {
             lhs,
             op,
@@ -2187,7 +2196,7 @@ fn build_set_arg(
     }
 
     // Compound assignment (`+=`, `-=`, etc.)
-    if lhs.value_type == ValueType::Str && op != OperatorCode::Plus {
+    if lhs.value_type == ValueType::Str && !matches!(op, OperatorCode::Plus | OperatorCode::Mult) {
         return Err(EmueraError::code(format!(
             "文字列変数{}に演算子\"{}\"は使用できません",
             lhs.name(),
@@ -2223,7 +2232,12 @@ fn build_set_arg(
     if !rhs_wc.eol() {
         return Err(EmueraError::code("代入文の右辺に余分な引数があります"));
     }
-    if expr.value_type() != lhs.value_type {
+    let expected_rhs_type = if lhs.value_type == ValueType::Str && op == OperatorCode::Mult {
+        ValueType::Int
+    } else {
+        lhs.value_type
+    };
+    if expr.value_type() != expected_rhs_type {
         return Err(EmueraError::code(format!(
             "変数{}への複合代入の型が一致しません",
             lhs.name()

@@ -156,7 +156,7 @@ pub fn check_args(
                     "{name}関数は二重配列・三重配列には対応していません"
                 )));
             }
-            if v.dimensions != 1 {
+            if !is_chara_range && v.dimensions != 1 {
                 return Err(EmueraError::code(format!(
                     "{name}関数の1番目の引数が配列変数ではありません"
                 )));
@@ -167,7 +167,7 @@ pub fn check_args(
         }
         BuiltinMethodId::InRangeArray | BuiltinMethodId::InRangeCArray => {
             let is_chara_range = id == BuiltinMethodId::InRangeCArray;
-            check_min_max(name, args, 3, 6)?;
+            check_min_max(name, args, 3, 5)?;
             let Some(Some(Expr::Var(v))) = args.first() else {
                 return Err(EmueraError::code(format!(
                     "{name}関数の1番目の引数が変数ではありません"
@@ -287,7 +287,15 @@ pub fn eval(
             if v < 0 {
                 return Err(EmueraError::code("CBRT関数の引数に負の値が指定されました"));
             }
-            (v as f64).powf(1.0 / 3.0) as i64
+            let target = v as i128;
+            let mut r = (v as f64).cbrt().floor() as i128;
+            while (r + 1) * (r + 1) * (r + 1) <= target {
+                r += 1;
+            }
+            while r * r * r > target {
+                r -= 1;
+            }
+            r as i64
         }
         BuiltinMethodId::Power => {
             let x = eval_arg_int(args, 0, ctx)?;
@@ -340,7 +348,9 @@ pub fn eval(
                     format!("RANDの最大値に最小値以下の値({max})が指定されました")
                 }));
             }
-            ctx.rng.next_i64_max(max - min)? + min
+            let span = (max as i128 - min as i128) as u64;
+            let offset = ctx.rng.next_u64() % span;
+            (min as i128 + offset as i128) as i64
         }
         BuiltinMethodId::GroupMatch => {
             let mut count = 0i64;

@@ -1112,3 +1112,144 @@ fn int_max_min_fold_in_const_array_initializer() {
     assert_eq!(env.eval_int("BORDER:1"), i64::MAX);
     assert_eq!(env.eval_int("BORDER:2"), i64::MIN);
 }
+
+// ---- Audit areas 03/04 regression tests ----
+
+#[test]
+fn audit_nested_ternary_is_right_associative() {
+    let mut env = TestEnv::new("audit_ternary", None);
+    // `a ? b # c ? d # e` must parse as `a ? b # (c ? d # e)`.
+    assert_eq!(env.eval_int("1 ? 10 # 0 ? 20 # 30"), 10);
+    assert_eq!(env.eval_int("0 ? 10 # 1 ? 20 # 30"), 20);
+    assert_eq!(env.eval_int("0 ? 10 # 0 ? 20 # 30"), 30);
+    // (1 ? 0 # 5) ? 20 # 30 would be 30 under left-assoc; right-assoc gives 0.
+    assert_eq!(env.eval_int("1 ? 0 # 5 ? 20 # 30"), 0);
+    // Nesting in the middle branch.
+    assert_eq!(env.eval_int("1 ? 0 ? 1 # 2 # 3"), 2);
+    assert_eq!(env.eval_int("1 ? 1 ? 1 # 2 # 3"), 1);
+    assert_eq!(env.eval_int("0 ? 1 ? 1 # 2 # 3"), 3);
+    assert_eq!(env.eval_str("0 ? \"a\" # 1 ? \"b\" # \"c\""), "b");
+    // Unbalanced operators are rejected.
+    assert!(env.eval("1 ? 2").is_err());
+}
+
+#[test]
+fn audit_case_is_accepts_any_binary_operator() {
+    let mut env = TestEnv::new("audit_case_is", None);
+    let opts = LexOptions {
+        system_allow_full_space: true,
+        system_ignore_triple_symbol: false,
+        debug_mode: false,
+        use_macro: env.idents.use_macro(),
+        has_rename_dic: false,
+    };
+    let mut st = StringStream::new("IS & 1");
+    let mut wc = LexicalAnalyzer::analyse(
+        &mut st,
+        LexEndWith::EoL,
+        LexAnalyzeFlag::ALLOW_SINGLE_QUOTATION_STR,
+        &opts,
+        &env.idents,
+        Some((&mut env.diag, None)),
+    )
+    .unwrap();
+    let mut pctx = ParseContext {
+        config: &env.config,
+        constant: &env.constant,
+        idents: &env.idents,
+        diag: &mut env.diag,
+        allow_private_vars: None,
+        position: None,
+    };
+    // Emuera 1824 only requires a binary operator after IS (bitwise `&` is valid).
+    let cases = parse_case_expressions(&mut wc, &mut pctx).unwrap();
+    let mut console = HeadlessConsoleQuery::default();
+    let mut ectx = EvalContext {
+        config: &env.config,
+        replace: &env.replace,
+        constant: &env.constant,
+        vars: VarsRef::ReadWrite(&mut env.var_data),
+        rng: &mut env.rng,
+        idents: &env.idents,
+        diag: &mut env.diag,
+        console: &mut console,
+        user_methods: None,
+        current_function_key: None,
+        private_var_defs: None,
+        game_dir: Some(&env.dir),
+        position: None,
+    };
+    assert!(eval_case_match(&Value::Int(3), &cases[0], &mut ectx).unwrap());
+    assert!(!eval_case_match(&Value::Int(2), &cases[0], &mut ectx).unwrap());
+}
+
+#[test]
+fn audit_math_overflow_and_precision_edges() {
+    let mut env = TestEnv::new("audit_math", None);
+    // CBRT is exact for perfect cubes (f64 powf(1/3) gives 3.999.. for 64).
+    assert_eq!(env.eval_int("CBRT(64)"), 4);
+    assert_eq!(env.eval_int("CBRT(63)"), 3);
+    assert_eq!(env.eval_int("CBRT(1000000)"), 100);
+    assert_eq!(env.eval_int("CBRT(0)"), 0);
+    assert_eq!(env.eval_int("CBRT(9223372036854775807)"), 2_097_151);
+    assert!(env.eval("CBRT(-8)").is_err());
+    // RAND over the full i64 span must not overflow.
+    for _ in 0..16 {
+        let _ = env.eval_int("RAND(-9223372036854775807 - 1, 9223372036854775807)");
+        let v = env.eval_int("RAND(-5, 5)");
+        assert!((-5..5).contains(&v));
+    }
+    assert!(env.eval("RAND(0)").is_err());
+    assert!(env.eval("RAND(5, 5)").is_err());
+    // i64::MIN formatting must not panic on abs().
+    let s = env.eval_str("TOSTR(-9223372036854775807 - 1, \"#,0\")");
+    assert!(s.starts_with('-'), "{s}");
+    // STRJOIN with an out-of-range start is an error, not an overflow panic.
+    assert!(env.eval("STRJOIN(RESULTS, \",\", -9223372036854775807)").is_err());
+    assert!(env.eval("STRJOIN(RESULTS, \",\", 0, 9223372036854775807)").is_err());
+}
+
+#[test]
+fn audit_array_methods_keep_const_array_operands() {
+    let mut env = TestEnv::new(
+        "audit_const_arr",
+        Some(("defs.erh", "#DIM CONST AUDIT_CARR = 4, 9, 2\r\n#DIMS CONST AUDIT_CSTR = \"x\", \"y\"\r\n")),
+    );
+    assert_eq!(env.eval_int("SUMARRAY(AUDIT_CARR)"), 15);
+    assert_eq!(env.eval_int("MAXARRAY(AUDIT_CARR)"), 9);
+    assert_eq!(env.eval_int("MINARRAY(AUDIT_CARR)"), 2);
+    assert_eq!(env.eval_int("INRANGEARRAY(AUDIT_CARR, 3, 10)"), 2);
+    // REPLACE mode 1 reads replacements from a (const) string array.
+    assert_eq!(env.eval_str("REPLACE(\"a-b\", \"[ab]\", AUDIT_CSTR, 1)"), "x-y");
+    assert_eq!(env.eval_str("REPLACE(\"a-a\", \"a\", \"z\")"), "z-z");
+}
+
+#[test]
+fn audit_html_string_lines_default_wraps_by_columns() {
+    let mut env = TestEnv::new("audit_html_lines", None);
+    assert_eq!(env.eval_int("HTML_STRINGLINES(\"abcdef\", 3)"), 2);
+    assert_eq!(env.eval_int("HTML_STRINGLINES(\"abcdefg\", 3)"), 3);
+    assert_eq!(env.eval_int("HTML_STRINGLINES(\"\", 3)"), 1);
+    // A character wider than the limit still makes progress (no infinite loop / undercount).
+    assert_eq!(env.eval_int("HTML_STRINGLINES(\"あいう\", 1)"), 3);
+}
+
+#[test]
+fn audit_erh_preprocessor_and_dim_keyword_checks() {
+    // [SKIPSTART]..[SKIPEND] and false [IF] branches in an ERH are not parsed as #DIM.
+    let skipped = "[SKIPSTART]\r\n#DIM BAD_ARR, NO_SUCH_CONST\r\n[SKIPEND]\r\n[IF NO_SUCH_MACRO]\r\n#DIM BAD2, NO_SUCH_CONST\r\n[ENDIF]\r\n#DIM AUDIT_OK = 7\r\n";
+    let mut env = TestEnv::new("audit_erh_pp", Some(("pp.erh", skipped)));
+    assert!(!env.header_res.had_error, "{:?}", env.drain_warnings());
+    assert_eq!(env.eval_int("AUDIT_OK"), 7);
+
+    let unclosed = "[SKIPSTART]\r\n#DIM AUDIT_X\r\n";
+    let env = TestEnv::new("audit_erh_unclosed", Some(("pp.erh", unclosed)));
+    assert!(env.header_res.had_error);
+
+    // REF is only valid for private (function-local) declarations.
+    let env = TestEnv::new("audit_erh_ref", Some(("ref.erh", "#DIM REF AUDIT_R, 0\r\n")));
+    assert!(env.header_res.had_error);
+
+    let env = TestEnv::new("audit_erh_global2", Some(("g.erh", "#DIM GLOBAL GLOBAL AUDIT_G\r\n")));
+    assert!(env.header_res.had_error);
+}
