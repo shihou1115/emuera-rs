@@ -706,7 +706,7 @@ impl ComfyUiConfig {
             ));
         }
         if !self.workflow_json.trim().is_empty() {
-            let parsed = parse_workflow_template_json(
+            let (parsed, _, _) = parse_workflow_template_json(
                 &self.workflow_json,
                 "",
                 "",
@@ -829,6 +829,67 @@ pub fn resolve_seed(seed: Option<i64>) -> u64 {
     x & (i64::MAX as u64)
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct PlaceholderSeen {
+    prompt: bool,
+    seed: bool,
+    width: bool,
+    height: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replace_placeholders_single_pass(
+    input: &str,
+    prompt: &str,
+    negative: &str,
+    checkpoint: &str,
+    seed_str: &str,
+    width_str: &str,
+    height_str: &str,
+    steps_str: &str,
+    cfg_str: &str,
+    seen: &mut PlaceholderSeen,
+) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("{{") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let matched: Option<(&str, &str)> = if after.starts_with("{{prompt}}") {
+            seen.prompt = true;
+            Some(("{{prompt}}", prompt))
+        } else if after.starts_with("{{negative}}") {
+            Some(("{{negative}}", negative))
+        } else if after.starts_with("{{checkpoint}}") {
+            Some(("{{checkpoint}}", checkpoint))
+        } else if after.starts_with("{{seed}}") {
+            seen.seed = true;
+            Some(("{{seed}}", seed_str))
+        } else if after.starts_with("{{width}}") {
+            seen.width = true;
+            Some(("{{width}}", width_str))
+        } else if after.starts_with("{{height}}") {
+            seen.height = true;
+            Some(("{{height}}", height_str))
+        } else if after.starts_with("{{steps}}") {
+            Some(("{{steps}}", steps_str))
+        } else if after.starts_with("{{cfg}}") {
+            Some(("{{cfg}}", cfg_str))
+        } else {
+            None
+        };
+        if let Some((token, replacement)) = matched {
+            out.push_str(replacement);
+            rest = &after[token.len()..];
+        } else {
+            out.push_str("{{");
+            rest = &after[2..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn parse_workflow_template_json(
     raw: &str,
@@ -840,27 +901,39 @@ fn parse_workflow_template_json(
     height: u32,
     steps: u32,
     cfg: f32,
-) -> Result<Value, LlmError> {
+) -> Result<(Value, bool, PlaceholderSeen), LlmError> {
     if let Ok(value) = serde_json::from_str::<Value>(raw) {
-        return Ok(value);
+        return Ok((value, false, PlaceholderSeen::default()));
     }
     // Support unquoted numeric placeholders like `"seed": {{seed}}` in user templates.
     let escape_inner = |s: &str| -> String {
         let serialized = serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_owned());
         serialized[1..serialized.len().saturating_sub(1)].to_owned()
     };
+    let escaped_prompt = escape_inner(prompt);
+    let escaped_negative = escape_inner(negative);
+    let escaped_checkpoint = escape_inner(checkpoint);
+    let seed_str = seed.to_string();
+    let width_str = width.to_string();
+    let height_str = height.to_string();
+    let steps_str = steps.to_string();
     let cfg_str = format_cfg(cfg);
-    let expanded = raw
-        .replace("{{prompt}}", &escape_inner(prompt))
-        .replace("{{negative}}", &escape_inner(negative))
-        .replace("{{checkpoint}}", &escape_inner(checkpoint))
-        .replace("{{seed}}", &seed.to_string())
-        .replace("{{width}}", &width.to_string())
-        .replace("{{height}}", &height.to_string())
-        .replace("{{steps}}", &steps.to_string())
-        .replace("{{cfg}}", &cfg_str);
-    serde_json::from_str::<Value>(&expanded)
-        .map_err(|e| LlmError::InvalidConfig(format!("ComfyUI ワークフロー JSON の解析に失敗しました: {e}")))
+    let mut seen = PlaceholderSeen::default();
+    let expanded = replace_placeholders_single_pass(
+        raw,
+        &escaped_prompt,
+        &escaped_negative,
+        &escaped_checkpoint,
+        &seed_str,
+        &width_str,
+        &height_str,
+        &steps_str,
+        &cfg_str,
+        &mut seen,
+    );
+    let value = serde_json::from_str::<Value>(&expanded)
+        .map_err(|e| LlmError::InvalidConfig(format!("ComfyUI ワークフロー JSON の解析に失敗しました: {e}")))?;
+    Ok((value, true, seen))
 }
 
 fn format_cfg(cfg: f32) -> String {
@@ -882,48 +955,56 @@ fn substitute_placeholders(
     height: u32,
     steps: u32,
     cfg: f32,
-    prompt_seen: &mut bool,
-    seed_seen: &mut bool,
+    seen: &mut PlaceholderSeen,
 ) {
     match value {
-        Value::String(s) => {
-            if s.contains("{{prompt}}") {
-                *prompt_seen = true;
+        Value::String(s) => match s.as_str() {
+            "{{seed}}" => {
+                seen.seed = true;
+                *value = json!(seed);
             }
-            if s.contains("{{seed}}") {
-                *seed_seen = true;
+            "{{width}}" => {
+                seen.width = true;
+                *value = json!(width);
             }
-            match s.as_str() {
-                "{{seed}}" => *value = json!(seed),
-                "{{width}}" => *value = json!(width),
-                "{{height}}" => *value = json!(height),
-                "{{steps}}" => *value = json!(steps),
-                "{{cfg}}" => *value = json!(cfg),
-                _ if s.contains("{{") => {
-                    *s = s
-                        .replace("{{prompt}}", prompt)
-                        .replace("{{negative}}", negative)
-                        .replace("{{checkpoint}}", checkpoint)
-                        .replace("{{seed}}", &seed.to_string())
-                        .replace("{{width}}", &width.to_string())
-                        .replace("{{height}}", &height.to_string())
-                        .replace("{{steps}}", &steps.to_string())
-                        .replace("{{cfg}}", &format_cfg(cfg));
-                }
-                _ => {}
+            "{{height}}" => {
+                seen.height = true;
+                *value = json!(height);
             }
-        }
+            "{{steps}}" => *value = json!(steps),
+            "{{cfg}}" => *value = json!(cfg),
+            _ if s.contains("{{") => {
+                let seed_str = seed.to_string();
+                let width_str = width.to_string();
+                let height_str = height.to_string();
+                let steps_str = steps.to_string();
+                let cfg_str = format_cfg(cfg);
+                *s = replace_placeholders_single_pass(
+                    s,
+                    prompt,
+                    negative,
+                    checkpoint,
+                    &seed_str,
+                    &width_str,
+                    &height_str,
+                    &steps_str,
+                    &cfg_str,
+                    seen,
+                );
+            }
+            _ => {}
+        },
         Value::Array(items) => {
             for item in items {
                 substitute_placeholders(
-                    item, prompt, negative, checkpoint, seed, width, height, steps, cfg, prompt_seen, seed_seen,
+                    item, prompt, negative, checkpoint, seed, width, height, steps, cfg, seen,
                 );
             }
         }
         Value::Object(map) => {
             for item in map.values_mut() {
                 substitute_placeholders(
-                    item, prompt, negative, checkpoint, seed, width, height, steps, cfg, prompt_seen, seed_seen,
+                    item, prompt, negative, checkpoint, seed, width, height, steps, cfg, seen,
                 );
             }
         }
@@ -1148,9 +1229,7 @@ pub fn build_workflow_prompt(
         return Ok(Value::Object(graph));
     }
 
-    let had_unquoted_prompt = config.workflow_json.contains("{{prompt}}");
-    let had_unquoted_seed = config.workflow_json.contains("{{seed}}");
-    let mut workflow = parse_workflow_template_json(
+    let (mut workflow, already_substituted, mut seen) = parse_workflow_template_json(
         &config.workflow_json,
         &prompt,
         &negative,
@@ -1167,53 +1246,50 @@ pub fn build_workflow_prompt(
         ));
     }
 
-    let mut prompt_seen = false;
-    let mut seed_seen = false;
-    substitute_placeholders(
-        &mut workflow,
-        &prompt,
-        &negative,
-        resolved_checkpoint,
-        seed,
-        width,
-        height,
-        steps,
-        cfg,
-        &mut prompt_seen,
-        &mut seed_seen,
-    );
-    prompt_seen |= had_unquoted_prompt;
-    seed_seen |= had_unquoted_seed;
+    if !already_substituted {
+        substitute_placeholders(
+            &mut workflow,
+            &prompt,
+            &negative,
+            resolved_checkpoint,
+            seed,
+            width,
+            height,
+            steps,
+            cfg,
+            &mut seen,
+        );
+    }
 
-    if !prompt_seen {
-        let Some(graph) = workflow.as_object_mut() else {
-            return Err(LlmError::InvalidConfig(
-                "ComfyUI のワークフロー JSON はオブジェクト形式である必要があります".into(),
-            ));
-        };
-        const SAMPLER_TYPES: &[&str] = &[
-            "KSampler",
-            "KSamplerAdvanced",
-            "SamplerCustom",
-            "SamplerCustomAdvanced",
-        ];
-        let sampler_id = graph
-            .iter()
-            .find(|(_, node)| {
-                node.get("class_type")
-                    .and_then(Value::as_str)
-                    .is_some_and(|ct| SAMPLER_TYPES.contains(&ct))
-            })
-            .map(|(id, _)| id.clone());
+    let Some(graph) = workflow.as_object_mut() else {
+        return Err(LlmError::InvalidConfig(
+            "ComfyUI のワークフロー JSON はオブジェクト形式である必要があります".into(),
+        ));
+    };
+    const SAMPLER_TYPES: &[&str] = &[
+        "KSampler",
+        "KSamplerAdvanced",
+        "SamplerCustom",
+        "SamplerCustomAdvanced",
+    ];
+    let sampler_id = graph
+        .iter()
+        .find(|(_, node)| {
+            node.get("class_type")
+                .and_then(Value::as_str)
+                .is_some_and(|ct| SAMPLER_TYPES.contains(&ct))
+        })
+        .map(|(id, _)| id.clone());
 
-        let Some(sampler_id) = sampler_id else {
+    if !seen.prompt {
+        let Some(sampler_id) = sampler_id.as_deref() else {
             return Err(LlmError::InvalidConfig(
                 "ワークフロー JSON に {{prompt}} プレースホルダまたは KSampler ノードが見つかりません".into(),
             ));
         };
 
         let (pos_link, neg_link) = {
-            let sampler = graph.get(&sampler_id).expect("sampler exists");
+            let sampler = graph.get(sampler_id).expect("sampler exists");
             let inputs = sampler.get("inputs").and_then(Value::as_object);
             let pos = inputs.and_then(|i| i.get("positive")).and_then(link_target_id);
             let neg = inputs.and_then(|i| i.get("negative")).and_then(link_target_id);
@@ -1238,35 +1314,39 @@ pub fn build_workflow_prompt(
         {
             set_node_text_input(graph, &neg_node, &negative);
         }
+    }
 
-        if !seed_seen
-            && let Some(inputs) = graph
-                .get_mut(&sampler_id)
-                .and_then(|n| n.get_mut("inputs"))
-                .and_then(Value::as_object_mut)
-        {
-            if inputs.contains_key("seed") {
-                inputs.insert("seed".into(), json!(seed));
-            } else if inputs.contains_key("noise_seed") {
-                inputs.insert("noise_seed".into(), json!(seed));
-            }
+    // A `{{prompt}}` template may pin a literal seed on purpose: replace it only when the request
+    // names one. Raw API JSON (no `{{prompt}}`) always gets this request's seed.
+    if !seen.seed
+        && (!seen.prompt || req.seed.is_some())
+        && let Some(sampler_id) = sampler_id.as_deref()
+        && let Some(inputs) = graph
+            .get_mut(sampler_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+    {
+        if inputs.contains_key("seed") {
+            inputs.insert("seed".into(), json!(seed));
+        } else if inputs.contains_key("noise_seed") {
+            inputs.insert("noise_seed".into(), json!(seed));
         }
+    }
 
-        if req.width.is_some() || req.height.is_some() {
-            for node in graph.values_mut() {
-                let is_empty_latent = node
-                    .get("class_type")
-                    .and_then(Value::as_str)
-                    .is_some_and(|ct| matches!(ct, "EmptyLatentImage" | "EmptySD3LatentImage"));
-                if is_empty_latent
-                    && let Some(inputs) = node.get_mut("inputs").and_then(Value::as_object_mut)
-                {
-                    if req.width.is_some() && inputs.get("width").is_some_and(Value::is_number) {
-                        inputs.insert("width".into(), json!(width));
-                    }
-                    if req.height.is_some() && inputs.get("height").is_some_and(Value::is_number) {
-                        inputs.insert("height".into(), json!(height));
-                    }
+    if (req.width.is_some() && !seen.width) || (req.height.is_some() && !seen.height) {
+        for node in graph.values_mut() {
+            let is_empty_latent = node
+                .get("class_type")
+                .and_then(Value::as_str)
+                .is_some_and(|ct| matches!(ct, "EmptyLatentImage" | "EmptySD3LatentImage"));
+            if is_empty_latent
+                && let Some(inputs) = node.get_mut("inputs").and_then(Value::as_object_mut)
+            {
+                if req.width.is_some() && !seen.width && inputs.get("width").is_some_and(Value::is_number) {
+                    inputs.insert("width".into(), json!(width));
+                }
+                if req.height.is_some() && !seen.height && inputs.get("height").is_some_and(Value::is_number) {
+                    inputs.insert("height".into(), json!(height));
                 }
             }
         }
@@ -1683,6 +1763,9 @@ impl ComfyUiClient {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| LlmError::Parse("ComfyUI /prompt の応答に prompt_id がありません".into()))?
             .to_owned();
+        if !is_valid_prompt_id(&prompt_id) {
+            return Err(LlmError::Parse("ComfyUI /prompt の応答の prompt_id が不正です".into()));
+        }
 
         on_progress(ComfyProgress {
             stage: "queued".into(),
@@ -1690,7 +1773,13 @@ impl ComfyUiClient {
         });
 
         let timeout = Duration::from_secs(self.config.timeout_secs);
-        let history_url = format!("{}/history/{prompt_id}", self.base_url);
+        let mut history_url = reqwest::Url::parse(&self.base_url)
+            .map_err(|e| LlmError::InvalidConfig(format!("ComfyUI /history URL の組み立てに失敗しました: {e}")))?;
+        history_url
+            .path_segments_mut()
+            .map_err(|()| LlmError::InvalidConfig("ComfyUI /history URL の組み立てに失敗しました".into()))?
+            .push("history")
+            .push(&prompt_id);
         let mut reported_running = false;
 
         let image_ref = loop {
@@ -1707,7 +1796,7 @@ impl ComfyUiClient {
                 cancel,
                 async {
                     let resp = self
-                        .apply_auth(self.http.get(&history_url))
+                        .apply_auth(self.http.get(history_url.clone()))
                         .send()
                         .await
                         .map_err(|e| self.http_error(e))?;
@@ -1739,7 +1828,7 @@ impl ComfyUiClient {
                         message: self.sanitize_text(&err_msg),
                     });
                 }
-                if let Some(found) = extract_output_image(entry) {
+                if let Some(found) = extract_output_image(entry)? {
                     break found;
                 }
                 let completed = entry
@@ -1944,8 +2033,46 @@ fn extract_history_error(entry: &Value) -> Option<String> {
     Some("ComfyUI ワークフローの実行中にエラーが発生しました".to_owned())
 }
 
-fn extract_output_image(entry: &Value) -> Option<(String, String, String)> {
-    let outputs = entry.get("outputs")?.as_object()?;
+fn is_valid_prompt_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '/' | '\\' | '?' | '#' | '%')
+        })
+}
+
+fn is_safe_filename(name: &str) -> bool {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+    {
+        return false;
+    }
+    let mut components = std::path::Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
+}
+
+fn is_safe_subfolder(subfolder: &str) -> bool {
+    if subfolder.is_empty() {
+        return true;
+    }
+    if subfolder.chars().any(|c| c.is_control() || c == ':') {
+        return false;
+    }
+    // ComfyUI on Windows reports nested folders with backslashes (`os.path.normpath`).
+    subfolder
+        .split(['/', '\\'])
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+fn extract_output_image(entry: &Value) -> Result<Option<(String, String, String)>, LlmError> {
+    let Some(outputs) = entry.get("outputs").and_then(Value::as_object) else {
+        return Ok(None);
+    };
     let mut fallback: Option<(String, String, String)> = None;
     for node_out in outputs.values() {
         let Some(images) = node_out.get("images").and_then(Value::as_array) else {
@@ -1960,25 +2087,32 @@ fn extract_output_image(entry: &Value) -> Option<(String, String, String)> {
             else {
                 continue;
             };
+            if !is_safe_filename(filename) {
+                return Err(LlmError::Parse("ComfyUI の出力ファイル名が不正です".into()));
+            }
             let subfolder = img
                 .get("subfolder")
                 .and_then(Value::as_str)
                 .unwrap_or("")
+                .trim()
                 .to_owned();
+            if !is_safe_subfolder(&subfolder) {
+                return Err(LlmError::Parse("ComfyUI の出力サブフォルダ名が不正です".into()));
+            }
             let img_type = img
                 .get("type")
                 .and_then(Value::as_str)
                 .unwrap_or("output")
                 .to_owned();
             if img_type == "output" {
-                return Some((filename.to_owned(), subfolder, img_type));
+                return Ok(Some((filename.to_owned(), subfolder, img_type)));
             }
             if fallback.is_none() {
                 fallback = Some((filename.to_owned(), subfolder, img_type));
             }
         }
     }
-    fallback
+    Ok(fallback)
 }
 
 fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -2389,5 +2523,38 @@ mod tests {
         for (err, expected) in cases {
             assert_eq!(classify_comfy_error(&err), expected, "{err:?}");
         }
+    }
+
+    #[test]
+    fn prompt_templates_keep_a_pinned_seed_unless_the_request_names_one() {
+        let cfg = ComfyUiConfig {
+            workflow_json: r#"{
+              "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}"}},
+              "2": {"class_type": "KSampler", "inputs": {"seed": 42}}
+            }"#.into(),
+            ..Default::default()
+        };
+        let mut req = ComfyGenerateRequest { prompt: "literal {{seed}}".into(), ..Default::default() };
+        let built = build_workflow_prompt(&cfg, &req, "", 7).unwrap();
+        assert_eq!(built["2"]["inputs"]["seed"], 42);
+        // Placeholders inside the user's prompt are not expanded again.
+        assert!(built["1"]["inputs"]["text"].as_str().unwrap().ends_with("literal {{seed}}"));
+        req.seed = Some(7);
+        assert_eq!(build_workflow_prompt(&cfg, &req, "", 7).unwrap()["2"]["inputs"]["seed"], 7);
+    }
+
+    #[test]
+    fn history_images_accept_windows_subfolders_and_reject_traversal() {
+        let entry = |filename: &str, subfolder: &str| {
+            json!({"outputs": {"9": {"images": [{"filename": filename, "subfolder": subfolder, "type": "output"}]}}})
+        };
+        for (file, sub) in [("a..b_00001_.png", ""), ("a.png", "2026\\portraits"), ("a.png", "2026/portraits")] {
+            assert!(extract_output_image(&entry(file, sub)).unwrap().is_some(), "{file} {sub}");
+        }
+        for (file, sub) in [("..", ""), ("../a.png", ""), ("a.png", "..\\x"), ("a.png", "x/../y"), ("a.png", "/etc"), ("a.png", "C:\\x")] {
+            assert!(extract_output_image(&entry(file, sub)).is_err(), "{file} {sub}");
+        }
+        assert!(is_valid_prompt_id("0f8b6c2e-1a2b-4c3d-9e8f-001122334455"));
+        assert!(!is_valid_prompt_id("../queue"));
     }
 }

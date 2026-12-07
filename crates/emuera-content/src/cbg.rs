@@ -168,6 +168,7 @@ impl CbgState {
                 .and_then(|name| content.sprite_png(name, now_ms));
             (normal, highlighted)
         }).collect();
-        CbgSnapshot { entries: self.entries.clone(), button_map: self.button_map, images }
+        let button_map = self.button_map.filter(|_| self.has_active_button_map(content));
+        CbgSnapshot { entries: self.entries.clone(), button_map, images }
     }
 }

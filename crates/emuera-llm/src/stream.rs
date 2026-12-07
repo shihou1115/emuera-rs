@@ -18,6 +18,8 @@ struct Event {
     #[serde(default)]
     choices: Vec<Choice>,
     usage: Option<ChatUsage>,
+    #[serde(default)]
+    error: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +38,7 @@ struct Delta {
 }
 
 fn apply_event(
+    client: &LlmClient,
     line: &[u8],
     response: &mut ChatResponse,
     on_chunk: &mut impl FnMut(StreamChunk),
@@ -48,6 +51,26 @@ fn apply_event(
         return Ok(true);
     }
     let event: Event = serde_json::from_str(data).map_err(|e| LlmError::Parse(e.to_string()))?;
+    if let Some(err) = event.error.filter(|v| !v.is_null()) {
+        let status = err
+            .get("code")
+            .and_then(Value::as_u64)
+            .and_then(|code| u16::try_from(code).ok())
+            .filter(|code| (400..=599).contains(code))
+            .unwrap_or(500);
+        let raw_msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| err.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| err.to_string());
+        return Err(LlmError::Api {
+            status,
+            message: client.sanitize_text(&raw_msg),
+        });
+    }
     if let Some(model) = event.model.filter(|model| !model.trim().is_empty()) {
         response.model = model;
     }
@@ -58,7 +81,10 @@ fn apply_event(
         let delta = choice.delta.unwrap_or_default();
         let chunk = StreamChunk {
             delta_content: extract_content(&delta.content),
-            delta_reasoning: delta.reasoning_content.or(delta.reasoning),
+            delta_reasoning: delta
+                .reasoning_content
+                .filter(|s| !s.is_empty())
+                .or_else(|| delta.reasoning.filter(|s| !s.is_empty())),
             finish_reason: choice.finish_reason,
         };
         response.content.push_str(&chunk.delta_content);
@@ -94,7 +120,7 @@ pub(crate) async fn read_stream(
     let mut total_bytes = 0;
     while !done {
         let Some(bytes) = stream.chunk().await.map_err(|e| client.http_error(e))? else {
-            apply_event(&pending, &mut response, on_chunk)?;
+            apply_event(client, &pending, &mut response, on_chunk)?;
             break;
         };
         total_bytes += bytes.len();
@@ -107,7 +133,7 @@ pub(crate) async fn read_stream(
             if lines.peek().is_none() {
                 break;
             }
-            done = apply_event(&pending, &mut response, on_chunk)?;
+            done = apply_event(client, &pending, &mut response, on_chunk)?;
             pending.clear();
             if let Some(error) = cancel.and_then(CancelToken::error) {
                 return Err(error);
@@ -119,4 +145,21 @@ pub(crate) async fn read_stream(
     }
     response.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_events_become_redacted_api_errors() {
+        let client = LlmClient::new(crate::LlmConfig { api_key: "sk-secret".into(), ..Default::default() }).unwrap();
+        let mut response = ChatResponse {
+            model: String::new(), content: String::new(), reasoning_content: None,
+            finish_reason: None, usage: None, elapsed_ms: 0,
+        };
+        let line = br#"data: {"error":{"code":429,"message":"slow down sk-secret"}}"#;
+        let error = apply_event(&client, line, &mut response, &mut |_| {}).unwrap_err();
+        assert!(matches!(&error, LlmError::Api { status: 429, message } if message == "slow down <redacted>"), "{error:?}");
+    }
 }

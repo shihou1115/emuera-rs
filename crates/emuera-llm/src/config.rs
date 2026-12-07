@@ -204,6 +204,17 @@ pub(crate) fn normalize_http_url(raw: &str) -> Result<String, LlmError> {
                 .into(),
         ));
     }
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or_default();
+    if !url.username().is_empty() || url.password().is_some() || authority.contains('@') {
+        return Err(LlmError::InvalidConfig(
+            "エンドポイントURLにユーザー名やパスワードを含めることはできません".into(),
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(LlmError::InvalidConfig(
+            "エンドポイントURLにクエリ文字列やフラグメントを含めることはできません".into(),
+        ));
+    }
     Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
@@ -318,35 +329,40 @@ pub fn load_config(path: &Path) -> Result<LlmConfig, LlmError> {
     }
 }
 
+pub(crate) fn atomic_write_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (temp, mut file) = loop {
+        let nonce = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".emuera-llm-{}-{nonce}.tmp", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = file.write_all(data).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
 pub fn save_config(path: &Path, config: &LlmConfig) -> Result<(), LlmError> {
     config.validate()?;
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(dir)
             .map_err(|e| LlmError::Io(format!("設定フォルダの作成に失敗しました: {e}")))?;
     }
     let json = serde_json::to_vec_pretty(config)
         .map_err(|e| LlmError::Parse(format!("LLM設定の保存に失敗しました: {e}")))?;
-    let write = || -> io::Result<()> {
-        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-        let dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let (temp, mut file) = loop {
-            let nonce = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-            let temp = dir.join(format!(".llm-config-{}-{nonce}.tmp", std::process::id()));
-            match fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
-                Ok(file) => break (temp, file),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        };
-        let written = file.write_all(&json).and_then(|()| file.sync_all());
-        drop(file);
-        let result = written.and_then(|()| fs::rename(&temp, path));
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result
-    };
-    write().map_err(|e| LlmError::Io(format!("LLM設定の書き込みに失敗しました: {e}")))
+    atomic_write_bytes(path, &json)
+        .map_err(|e| LlmError::Io(format!("LLM設定の書き込みに失敗しました: {e}")))
 }
 
 #[cfg(test)]
@@ -480,5 +496,13 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn endpoint_urls_reject_credentials_queries_and_fragments() {
+        assert_eq!(normalize_http_url("http://localhost:1234/v1/").unwrap(), "http://localhost:1234/v1");
+        for bad in ["http://u:p@host/v1", "http://@host/v1", "http://host/v1?key=x", "http://host/v1#x"] {
+            assert!(normalize_http_url(bad).is_err(), "{bad}");
+        }
     }
 }

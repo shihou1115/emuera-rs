@@ -391,7 +391,7 @@ impl LlmClient {
         }
     }
 
-    fn sanitize_text(&self, raw: &str) -> String {
+    pub(crate) fn sanitize_text(&self, raw: &str) -> String {
         let key = self.config.api_key.trim();
         if key.is_empty() {
             raw.to_owned()
@@ -583,7 +583,10 @@ impl LlmClient {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(model),
                 content: extract_content(&msg.content),
-                reasoning_content: msg.reasoning_content,
+                reasoning_content: msg
+                    .reasoning_content
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| msg.reasoning.filter(|s| !s.is_empty())),
                 finish_reason: choice.finish_reason,
                 usage: parsed.usage,
                 elapsed_ms,
@@ -630,7 +633,7 @@ impl LlmClient {
                     let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER)
                         .and_then(|value| value.to_str().ok())
                         .and_then(parse_retry_after);
-                    let body = resp.text().await.map_err(|e| self.http_error(e))?;
+                    let body = resp.text().await.unwrap_or_default();
                     (self.parse_api_error(status, &body), retry_after)
                 }
                 // A client-side timeout already used the whole time budget: do not multiply it.
@@ -807,8 +810,10 @@ struct ApiChoice {
 struct ApiChoiceMessage {
     #[serde(default)]
     content: serde_json::Value,
-    #[serde(default, alias = "reasoning")]
+    #[serde(default)]
     reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
 }
 
 /// Detects an empty reply whose output budget went to reasoning, and records truncation.

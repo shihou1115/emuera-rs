@@ -1,6 +1,6 @@
-use std::{cell::Cell, collections::{HashMap, VecDeque, hash_map::Entry}, fs, ops::Deref, path::{Path, PathBuf}, sync::{Arc, Mutex}};
+use std::{cell::Cell, collections::{HashMap, VecDeque, hash_map::Entry}, fs, ops::Deref, path::{Component, Path, PathBuf}, sync::{Arc, Mutex}};
 
-use emuera_core::{Config, DiagnosticSink, EmueraError, ScriptPosition, UseLanguage, WarningLevel, decode_era_bytes};
+use emuera_core::{Config, DiagnosticSink, EmueraError, ScriptPosition, WarningLevel, decode_era_bytes};
 use image::RgbaImage;
 
 use crate::{ColorMatrix, GraphicsImage, MAX_IMAGE_SIZE, Rect, image_ops::{get_color, load_image_from_path, png}};
@@ -144,11 +144,20 @@ pub struct SpriteG {
 
 impl SpriteG {
     pub fn new(graphics: &GraphicsImage, src_rect: Rect) -> Self {
+        let (max_w, max_h) = graphics.bitmap().map_or((MAX_IMAGE_SIZE, MAX_IMAGE_SIZE), |b| {
+            (
+                i32::try_from(b.width()).unwrap_or(MAX_IMAGE_SIZE).max(MAX_IMAGE_SIZE),
+                i32::try_from(b.height()).unwrap_or(MAX_IMAGE_SIZE).max(MAX_IMAGE_SIZE),
+            )
+        });
         Self {
             graphics_id: graphics.id,
             graphics_epoch: graphics.epoch,
             src_rect,
-            dest_base_size: (src_rect.w.saturating_abs(), src_rect.h.saturating_abs()),
+            dest_base_size: (
+                src_rect.w.saturating_abs().min(max_w),
+                src_rect.h.saturating_abs().min(max_h),
+            ),
             dest_base_pos: (0, 0),
         }
     }
@@ -219,6 +228,7 @@ impl SpriteAnime {
         });
         let mut elapsed = now_ms.saturating_sub(start) % self.total_time_ms;
         for frame in &self.frames {
+            // C# parity (`CroppedImage.cs`): `time -= delay; if (time <= 0)`.
             if elapsed <= frame.delay_ms {
                 return Some(frame);
             }
@@ -609,11 +619,18 @@ impl ContentStore {
     }
 
     pub(crate) fn sprite_png(&self, name: &str, now_ms: u64) -> Option<Vec<u8>> {
+        const MAX_SPRITE_PNG_PIXELS: u64 = (MAX_IMAGE_SIZE as u64) * (MAX_IMAGE_SIZE as u64);
         let sprite = self.sprite(name)?;
         let (w, h) = self.sprite_size(name)?;
         let mut target = GraphicsImage::new(0);
-        // Resource images above MAX_IMAGE_SIZE remain usable.
+        // Resource images above MAX_IMAGE_SIZE remain usable up to the pixel budget.
         if w <= 0 || h <= 0 {
+            return None;
+        }
+        let pixels = u64::from(w as u32).checked_mul(u64::from(h as u32))?;
+        if pixels > MAX_SPRITE_PNG_PIXELS
+            || pixels.checked_mul(4).and_then(|bytes| usize::try_from(bytes).ok()).is_none()
+        {
             return None;
         }
         target.g_create_from_image(RgbaImage::new(w as u32, h as u32));
@@ -642,23 +659,26 @@ impl ContentStore {
         self.graphics.clear();
     }
 
-    pub fn load_contents(&mut self, game_dir: impl AsRef<Path>, _config: &Config, diag: &mut DiagnosticSink) -> Result<(), EmueraError> {
+    pub fn load_contents(&mut self, game_dir: impl AsRef<Path>, config: &Config, diag: &mut DiagnosticSink) -> Result<(), EmueraError> {
         self.fonts = crate::FontStore::new(Some(emuera_core::ci_join(game_dir.as_ref(), "font")));
         let root = emuera_core::ci_join(game_dir.as_ref(), "resources");
         if !root.try_exists()? {
             return Ok(());
         }
+        // Some volumes (RAM disks) cannot canonicalize; the lexical containment check still applies.
+        let canonical = fs::canonicalize(&root).ok();
+        let resources = ResourceRoot { dir: root.clone(), canonical };
         let mut paths = Vec::new();
         csv_paths(&root, &mut paths)?;
         let texts = paths
             .iter()
-            .map(|path| Ok(decode_era_bytes(&fs::read(path)?, UseLanguage::Japanese)))
+            .map(|path| Ok(decode_era_bytes(&fs::read(path)?, config.use_language)))
             .collect::<Result<Vec<_>, EmueraError>>()?;
         // Probing only image headers avoids eagerly allocating gigabytes of decoded RGBA bitmaps
         // at startup; full pixel decoding runs on demand and is bounded by `image_cache`.
-        let mut probed = self.probe_referenced_images(&paths, &texts);
+        let mut probed = self.probe_referenced_images(&resources, &paths, &texts);
         for (path, text) in paths.iter().zip(&texts) {
-            self.load_csv(path, text, &mut probed, diag);
+            self.load_csv(&resources, path, text, &mut probed, diag);
         }
         Ok(())
     }
@@ -667,6 +687,7 @@ impl ContentStore {
     /// registered yet, keyed like `const_images`.
     fn probe_referenced_images(
         &self,
+        resources: &ResourceRoot,
         paths: &[PathBuf],
         texts: &[String],
     ) -> ProbedImages {
@@ -680,12 +701,17 @@ impl ContentStore {
                 }
                 let tokens: Vec<_> = line.split(',').collect();
                 let [name, arg2, ..] = tokens.as_slice() else { continue };
+                let arg2 = arg2.trim();
                 if name.trim().is_empty() || arg2.is_empty() || arg2.eq_ignore_ascii_case("ANIME") || !arg2.contains('.') {
                     continue;
                 }
-                let (parent, parent_path) = image_key(path, arg2);
-                if !self.const_images.contains_key(&parent) && seen.insert(parent.clone()) {
-                    let resolved = resolve_image(&parent, parent_path);
+                let Some((parent, rel)) = resources.image_key(path, arg2) else {
+                    continue;
+                };
+                if !self.const_images.contains_key(&parent)
+                    && seen.insert(parent.clone())
+                    && let Some(resolved) = resources.resolve_image(&rel)
+                {
                     wanted.push((parent, resolved));
                 }
             }
@@ -696,6 +722,7 @@ impl ContentStore {
 
     fn load_csv(
         &mut self,
+        resources: &ResourceRoot,
         path: &Path,
         text: &str,
         probed: &mut ProbedImages,
@@ -712,6 +739,7 @@ impl ContentStore {
             let tokens: Vec<_> = line.split(',').collect();
             let [name, arg2, ..] = tokens.as_slice() else { continue };
             let name = name.trim().to_uppercase();
+            let arg2 = arg2.trim();
             if name.is_empty() || arg2.is_empty() {
                 continue;
             }
@@ -730,13 +758,24 @@ impl ContentStore {
                     warn(format!("Image filename lacks an extension: {arg2}"));
                     continue;
                 }
-                let (parent, parent_path) = image_key(path, arg2);
+                let Some((parent, rel)) = resources.image_key(path, arg2) else {
+                    warn(format!("Invalid image path: {arg2}"));
+                    continue;
+                };
                 if let Entry::Vacant(entry) = self.const_images.entry(parent.clone()) {
-                    let (resolved, dims) = probed.remove(&parent).unwrap_or_else(|| {
-                        let resolved = resolve_image(&parent, parent_path);
-                        let dims = probe_image_dimensions(&resolved);
-                        (resolved, dims)
-                    });
+                    let (resolved, dims) = match probed.remove(&parent) {
+                        Some(hit) => hit,
+                        None => match resources.resolve_image(&rel) {
+                            Some(resolved) => {
+                                let dims = probe_image_dimensions(&resolved);
+                                (resolved, dims)
+                            }
+                            None => {
+                                warn(format!("Could not load image {arg2}: not found or outside resources directory"));
+                                continue;
+                            }
+                        },
+                    };
                     let (width, height) = match dims {
                         Ok(dims) => dims,
                         Err(error) => {
@@ -750,8 +789,15 @@ impl ContentStore {
                     entry.insert(ConstImageMeta { path: resolved, width, height });
                 }
                 let meta = &self.const_images[&parent];
-                let bounds = Rect::new(0, 0, meta.width as i32, meta.height as i32);
+                let bounds = Rect::new(
+                    0,
+                    0,
+                    i32::try_from(meta.width).unwrap_or(i32::MAX),
+                    i32::try_from(meta.height).unwrap_or(i32::MAX),
+                );
                 let src_rect = numbers(&tokens, 2).map_or(bounds, |[x, y, w, h]| Rect::new(x, y, w, h));
+                // C# parity (`AppContents.cs`): the rectangle must overlap the image but keeps
+                // its declared size.
                 if src_rect.intersection(bounds).is_none() {
                     warn(format!("Invalid sprite rectangle: {name}"));
                     continue;
@@ -791,18 +837,51 @@ impl ContentStore {
     }
 }
 
-/// `const_images` key (upper-cased path) and the path as written for an image named in a
-/// resource CSV (relative to that CSV). No file system access: variants list the same sheet for
-/// thousands of sprites, so the existence check is left to [`resolve_image`] for new keys only.
-fn image_key(csv_path: &Path, name: &str) -> (String, PathBuf) {
-    let parent_path = csv_path.parent().unwrap_or_else(|| Path::new("")).join(name.replace('\\', std::path::MAIN_SEPARATOR_STR));
-    let parent = parent_path.to_string_lossy().to_uppercase();
-    (parent, parent_path)
+/// The game's `resources/` folder, which every image named by a resource CSV must stay inside.
+struct ResourceRoot {
+    dir: PathBuf,
+    canonical: Option<PathBuf>,
 }
 
-/// The file to open for [`image_key`]'s result: the path as written, else the upper-cased one.
-fn resolve_image(parent: &str, parent_path: PathBuf) -> PathBuf {
-    if parent_path.is_file() { parent_path } else { PathBuf::from(parent) }
+impl ResourceRoot {
+    /// `const_images` key (upper-cased path) and the path relative to the root for an image named
+    /// in `csv_path`. `None` for absolute paths and for `..` that climbs above the root. No file
+    /// system access: variants list the same sheet for thousands of sprites.
+    fn image_key(&self, csv_path: &Path, name: &str) -> Option<(String, PathBuf)> {
+        let normalized = name.replace('\\', std::path::MAIN_SEPARATOR_STR);
+        let candidate = Path::new(&normalized);
+        let csv_dir = csv_path.parent()?.strip_prefix(&self.dir).ok()?;
+        let mut rel = csv_dir.to_path_buf();
+        for component in candidate.components() {
+            match component {
+                // Reject drive-letter prefixes (`C:foo`) on Unix hosts too.
+                Component::Normal(part) if !part.to_string_lossy().contains(':') => rel.push(part),
+                Component::CurDir => {}
+                Component::ParentDir if rel.pop() => {}
+                _ => return None,
+            }
+        }
+        if rel.as_os_str().is_empty() {
+            return None;
+        }
+        let key = self.dir.join(&rel).to_string_lossy().to_uppercase();
+        Some((key, rel))
+    }
+
+    /// The file for [`Self::image_key`]'s result, resolved case-insensitively. `None` if it is
+    /// missing or a symlink / junction leads outside the root.
+    fn resolve_image(&self, rel: &Path) -> Option<PathBuf> {
+        let candidate = emuera_core::ci_path(&self.dir, rel);
+        if !candidate.is_file() {
+            return None;
+        }
+        if let Some(root) = &self.canonical
+            && !fs::canonicalize(&candidate).ok()?.starts_with(root)
+        {
+            return None;
+        }
+        Some(candidate)
+    }
 }
 
 fn probe_image_dimensions(path: &Path) -> image::ImageResult<(u32, u32)> {
