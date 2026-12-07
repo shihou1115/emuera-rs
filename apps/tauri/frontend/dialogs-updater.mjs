@@ -158,7 +158,9 @@ export function showUpdateDialog({
           : "アップデートを適用しました。手動で再起動してください。";
         break;
       case "available":
-        statusEl.textContent = `新しいバージョン v${r.latest_version} が利用可能です。アップデートを実行しますか？`;
+        statusEl.textContent = r.can_self_update
+          ? `新しいバージョン v${r.latest_version} が利用可能です。アップデートを実行しますか？`
+          : `新しいバージョン v${r.latest_version} が利用可能です。リリースページからダウンロードしてください。`;
         break;
       case "applying":
         statusEl.textContent = model.progress?.message || "アップデートを適用中…";
@@ -178,11 +180,17 @@ export function showUpdateDialog({
     if (r) {
       const parts = [`最新バージョン: ${r.tag_name}`];
       if (r.published_at) parts.push(`公開日: ${r.published_at.slice(0, 10)}`);
-      if (r.asset_name && r.asset_size != null) parts.push(`${r.asset_name} (${formatBytes(r.asset_size)})`);
-      if (r.expected_sha256) parts.push(`SHA-256: ${r.expected_sha256.slice(0, 16)}…`);
+      if (r.asset_name) {
+        const size = r.asset_size != null ? formatBytes(r.asset_size) : "";
+        parts.push(size ? `${r.asset_name} (${size})` : r.asset_name);
+      }
+      // A manual download needs the whole checksum to verify against.
+      if (r.expected_sha256) {
+        parts.push(r.can_self_update ? `SHA-256: ${r.expected_sha256.slice(0, 16)}…` : `SHA-256: ${r.expected_sha256}`);
+      }
       metaEl.textContent = parts.join(" / ");
       notesEl.textContent = r.release_notes || "リリースノートはありません。";
-      gameWarnEl.hidden = !(r.update_available && gameLoaded);
+      gameWarnEl.hidden = !(r.update_available && r.can_self_update && gameLoaded);
       blockEl.hidden = !(r.update_available && !r.can_self_update);
       blockEl.textContent = r.self_update_block_reason ?? "";
     }
@@ -197,7 +205,9 @@ export function showUpdateDialog({
         pct = Math.min(100, Math.round((ev.downloaded_bytes / ev.total_bytes) * 100));
         label += ` (${formatBytes(ev.downloaded_bytes)} / ${formatBytes(ev.total_bytes)}, ${pct}%)`;
       } else if (ev?.stage === "downloading") {
-        label += ` (${formatBytes(ev.downloaded_bytes)})`;
+        // Unknown total: show the bytes so far, or nothing rather than "()".
+        const done = formatBytes(ev.downloaded_bytes);
+        if (done) label += ` (${done})`;
       } else if (ev?.stage === "verifying" || ev?.stage === "verified") pct = 100;
       else if (ev?.stage === "extracting") pct = 100;
       else if (ev?.stage === "applying" || ev?.stage === "restarting") pct = 100;

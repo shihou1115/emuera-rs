@@ -494,6 +494,42 @@ test("v0.1.8 differential reload notices are translated for every outcome and re
     "Reloaded the changed ERB (3 functions updated)");
 });
 
+test("v0.1.9 reload notices without function names are translated cleanly in every language", async () => {
+  const { erbReloadMessage } = await import("./session-controller.mjs");
+  const expected = {
+    en: "Restarted because the changes cannot be reloaded in place: Running functions changed",
+    "zh-CN": "无法增量重新加载，已重启：正在执行的函数已更改",
+    "zh-TW": "無法增量重新載入，已重新啟動：正在執行的函式已變更",
+    ko: "변경분만 다시 불러올 수 없어 재시작했습니다: 실행 중인 함수가 변경되었습니다",
+  };
+  for (const fallback_reason of ["signature_changed", "private_dim_changed", "active_frame"]) {
+    for (const blocking_functions of [undefined, []]) {
+      const message = erbReloadMessage({ outcome: "full_reboot", fallback_reason, blocking_functions });
+      expectTranslated(message, `${fallback_reason}/${JSON.stringify(blocking_functions)}`);
+      for (const [lang, dict] of Object.entries(TRANSLATIONS)) {
+        const out = translateWith(compileDictionary(dict), message);
+        assert.doesNotMatch(out, /[:：]\s*$/, `${lang}: dangling colon in ${out}`);
+      }
+    }
+  }
+  const message = erbReloadMessage({ outcome: "full_reboot", fallback_reason: "active_frame", blocking_functions: [] });
+  for (const [lang, text] of Object.entries(expected)) {
+    assert.equal(translateWith(compileDictionary(TRANSLATIONS[lang]), message), text, lang);
+  }
+});
+
+test("v0.1.9 editor Browse button and Linux update-check strings are translated everywhere", () => {
+  const updater = rustMessages("../src-tauri/src/updater.rs");
+  const linux = updater.filter((m) => m.includes("Linux"));
+  assert.equal(linux.length, 2, linux.join("\n"));
+  for (const ja of [
+    ...linux,
+    "参照…", "エディタの実行ファイルを選択", "実行ファイルを選択できませんでした",
+    "新しいバージョン v0.1.9 が利用可能です。リリースページからダウンロードしてください。",
+    "新しいバージョン v0.1.9 が利用可能です。アップデートを実行しますか？",
+  ]) expectTranslated(ja);
+});
+
 test("v0.1.8 diagnostic patch, history, search and editor-setting labels are translated everywhere", async () => {
   const diag = await import("./diag-explain.mjs");
   const history = await import("./dialogs-patch-history.mjs");

@@ -980,4 +980,15 @@ export const EN = {
   "エディタ設定を保存しました": "Editor setting saved",
   "使えるプレースホルダ: {0}": "Placeholders: {0}",
   "警告・エラーの file:line をクリックしたときに開くエディタのコマンドです。空欄なら OS の既定のアプリで開きます（行番号へは移動しません）。": "The editor command used when you click a file:line in the warnings and errors. Leave it empty to open files with the OS default app (it cannot jump to the line).",
+
+  // ---- v0.1.9 Track 1A: reload reasons without function names, editor Browse, Linux update check
+  "関数の定義（引数・属性）が変更されました": "Function definitions (arguments / attributes) changed",
+  "関数内 #DIM が変更されました": "#DIM inside functions changed",
+  "実行中の関数が変更されました": "Running functions changed",
+  "参照…": "Browse…",
+  "エディタの実行ファイルを選択": "Choose the editor executable",
+  "実行ファイルを選択できませんでした": "Could not choose an executable",
+  "新しいバージョン v{0} が利用可能です。リリースページからダウンロードしてください。": "Version v{0} is available. Download it from the release page.",
+  "Linux 版はアプリ内の自動置換アップデートに対応していません。リリースページから .tar.gz をダウンロードし、SHA-256 チェックサムを確認してから展開・置き換えてください。": "The Linux build cannot replace itself in the app. Download the .tar.gz from the release page, check its SHA-256 checksum, then extract it over your installation.",
+  "このリリースに Linux x64 用 .tar.gz アセットが含まれていません。リリースページを確認してください。": "This release has no Linux x64 .tar.gz. Check the release page.",
 };

@@ -72,3 +72,45 @@ test("dialog shows a single retry action and renders byte and verification progr
   assert.equal(checks, 2);
   assert.equal(applies, 2);
 });
+
+test("a Linux manual-download result shows the asset without a size, the full checksum and no apply", async () => {
+  const doc = testDocument();
+  const get = (id) => doc.getElementById("upd-" + id);
+  const sha = "2".repeat(64);
+  const invoke = async () => ({
+    update_available: true, can_self_update: false, tag_name: "v0.1.9", latest_version: "0.1.9",
+    current_version: "0.1.8", asset_name: "emuera-rs-v0.1.9-linux-x64.tar.gz", asset_size: null,
+    expected_sha256: sha, release_url: "https://github.com/x/y/releases/tag/v0.1.9",
+    self_update_block_reason: "Linux 版はアプリ内の自動置換アップデートに対応していません。",
+  });
+  showUpdateDialog({ doc, invoke, gameLoaded: true });
+  await get("check").click();
+  const meta = get("meta").textContent;
+  assert.match(meta, /emuera-rs-v0\.1\.9-linux-x64\.tar\.gz(?! \()/);
+  assert.ok(meta.includes(`SHA-256: ${sha}`), meta);
+  assert.doesNotMatch(meta, /\(\)/);
+  assert.equal(get("status").textContent, "新しいバージョン v0.1.9 が利用可能です。リリースページからダウンロードしてください。");
+  assert.equal(get("block-reason").hidden, false);
+  assert.match(get("block-reason").textContent, /Linux/);
+  assert.equal(get("game-warn").hidden, true, "no restart warning when nothing is applied in-app");
+  assert.equal(get("apply").disabled, true);
+  assert.equal(get("open-release").hidden, false);
+});
+
+test("download progress without a total shows the bytes so far, or nothing instead of empty parentheses", async () => {
+  const doc = testDocument();
+  const get = (id) => doc.getElementById("upd-" + id);
+  let progress;
+  const invoke = async (command) => {
+    if (command === "check_for_updates") return { update_available: true, can_self_update: true, tag_name: "v0.1.9", latest_version: "0.1.9" };
+    progress({ stage: "downloading", message: "DL", downloaded_bytes: 2048 });
+    assert.equal(get("progress-text").textContent, "DL (2 KiB)");
+    progress({ stage: "downloading", message: "DL" });
+    assert.equal(get("progress-text").textContent, "DL");
+    return { restarting: true };
+  };
+  showUpdateDialog({ doc, invoke, subscribeProgress(fn) { progress = fn; } });
+  await get("check").click();
+  assert.equal(get("meta").textContent, "最新バージョン: v0.1.9");
+  await get("apply").click();
+});

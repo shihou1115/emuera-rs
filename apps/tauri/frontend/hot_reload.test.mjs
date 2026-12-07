@@ -79,6 +79,24 @@ test("every outcome and fallback reason has its notification", () => {
   }
 });
 
+test("reasons that list functions leave no dangling colon when the list is missing or empty", () => {
+  const bare = {
+    signature_changed: "関数の定義（引数・属性）が変更されました",
+    private_dim_changed: "関数内 #DIM が変更されました",
+    active_frame: "実行中の関数が変更されました",
+  };
+  for (const [reason, text] of Object.entries(bare)) {
+    for (const blocking of [undefined, null, [], [""], ["  "], "SHOP"]) {
+      const message = erbReloadMessage(report({ outcome: "full_reboot", fallback_reason: reason, blocking_functions: blocking }));
+      assert.equal(message, `差分再読込できないため再起動しました: ${text}`, `${reason} / ${JSON.stringify(blocking)}`);
+      assert.doesNotMatch(message, /[:：]\s*$/);
+    }
+  }
+  // Blank names are skipped inside a real list.
+  assert.equal(erbReloadMessage(report({ outcome: "full_reboot", fallback_reason: "active_frame", blocking_functions: ["SHOP", " ", "EVENT"] })),
+    "差分再読込できないため再起動しました: 実行中の関数が変更されました: SHOP, EVENT");
+});
+
 test("reloadErb sends the mode and applies result.snapshot", async () => {
   const { ctrl, calls } = controller({
     reload_erb: ({ mode }) => ({

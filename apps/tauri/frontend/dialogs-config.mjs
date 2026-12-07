@@ -269,6 +269,60 @@ export const EDITOR_PRESETS = [
 export const EDITOR_PLACEHOLDERS = ["{file}", "{line}", "{column}", "{dir}"];
 
 /**
+ * Splits a template into its program token (unquoted, as `editor_open.rs` tokenizes it: whitespace
+ * separates, `"…"` groups, `""` inside quotes is `"`) and the raw argument text after it.
+ */
+export function splitEditorTemplate(template) {
+  const text = String(template ?? "").trim();
+  let program = "";
+  let quoted = false;
+  let i = 0;
+  for (; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { program += '"'; i++; } else quoted = false;
+      } else program += ch;
+    } else if (ch === '"') quoted = true;
+    else if (/\s/.test(ch)) break;
+    else program += ch;
+  }
+  return { program, args: text.slice(i).trim() };
+}
+
+/** Quotes a program path for a template when it contains whitespace or quotes. */
+export function quoteEditorProgram(path) {
+  const text = String(path ?? "");
+  return /[\s"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+const DEFAULT_EDITOR_ARGS = '"{file}"';
+const normalizeArgs = (args) => String(args ?? "").trim().replace(/\s+/g, " ");
+/** Argument parts that come from a preset (or the plain default), i.e. not the player's own. */
+const PRESET_EDITOR_ARGS = new Set([DEFAULT_EDITOR_ARGS,
+  ...EDITOR_PRESETS.filter((p) => p.template).map((p) => normalizeArgs(splitEditorTemplate(p.template).args))]);
+
+/** Preset arguments for an editor executable, from its file name. */
+export function inferEditorArgs(path) {
+  const name = String(path ?? "").split(/[\\/]/).pop().toLowerCase();
+  const stem = name.replace(/\.(exe|cmd|bat|com|sh|appimage)$/, "");
+  if (stem.startsWith("sakura")) return '-Y={line} -X={column} "{file}"';
+  if (["code", "code-insiders", "codium", "cursor"].includes(stem)) return '-g "{file}:{line}:{column}"';
+  return DEFAULT_EDITOR_ARGS;
+}
+
+/**
+ * The template after picking `path` as the editor program: the path is quoted when it contains
+ * spaces, and the player's own arguments are kept; preset or missing arguments are replaced by the
+ * ones inferred from the executable name (sakura / VS Code / Cursor / plain `"{file}"`).
+ */
+export function editorTemplateForExecutable(path, currentTemplate = "") {
+  const { args } = splitEditorTemplate(currentTemplate);
+  const own = args && !PRESET_EDITOR_ARGS.has(normalizeArgs(args));
+  return `${quoteEditorProgram(path)} ${own ? args : inferEditorArgs(path)}`;
+}
+
+/**
  * Headless model for `get_editor_settings` / `save_editor_settings`. A backend without these commands
  * (or one that rejects) leaves `available` false instead of throwing, so the config dialog still opens.
  */
@@ -305,15 +359,24 @@ export function createEditorSettingsModel(invoke) {
         return false;
       }
     },
+    /** Opens the native file picker; resolves to the chosen path or null. */
+    async pickExecutable() {
+      const path = await invoke("pick_editor_executable", {});
+      return path ? String(path) : null;
+    },
   };
   return model;
 }
 
-/** The 外部エディタ tab of the config dialog. Returns `{ root, input, status, model }`. */
-export function editorSettingsSection(doc, editor) {
+/**
+ * The 外部エディタ tab of the config dialog. Returns `{ root, input, status, model, browse }`.
+ * `invoke` is optional: without it the Browse button uses `editor.pickExecutable`, and it is
+ * hidden when neither is available.
+ */
+export function editorSettingsSection(doc, editor, invoke) {
   const id = "cfg-editor-template";
   const input = el(doc, "input", {
-    type: "text", id, class: "cfg-editor-template", autocomplete: "off", spellcheck: "false",
+    type: "text", id, class: "cfg-editor-template", autocomplete: "off", spellcheck: "false", style: "flex: 1 1 auto; min-width: 0;",
     placeholder: 'code -g "{file}:{line}:{column}"', "aria-label": "コマンドテンプレート",
   });
   input.value = editor.template;
@@ -342,15 +405,35 @@ export function editorSettingsSection(doc, editor) {
   });
   const reset = el(doc, "button", { type: "button", id: "cfg-editor-reset", text: "元に戻す" });
   reset.addEventListener("click", () => { input.value = editor.template = editor.saved; setStatus(""); });
+  const pick = typeof invoke === "function"
+    ? async () => { const path = await invoke("pick_editor_executable", {}); return path ? String(path) : null; }
+    : typeof editor.pickExecutable === "function" ? () => editor.pickExecutable() : null;
+  const browse = el(doc, "button", {
+    type: "button", id: "cfg-editor-browse", class: "ghost", text: "参照…", title: "エディタの実行ファイルを選択",
+  });
+  browse.hidden = !pick;
+  browse.addEventListener("click", async () => {
+    if (!pick) return;
+    browse.disabled = true;
+    try {
+      const path = await pick();
+      if (!path) return;
+      input.value = editor.template = editorTemplateForExecutable(path, input.value);
+      setStatus("");
+      input.focus?.();
+    } catch (error) {
+      setStatus(ipcErrorText(error) || "実行ファイルを選択できませんでした", true);
+    } finally { browse.disabled = false; }
+  });
   const root = el(doc, "div", { class: "cfg-editor" },
     el(doc, "p", { class: "cfg-desc", text: "警告・エラーの file:line をクリックしたときに開くエディタのコマンドです。空欄なら OS の既定のアプリで開きます（行番号へは移動しません）。" }),
     el(doc, "label", { for: id, class: "cfg-label", text: "コマンドテンプレート" }),
-    input,
+    el(doc, "div", { class: "cfg-editor-row", style: "display: flex; gap: 6px; align-items: center;" }, input, browse),
     presets,
     el(doc, "p", { class: "cfg-editor-hint", text: `使えるプレースホルダ: ${EDITOR_PLACEHOLDERS.join(" ")}` }),
     status,
     el(doc, "div", { class: "cfg-editor-actions" }, save, reset));
-  return { root, input, status, model: editor };
+  return { root, input, status, model: editor, browse };
 }
 
 export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUpdate }) {
@@ -422,7 +505,7 @@ export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUp
     for (const f of tab.fields) content.appendChild(buildRow(f));
     return { title: tab.title, content };
   });
-  const editorUi = editorSettingsSection(doc, editor);
+  const editorUi = editorSettingsSection(doc, editor, invoke);
   defs.push({ title: "外部エディタ", content: editorUi.root });
 
   const search = el(doc, "input", {

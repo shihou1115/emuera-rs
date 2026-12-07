@@ -73,8 +73,11 @@ export function erbReloadMessage(report) {
       : "変更されたファイルはありません";
   }
   if (!reason || reason === "requested") return "ゲームを再起動しました";
-  const fns = (report.blocking_functions ?? []).join(", ");
-  const text = (RELOAD_REASONS[reason] ?? RELOAD_REASONS.internal).replace("{fns}", () => fns);
+  const fns = (Array.isArray(report.blocking_functions) ? report.blocking_functions : [])
+    .map((name) => String(name ?? "").trim()).filter(Boolean).join(", ");
+  const template = RELOAD_REASONS[reason] ?? RELOAD_REASONS.internal;
+  // Without function names, drop the ": {fns}" tail instead of leaving a dangling colon.
+  const text = fns ? template.replace("{fns}", () => fns) : template.replace(/\s*[:：]\s*\{fns\}$/, "");
   return `差分再読込できないため再起動しました: ${text}`;
 }
 

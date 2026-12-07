@@ -431,8 +431,12 @@ pub fn run() {
                 };
                 let _ = window.set_background_color(Some(bg));
                 // v0.1.8 E: restore the saved window geometry (clamped to the connected monitors).
+                // The window starts hidden ("visible": false) so it never flashes at the default spot.
                 if let Ok(dir) = handle.path().app_data_dir() {
                     ui_state::restore_main_window(&window, &app.state::<ui_state::UiStateStore>(), dir);
+                } else {
+                    let _ = window.show();
+                    app.state::<ui_state::UiStateStore>().start_tracking();
                 }
             }
             Ok(())
@@ -493,6 +497,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             minimize_window,
             pick_game_dir,
+            pick_editor_executable,
             get_session_state,
             load_game,
             submit_text_input,
