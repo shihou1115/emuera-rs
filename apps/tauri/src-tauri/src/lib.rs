@@ -2,6 +2,7 @@ pub mod ai;
 pub mod commands;
 pub mod diag_analysis;
 pub mod diag_batch;
+pub mod diag_report;
 pub mod diag_patch;
 pub mod editor_open;
 pub mod erb_reload;
