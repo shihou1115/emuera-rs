@@ -30,3 +30,47 @@ jobs:
       - name: Frontend tests
         working-directory: apps/tauri/frontend
         run: node --test
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check version consistency
+        shell: bash
+        run: python scripts/package-release.py check-version
+      # Stub binaries exercise the real packaging script without a release build.
+      - name: Packaging dry run
+        shell: bash
+        run: |
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            platform=windows exe=.exe suffix=windows-x64 ext=.zip
+          else
+            platform=linux exe= suffix=linux-x64 ext=.tar.gz
+          fi
+          work="${RUNNER_TEMP}/emuera-package-dry-run"
+          rm -rf "${work}"
+          trap 'rm -rf "${work}"' EXIT
+          mkdir -p "${work}/bin" "${work}/dist"
+          echo stub > "${work}/bin/emuera-tauri${exe}"
+          echo stub > "${work}/bin/emuera-cli${exe}"
+          # Python prints CRLF on Windows.
+          tag="$(python scripts/package-release.py check-version | tr -d '\r')"
+          python scripts/package-release.py package --platform "${platform}" --tag "${tag}" \
+            --bin-dir "${work}/bin" --out-dir "${work}/dist"
+          base="emuera-rs-${tag}-${suffix}"
+          test -f "${work}/dist/${base}${ext}"
+          test -f "${work}/dist/${base}${ext}.sha256"
+          (cd "${work}/dist" && sha256sum -c "${base}${ext}.sha256")
+          python - "${work}/dist/${base}${ext}" "${base}" "${exe}" <<'PY'
+          import sys, tarfile, zipfile
+
+          archive, base, exe = sys.argv[1:]
+          if archive.endswith(".zip"):
+              with zipfile.ZipFile(archive) as zf:
+                  names = set(zf.namelist())
+          else:
+              with tarfile.open(archive) as tf:
+                  names = {m.name for m in tf.getmembers() if m.isfile()}
+          missing = [n for n in (f"{base}/emuera-rs{exe}", f"{base}/emuera-cli{exe}") if n not in names]
+          if missing:
+              sys.exit(f"missing from {archive}: {missing}")
+          print(f"{len(names)} files; binaries present")
+          PY
