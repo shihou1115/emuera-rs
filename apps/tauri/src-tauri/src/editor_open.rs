@@ -226,9 +226,14 @@ fn shell_forbidden(program: &str) -> IpcError {
 
 /// Rejects shells and script hosts by file stem (case-insensitive).
 pub fn check_program_allowed(program: &Path) -> Result<(), IpcError> {
-    let stem = program.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let raw = program.to_string_lossy();
+    let basename = raw.rsplit(['/', '\\']).next().unwrap_or(raw.as_ref());
+    let stem = Path::new(basename)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     if SHELL_DENY_LIST.contains(&stem.as_str()) {
-        return Err(shell_forbidden(&program.to_string_lossy()));
+        return Err(shell_forbidden(&raw));
     }
     Ok(())
 }
