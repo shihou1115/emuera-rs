@@ -51,10 +51,33 @@ const SESSION_STACK_SIZE: usize = 256 * 1024 * 1024;
 
 type Job = Box<dyn FnOnce(&mut Option<AppSession>) + Send>;
 
+fn collect_llm_config_secrets(llm_cfg: &LlmConfig) -> Vec<String> {
+    let mut secrets = Vec::new();
+    if !llm_cfg.api_key.trim().is_empty() {
+        secrets.push(llm_cfg.api_key.clone());
+    }
+    if !llm_cfg.comfyui.api_key.trim().is_empty() {
+        secrets.push(llm_cfg.comfyui.api_key.clone());
+    }
+    for profile in llm_cfg.profiles.values() {
+        if let Some(key) = profile.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            secrets.push(key.to_owned());
+        }
+    }
+    secrets
+}
+
+fn collect_llm_config_secrets_from_dir(app_data_dir: &std::path::Path) -> Vec<String> {
+    let cfg = emuera_llm::load_config(&app_data_dir.join(emuera_llm::LLM_CONFIG_FILE_NAME))
+        .unwrap_or_default();
+    collect_llm_config_secrets(&cfg)
+}
+
 pub struct SessionHost {
     jobs: mpsc::Sender<Job>,
     startup_debug: bool,
     applied_window_seq: AtomicU64,
+    app_data_dir: Option<PathBuf>,
 }
 
 impl SessionHost {
@@ -67,7 +90,17 @@ impl SessionHost {
     }
 
     pub(crate) fn new_with_ai(args: StartupArgs, llm_enabled: bool, comfyui_enabled: bool) -> Self {
+        Self::new_with_ai_and_data_dir(args, llm_enabled, comfyui_enabled, None)
+    }
+
+    pub(crate) fn new_with_ai_and_data_dir(
+        args: StartupArgs,
+        llm_enabled: bool,
+        comfyui_enabled: bool,
+        app_data_dir: Option<PathBuf>,
+    ) -> Self {
         let startup_debug = args.debug_mode;
+        let thread_data_dir = app_data_dir.clone();
         let (jobs, queue) = mpsc::channel::<Job>();
         // Keep the runtime and its console on one thread. IPC and asset rendering share this queue.
         // 数千行を行連結した1つの式 (SinEraTenseiP の ERH など) は式木が深く、既定の 2MB では溢れる。
@@ -75,7 +108,17 @@ impl SessionHost {
             let mut session = AppSession::from_startup_with_ai(StartupArgs {
                 game_dir: None, ..args.clone()
             }, llm_enabled, comfyui_enabled);
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.load_startup_game(args))).is_err() {
+            let startup_game = args.game_dir.as_ref().map(|p| p.to_string_lossy().into_owned());
+            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.load_startup_game(args))) {
+                if let Some(dir) = thread_data_dir.as_deref() {
+                    let msg = crate::diag_report::extract_panic_message_raw(payload.as_ref());
+                    let mut secret_strings = collect_llm_config_secrets_from_dir(dir);
+                    if let Some(game) = startup_game {
+                        secret_strings.push(game);
+                    }
+                    let secrets: Vec<&str> = secret_strings.iter().map(String::as_str).collect();
+                    let _ = crate::diag_report::write_crash_log(dir, "session_startup", &msg, &secrets);
+                }
                 session = session.recover_from_panic("セッション初期化中にパニックが発生しました。");
             }
             let mut slot = Some(session);
@@ -83,7 +126,7 @@ impl SessionHost {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut slot)));
             }
         }).expect("failed to spawn session thread");
-        Self { jobs, startup_debug, applied_window_seq: AtomicU64::new(0) }
+        Self { jobs, startup_debug, applied_window_seq: AtomicU64::new(0), app_data_dir }
     }
 
     pub fn call<T: Send + 'static>(
@@ -104,12 +147,23 @@ impl SessionHost {
     ) {
         let cb = std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
         let cb_worker = std::sync::Arc::clone(&cb);
+        let crash_dir = self.app_data_dir.clone();
         let res = self.jobs.send(Box::new(move |slot| {
             let session = slot.get_or_insert_with(AppSession::new);
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(session)));
             let result = match panicked {
                 Ok(r) => r,
-                Err(_) => {
+                Err(payload) => {
+                    if let Some(dir) = crash_dir.as_deref() {
+                        let summary = session.diagnostic_summary();
+                        let mut secret_strings = collect_llm_config_secrets_from_dir(dir);
+                        if let Some(game_dir) = summary.game_dir_secret.as_ref() {
+                            secret_strings.push(game_dir.to_string_lossy().into_owned());
+                        }
+                        let secrets: Vec<&str> = secret_strings.iter().map(String::as_str).collect();
+                        let msg = crate::diag_report::extract_panic_message_raw(payload.as_ref());
+                        let _ = crate::diag_report::write_crash_log(dir, "session_job", &msg, &secrets);
+                    }
                     // Replace potentially torn state with a clean recoverable session.
                     *slot = Some(session.recover_from_panic("処理中に内部エラー(panic)が発生しました。再起動してください。"));
                     Err("処理中に内部エラー(panic)が発生しました。".into())
@@ -130,29 +184,83 @@ impl SessionHost {
     }
 }
 
-fn apply_window_geometry(window: &Window, geom: &WindowGeometry) {
+/// Applies an `emuera.config` window frame (precedence plan 1).
+///
+/// - The title and the resize constraints (min/max size, resizable, maximizable) always follow
+///   `emuera.config`.
+/// - The size, position and maximized state follow `emuera.config` only when `force_config` is set
+///   (the player just saved a new frame in the settings dialog; the remembered geometry is then
+///   discarded) or when no player geometry is remembered yet. Otherwise the restored
+///   `ui_state.json` geometry wins. A non-sizable window still gets the configured size, since the
+///   player could not have chosen another one.
+/// - The programmatic resize/move runs with geometry tracking paused, so it is not recorded as the
+///   player's choice, and a `SetWindowPos` position is clamped into the monitor work areas.
+fn apply_window_geometry(window: &Window, ui_store: &crate::ui_state::UiStateStore, geom: &WindowGeometry, force_config: bool) {
     let _ = window.set_title(&geom.title);
-    if (!geom.window_maximized || !geom.sizable_window) && window.is_maximized().unwrap_or(false) {
-        let _ = window.unmaximize();
-    }
     let min_w = f64::from(geom.inner_width).min(320.0);
     let min_h = f64::from(geom.inner_height).min(160.0);
     let _ = window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(min_w, min_h))));
     let _ = window.set_max_size(None::<tauri::Size>);
-    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-        f64::from(geom.inner_width),
-        f64::from(geom.inner_height),
-    )));
-    if geom.set_window_pos {
-        let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
-            f64::from(geom.window_pos_x),
-            f64::from(geom.window_pos_y),
-        )));
-    }
     let _ = window.set_resizable(geom.sizable_window);
     let _ = window.set_maximizable(geom.sizable_window);
-    if geom.sizable_window && geom.window_maximized {
-        let _ = window.maximize();
+    if force_config {
+        ui_store.clear_window_geometry();
+    }
+    let apply_frame = force_config || !ui_store.has_saved_geometry();
+    if !apply_frame && geom.sizable_window {
+        return;
+    }
+    ui_store.with_tracking_paused(|| {
+        if (!apply_frame || !geom.window_maximized || !geom.sizable_window) && window.is_maximized().unwrap_or(false) {
+            let _ = window.unmaximize();
+        }
+        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            f64::from(geom.inner_width),
+            f64::from(geom.inner_height),
+        )));
+        if apply_frame && geom.set_window_pos {
+            set_config_window_position(window, geom);
+        }
+        if apply_frame && geom.sizable_window && geom.window_maximized {
+            let _ = window.maximize();
+        }
+        // Window setters are queued to the event loop; this getter waits for them (and the
+        // `Resized` / `Moved` events they raise) before tracking resumes.
+        let _ = window.is_maximized();
+    });
+}
+
+/// Moves the window to the configured `SetWindowPos` spot, kept inside the monitor work areas.
+fn set_config_window_position(window: &Window, geom: &WindowGeometry) {
+    let apply_clamped = |scale: f64| {
+        let (frame_w, frame_h) = window.outer_size().ok().zip(window.inner_size().ok())
+            .map(|(outer, inner)| (
+                f64::from(outer.width.saturating_sub(inner.width)) / scale,
+                f64::from(outer.height.saturating_sub(inner.height)) / scale,
+            ))
+            .unwrap_or_default();
+        let monitors = crate::ui_state::window_monitor_rects(window);
+        match crate::ui_state::clamp_config_window_position(
+            geom.window_pos_x, geom.window_pos_y,
+            f64::from(geom.inner_width) + frame_w, f64::from(geom.inner_height) + frame_h,
+            scale, &monitors,
+        ) {
+            Some((x, y)) => {
+                let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+            }
+            None => {
+                let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+                    f64::from(geom.window_pos_x),
+                    f64::from(geom.window_pos_y),
+                )));
+            }
+        }
+    };
+    let initial_scale = window.scale_factor().unwrap_or(1.0);
+    apply_clamped(initial_scale);
+    let post_scale = window.scale_factor().unwrap_or(initial_scale);
+    if (post_scale - initial_scale).abs() > 0.001 {
+        apply_clamped(post_scale);
     }
 }
 
@@ -179,22 +287,40 @@ pub async fn pick_game_dir(app: AppHandle) -> SessionResult<Option<PathBuf>> {
     folder.map(|path| path.into_path().map_err(|error| error.to_string())).transpose()
 }
 
+/// File-dialog filter for the external editor executable (`None` → any file).
+pub fn editor_executable_filter(target_os: &str) -> Option<(&'static str, &'static [&'static str])> {
+    (target_os == "windows").then_some(("Executable", &["exe", "cmd", "bat"][..]))
+}
+
 #[tauri::command(rename_all = "snake_case")]
-pub async fn get_session_state(app: AppHandle, window: Window, host: State<'_, SessionHost>) -> SessionResult<SessionSnapshot> {
+pub async fn pick_editor_executable(app: AppHandle) -> SessionResult<Option<PathBuf>> {
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let mut dialog = app.dialog().file();
+    if let Some((name, extensions)) = editor_executable_filter(std::env::consts::OS) {
+        dialog = dialog.add_filter(name, extensions);
+    }
+    dialog.pick_file(move |file| { let _ = send.send(file); });
+    let file = tauri::async_runtime::spawn_blocking(move || receive.recv().ok().flatten())
+        .await.map_err(|error| error.to_string())?;
+    file.map(|path| path.into_path().map_err(|error| error.to_string())).transpose()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_session_state(app: AppHandle, window: Window, host: State<'_, SessionHost>, ui_store: State<'_, crate::ui_state::UiStateStore>) -> SessionResult<SessionSnapshot> {
     let (snap, seq, geom) = host.call(move |s| Ok((s.get_session_state(), s.load_seq(), s.window_geometry())))?;
     if let Some(geom) = geom
         && host.applied_window_seq.swap(seq, Ordering::SeqCst) != seq
     {
         // First look at a game loaded from the command line (or a reload): size the window
         // and remember the game for the launcher.
-        apply_window_geometry(&window, &geom);
+        apply_window_geometry(&window, &ui_store, &geom, false);
         record_recent(&app, &snap);
     }
     Ok(snap)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn load_game(app: AppHandle, window: Window, host: State<'_, SessionHost>, game_dir: PathBuf, save_dir: Option<PathBuf>, debug_mode: Option<bool>) -> SessionResult<SessionSnapshot> {
+pub async fn load_game(app: AppHandle, window: Window, host: State<'_, SessionHost>, ui_store: State<'_, crate::ui_state::UiStateStore>, game_dir: PathBuf, save_dir: Option<PathBuf>, debug_mode: Option<bool>) -> SessionResult<SessionSnapshot> {
     let startup_debug = host.startup_debug;
     let (snap, seq, geom) = host.call(move |s| {
         let snap = s.load_game(game_dir, save_dir, debug_mode.unwrap_or(startup_debug));
@@ -202,7 +328,7 @@ pub async fn load_game(app: AppHandle, window: Window, host: State<'_, SessionHo
     })?;
     if let Some(geom) = geom {
         host.applied_window_seq.store(seq, Ordering::SeqCst);
-        apply_window_geometry(&window, &geom);
+        apply_window_geometry(&window, &ui_store, &geom, false);
     }
     record_recent(&app, &snap);
     Ok(snap)
@@ -324,20 +450,20 @@ pub async fn goto_title(window: Window, host: State<'_, SessionHost>) -> Session
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn reboot_game(window: Window, host: State<'_, SessionHost>) -> SessionResult<SessionSnapshot> {
+pub async fn reboot_game(window: Window, host: State<'_, SessionHost>, ui_store: State<'_, crate::ui_state::UiStateStore>) -> SessionResult<SessionSnapshot> {
     let (snap, seq, geom) = host.call(move |s| {
         let snap = s.reboot_game();
         Ok((snap, s.load_seq(), s.window_geometry()))
     })?;
     if let Some(geom) = geom {
         host.applied_window_seq.store(seq, Ordering::SeqCst);
-        apply_window_geometry(&window, &geom);
+        apply_window_geometry(&window, &ui_store, &geom, false);
     }
     Ok(snap)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn reload_erb(window: Window, host: State<'_, SessionHost>, mode: Option<crate::erb_reload::ReloadErbMode>) -> SessionResult<crate::erb_reload::ReloadErbResult> {
+pub async fn reload_erb(window: Window, host: State<'_, SessionHost>, ui_store: State<'_, crate::ui_state::UiStateStore>, mode: Option<crate::erb_reload::ReloadErbMode>) -> SessionResult<crate::erb_reload::ReloadErbResult> {
     let (result, seq, geom) = host.call(move |s| {
         let result = s.reload_erb_with(mode.unwrap_or_default());
         Ok((result, s.load_seq(), s.window_geometry()))
@@ -347,7 +473,7 @@ pub async fn reload_erb(window: Window, host: State<'_, SessionHost>, mode: Opti
         && let Some(geom) = geom
     {
         host.applied_window_seq.store(seq, Ordering::SeqCst);
-        apply_window_geometry(&window, &geom);
+        apply_window_geometry(&window, &ui_store, &geom, false);
     }
     let _ = window.emit("erb-reloaded", &result.report);
     Ok(result)
@@ -369,7 +495,7 @@ pub async fn get_plain_log(host: State<'_, SessionHost>) -> SessionResult<String
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn save_config(window: Window, host: State<'_, SessionHost>, config: Config, reboot: bool) -> SessionResult<SessionSnapshot> {
+pub async fn save_config(window: Window, host: State<'_, SessionHost>, ui_store: State<'_, crate::ui_state::UiStateStore>, config: Config, reboot: bool) -> SessionResult<SessionSnapshot> {
     let (prev_geom, snap, seq, new_geom) = host.call(move |s| {
         let prev_geom = s.window_geometry();
         let snap = s.save_config(config, reboot)?;
@@ -379,7 +505,7 @@ pub async fn save_config(window: Window, host: State<'_, SessionHost>, config: C
         let _ = window.set_title(&geom.title);
         if reboot || prev_geom.as_ref().is_none_or(|p| !p.same_frame(&geom)) {
             host.applied_window_seq.store(seq, Ordering::SeqCst);
-            apply_window_geometry(&window, &geom);
+            apply_window_geometry(&window, &ui_store, &geom, true);
         }
     }
     Ok(snap)
@@ -393,6 +519,30 @@ pub async fn set_macro(host: State<'_, SessionHost>, group: usize, fkey: usize, 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn output_log(host: State<'_, SessionHost>, hide_info: Option<bool>) -> SessionResult<SavedLog> {
     host.call(move |s| s.output_log(hide_info.unwrap_or_default()))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn export_diagnostic_report(app: AppHandle, host: State<'_, SessionHost>) -> SessionResult<String> {
+    let summary = host.call(|s| Ok(s.diagnostic_summary()))?;
+    let llm_cfg = llm_config_file(&app)
+        .ok()
+        .and_then(|path| emuera_llm::load_config(&path).ok())
+        .unwrap_or_default();
+    let mut secret_strings = collect_llm_config_secrets(&llm_cfg);
+    if let Some(dir) = summary.game_dir_secret.as_ref() {
+        secret_strings.push(dir.to_string_lossy().into_owned());
+    }
+    let secret_refs: Vec<&str> = secret_strings.iter().map(String::as_str).collect();
+    let excerpt = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .and_then(|dir| crate::diag_report::latest_crash_log_excerpt(&dir, 4000));
+    let mut input = crate::diag_report::DiagnosticReportInput::from_summary(&summary, &secret_refs);
+    input.llm_enabled = llm_cfg.enabled;
+    input.llm_endpoint_host = (!llm_cfg.base_url.trim().is_empty()).then_some(llm_cfg.base_url.as_str());
+    input.latest_crash_excerpt = excerpt.as_deref();
+    Ok(crate::diag_report::build_diagnostic_report(&input))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -989,6 +1139,47 @@ macro_rules! phase_two_request {
     };
 }
 
+/// Error for a structured LLM reply whose JSON shape slipped past schema validation.
+pub const AI_MALFORMED_RESPONSE: &str = "AI response had an unexpected shape";
+
+/// Keeps at most 8 watch entries under `key` and returns their expressions, or `None` when the
+/// reply is not the expected array of strings (or `{"expr": string}` objects when `suggested`).
+pub fn ai_watch_exprs(data: &mut serde_json::Value, key: &str, suggested: bool) -> Option<Vec<String>> {
+    let watches = data.get_mut(key)?.as_array_mut()?;
+    watches.truncate(8);
+    watches.iter().map(|item| {
+        let expr = if suggested { item.get("expr")? } else { item };
+        expr.as_str().map(str::to_owned)
+    }).collect()
+}
+
+/// Drops `matches` whose value is not a visible button (or repeats one) and records the count in
+/// `dropped_hallucinations`. `false` when `matches` is not an array.
+pub fn retain_visible_choice_matches(data: &mut serde_json::Value, visible: &std::collections::HashSet<&str>) -> bool {
+    let Some(matches) = data.get_mut("matches").and_then(serde_json::Value::as_array_mut) else { return false };
+    let count = matches.len();
+    let mut seen = std::collections::HashSet::new();
+    matches.retain(|item| item.get("value").and_then(serde_json::Value::as_str).is_some_and(|value|
+        visible.contains(value) && seen.insert(value.to_owned())));
+    let dropped = count - matches.len();
+    data["dropped_hallucinations"] = json!(dropped);
+    true
+}
+
+/// Strips control characters and surrounding blanks from `sequence`, noting it in `cautions`.
+/// `false` when `sequence` is not a string or `cautions` is not an array.
+pub fn sanitize_key_macro_draft(data: &mut serde_json::Value) -> bool {
+    let Some(original) = data.get("sequence").and_then(serde_json::Value::as_str) else { return false };
+    let replaced: String = original.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let clean = replaced.trim().to_owned();
+    if clean != original {
+        let Some(cautions) = data.get_mut("cautions").and_then(serde_json::Value::as_array_mut) else { return false };
+        cautions.push(json!("制御文字または前後の空白を除去しました。"));
+    }
+    data["sequence"] = json!(clean);
+    true
+}
+
 fn validate_ai_watches(
     host: &SessionHost, outcome: AiCallOutcome<serde_json::Value>, suggested: bool,
     config: &LlmConfig, game_dir: &str,
@@ -996,17 +1187,17 @@ fn validate_ai_watches(
     let mut outcome = reconcile_ai_outcome(host, outcome)?;
     let Some(data) = &mut outcome.data else { return Ok(outcome) };
     let key = if suggested { "suggestions" } else { "suggested_watches" };
-    let watches = data[key].as_array_mut().expect("validated array");
-    watches.truncate(8);
-    let exprs: Vec<_> = watches.iter().map(|item| {
-        let expr = if suggested { &item["expr"] } else { item };
-        expr.as_str().expect("validated expression").to_owned()
-    }).collect();
+    let Some(exprs) = ai_watch_exprs(data, key, suggested) else {
+        return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE));
+    };
     let epoch = outcome.epoch;
     let validation = host.call(move |session| Ok(
         (session.session_epoch() == epoch).then(|| session.dry_run_debug_expressions(&exprs))
     ))?;
     let Some(validation) = validation else { return Ok(outcome.fail("Game session changed")) };
+    let Some(watches) = outcome.data.as_mut().and_then(|data| data.get_mut(key)).and_then(serde_json::Value::as_array_mut) else {
+        return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE));
+    };
     let resolved = config.resolve_profile(Some("structured_json"));
     let secrets = [game_dir, config.api_key.as_str(), resolved.api_key.as_str()];
     for (item, result) in watches.iter_mut().zip(validation) {
@@ -1142,13 +1333,10 @@ pub async fn filter_choices_with_config(
             Some(json!({"summary": "Keyword matching", "matches": matches}))
         }).await;
     if let Some(data) = &mut outcome.data {
-        let matches = data["matches"].as_array_mut().expect("validated array");
-        let count = matches.len();
         let visible: std::collections::HashSet<_> = snapshot.buttons.iter().map(|button| button.value.as_str()).collect();
-        let mut seen = std::collections::HashSet::new();
-        matches.retain(|item| item["value"].as_str().is_some_and(|value|
-            visible.contains(value) && seen.insert(value.to_owned())));
-        data["dropped_hallucinations"] = json!(count - matches.len());
+        if !retain_visible_choice_matches(data, &visible) {
+            return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE));
+        }
     }
     reconcile_ai_outcome(host, outcome)
 }
@@ -1176,15 +1364,10 @@ pub async fn draft_key_macro_with_config(
     let mut outcome = hub.structured(&phase_two_request!(config, request_id, "draft_key_macro", snapshot,
         approval, context, path, High, false),
         "Draft a single-line Emuera key macro and explain it in Japanese.", schema, || None).await;
-    if let Some(data) = &mut outcome.data {
-        let original = data["sequence"].as_str().expect("validated string");
-        let replaced: String = original.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        let clean = replaced.trim();
-        if clean != original {
-            data["cautions"].as_array_mut().expect("validated array")
-                .push(json!("制御文字または前後の空白を除去しました。"));
-        }
-        data["sequence"] = json!(clean);
+    if let Some(data) = &mut outcome.data
+        && !sanitize_key_macro_draft(data)
+    {
+        return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE));
     }
     reconcile_ai_outcome(host, outcome)
 }
@@ -2185,4 +2368,61 @@ pub async fn cancel_update(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn open_release_page(url: String) -> SessionResult<()> {
     crate::updater::open_release_page_in_browser(&url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_filter_is_windows_only() {
+        assert_eq!(editor_executable_filter("windows"), Some(("Executable", &["exe", "cmd", "bat"][..])));
+        assert_eq!(editor_executable_filter("linux"), None);
+        assert_eq!(editor_executable_filter("macos"), None);
+    }
+
+    #[test]
+    fn watch_exprs_accept_expected_shapes_and_truncate() {
+        let mut data = json!({"suggested_watches": ["A", "B", "C", "D", "E", "F", "G", "H", "I"]});
+        assert_eq!(ai_watch_exprs(&mut data, "suggested_watches", false).map(|v| v.len()), Some(8));
+        assert_eq!(data["suggested_watches"].as_array().map(Vec::len), Some(8));
+        let mut data = json!({"suggestions": [{"expr": "MONEY", "reason": "x"}]});
+        assert_eq!(ai_watch_exprs(&mut data, "suggestions", true), Some(vec!["MONEY".to_owned()]));
+    }
+
+    #[test]
+    fn watch_exprs_reject_malformed_shapes_without_panicking() {
+        for mut data in [json!(null), json!([]), json!("x"), json!({"suggestions": {}}),
+            json!({"suggestions": [{"expr": 1}]}), json!({"suggestions": ["MONEY"]})] {
+            assert_eq!(ai_watch_exprs(&mut data, "suggestions", true), None, "{data}");
+        }
+        let mut data = json!({"suggested_watches": ["A", 3]});
+        assert_eq!(ai_watch_exprs(&mut data, "suggested_watches", false), None);
+    }
+
+    #[test]
+    fn choice_matches_drop_hallucinations_and_reject_bad_shapes() {
+        let visible: std::collections::HashSet<&str> = ["1", "2"].into_iter().collect();
+        let mut data = json!({"matches": [{"value": "1"}, {"value": "9"}, {"value": "1"}, {"value": 2}, {"value": "2"}]});
+        assert!(retain_visible_choice_matches(&mut data, &visible));
+        assert_eq!(data["matches"], json!([{"value": "1"}, {"value": "2"}]));
+        assert_eq!(data["dropped_hallucinations"], json!(3));
+        for mut bad in [json!(null), json!([1]), json!({"matches": "1"}), json!({})] {
+            assert!(!retain_visible_choice_matches(&mut bad, &visible), "{bad}");
+        }
+    }
+
+    #[test]
+    fn key_macro_draft_is_cleaned_and_bad_shapes_rejected() {
+        let mut data = json!({"sequence": " 1
+2	 ", "cautions": []});
+        assert!(sanitize_key_macro_draft(&mut data));
+        assert_eq!(data["sequence"], json!("1 2"));
+        assert_eq!(data["cautions"].as_array().map(Vec::len), Some(1));
+        let mut clean = json!({"sequence": "123", "cautions": "n/a"});
+        assert!(sanitize_key_macro_draft(&mut clean), "cautions only needed when something was stripped");
+        for mut bad in [json!(null), json!([]), json!({"sequence": 5}), json!({"sequence": " x", "cautions": {}})] {
+            assert!(!sanitize_key_macro_draft(&mut bad), "{bad}");
+        }
+    }
 }

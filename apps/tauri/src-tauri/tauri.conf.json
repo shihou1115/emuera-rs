@@ -1,6 +1,6 @@
 {
   "productName": "Emuera",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "identifier": "org.emuera.desktop",
   "build": {
     "frontendDist": "../frontend"
@@ -11,7 +11,8 @@
         "label": "main",
         "title": "Emuera",
         "width": 1097,
-        "height": 720
+        "height": 720,
+        "visible": false
       }
     ],
     "security": {

@@ -9,6 +9,41 @@
 
 ---
 
+## v0.2.0 Stable Compatibility Matrix & Known Limitations
+
+互換ターゲットは `Emuera 1824 + 私家改造版 v24` と、その拡張の `EMv18+EEv56` です。この節は要約で、根拠と詳細は第 4〜8 節にあります。実機での最終確認項目は [STABILITY_CHECKLIST_V0_2_0.md](STABILITY_CHECKLIST_V0_2_0.md) を参照してください。
+
+凡例: ✅ 対応 / ⚠️ 対応（近似・一部差あり） / ❌ 非対応
+
+| 領域 | 状態 | 内容 |
+|---|:---:|---|
+| 1824+v24 の CSV / ERH / ERB 実行 | ✅ | `era紅魔館protoNTR` を回帰確認の基準にしています |
+| セーブデータ（テキスト / 1808 形式バイナリ） | ✅ | EM 拡張を使わないゲームでは 1808 形式を維持します |
+| 文字コード | ✅ | Shift_JIS / UTF-8（BOM 有無）/ UTF-16（BOM） |
+| EM+EE 設定・`setting.json`・`.als`・ERD | ✅ | 第 3 節 |
+| リフレクション・動的変数・テキスト I/O 拡張 | ✅ | `VARI` / `VARS` の再実行は値を再初期化しません（第 4 節） |
+| `XML_*` / `MAP_*` / `DT_*` / `ZipSaveData` | ✅ | `XML_*` の XPath はサブセットで、未実装の軸指定はエラーになります |
+| 入力拡張・`HTML_PRINT_ISLAND`・ツールチップ・背景画像 | ✅ | 第 6 節・第 8.4 節 |
+| HTML `<div>` レイアウト | ⚠️ | EM+EE 実機との 1px 単位の一致は未検証です |
+| `HTML_STRINGLEN` / `HTML_STRINGLINES` / `HTML_SUBSTRING` | ⚠️ | `<img>` / `<shape>` の幅は反映しますが、文字幅は実フォントではなく半角・全角のセル換算です（太字などの幅の差は反映しません） |
+| `G*` グラフィックス・カスタムフォント | ⚠️ | `GDRAWTEXT` の縁取りと斜体は GDI+ と描画が異なります |
+| サウンド（MP3 / WAV / OGG） | ✅ | SE 10 チャンネル + ループ BGM |
+| MIDI（`.mid`） | ❌ | 再生せず無視します（`EXISTSOUND` はファイルがあれば `1`） |
+| `CALLSHARP`（.NET プラグイン） | ❌ | 実行時に未対応エラー |
+| `UPDATECHECK` の通信 | ❌ | 通信せずにオフラインの結果を返します（アプリ自体の更新確認は別機能） |
+| Rikaichan / クリップボード監視 / 本家の `lang/*.xml` と `Ctrl-Z` | ❌ | 設定キーは警告なしで読み飛ばします（アプリ独自の 5 言語 UI はあります） |
+| `BITMAP_CACHE_ENABLE` | ⚠️ | 受け付けるだけで効果はありません |
+
+### 実行環境の既知の制限
+
+- 配布アーカイブは Windows x64 と Linux x64 のみです。
+- アプリ内の自己置換アップデートは Windows x64 のみです。
+- Windows の実行ファイルはコード署名していないため、SmartScreen の警告が出る場合があります。
+- Linux で `GDRAWTEXT` に日本語を描くには日本語フォントが必要です。
+- `emuera-cli run` は非同期の `LLM_*` 命令を実行しません（`ai-playtest` / `replay` を使います）。
+
+---
+
 ## 1. 方針・スコープ・制約
 
 ### 1.1 基本方針

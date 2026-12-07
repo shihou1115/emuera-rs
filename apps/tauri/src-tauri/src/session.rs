@@ -264,6 +264,9 @@ pub struct AppSession {
     source_revision: u64,
     /// Game-relative files written since the last load/reload (normalized, sorted).
     dirty_sources: BTreeSet<String>,
+    /// Warnings added by the last differential reload that hit a parse error. Replaced by the
+    /// next reload's result, so fix/break cycles do not pile up stale load errors.
+    reload_parse_warnings: Vec<Warning>,
 }
 
 impl Default for AppSession {
@@ -274,7 +277,7 @@ impl Default for AppSession {
             load_seq: 0, session_epoch: 0, mouse_pos: (0, 0), client_width: None, client_height: None, step_budget: 50_000,
             outcome: None, await_until: None, quit: false, bg_color: None, tooltip: None, cbg: CbgViewSnapshot::default(),
             source_fingerprint: None,
-            source_revision: 0, dirty_sources: BTreeSet::new(),
+            source_revision: 0, dirty_sources: BTreeSet::new(), reload_parse_warnings: Vec::new(),
         }
     }
 }
@@ -465,6 +468,7 @@ impl AppSession {
         self.cbg = CbgViewSnapshot::default();
         self.load_seq = self.load_seq.saturating_add(1);
         self.source_fingerprint = None;
+        self.reload_parse_warnings.clear();
         self.source_revision = 0;
         self.dirty_sources.clear();
         crate::patch_apply::on_game_loaded(&game_dir);
@@ -474,6 +478,7 @@ impl AppSession {
                 self.source_fingerprint = game.source_fingerprint(game.diag.warnings().to_vec()).ok();
                 self.warnings.extend(game.diag.drain());
                 let mut console = HeadlessConsole::new();
+                console.set_record_output_events(false);
                 self.tooltip = Some(console.tooltip().clone());
                 if let Err(error) = self.macros.load_from_file(&macro_path, game.config.use_language) {
                     self.warnings.push(Warning { message: error.to_string(), position: None, level: emuera_core::WarningLevel::Warn });
@@ -604,7 +609,8 @@ impl AppSession {
 
     fn submit(&mut self, response: InputResponse, mes_skip: bool) -> StepBatch {
         if self.pending().is_none() { return self.batch(true, None); }
-        let process = self.process.as_mut().expect("pending input requires a process");
+        // `pending()` implies a process, but never panic on the IPC path if that ever changes.
+        let Some(process) = self.process.as_mut() else { return self.batch(true, None); };
         if let Err(error) = process.submit_input(response) {
             return self.batch(true, Some(error.to_string()));
         }
@@ -1696,6 +1702,11 @@ impl AppSession {
         };
         let reload = process.hot_reload_erb(baseline);
         report.set_changed_files(reload.changed_files);
+        // Every outcome below supersedes the previous parse error's warnings (Rejected reboots).
+        let previous_parse = std::mem::take(&mut self.reload_parse_warnings);
+        if !previous_parse.is_empty() {
+            self.warnings.retain(|w| !previous_parse.contains(w));
+        }
         match reload.outcome {
             HotReloadOutcome::NoChanges => {
                 self.dirty_sources.clear();
@@ -1716,6 +1727,7 @@ impl AppSession {
             HotReloadOutcome::ParseError { new_warnings } => {
                 report.fallback_reason = Some(ReloadFallbackReason::ParseError);
                 report.warning_count = saturating_u32(new_warnings.len());
+                self.reload_parse_warnings.clone_from(&new_warnings);
                 self.warnings.extend(new_warnings);
             }
             HotReloadOutcome::Rejected { reason, blocking_functions, detail } => {
@@ -1834,5 +1846,97 @@ impl AppSession {
         &self, message: &str, position: Option<&ScriptPosition>, read: impl Fn(&str) -> Option<(String, String)>,
     ) -> crate::diag_analysis::DiagnosticAnalysis {
         crate::diag_analysis::analyze(message, position, self.game_dir.as_deref(), self.process.as_ref().map(Process::game), read)
+    }
+}
+
+// ---- v0.1.9 Track 1B: diagnostic report summary ----
+
+/// Most recent warnings included in [`DiagnosticSessionSummary::recent_warnings`].
+pub const DIAG_SUMMARY_RECENT_WARNINGS: usize = 5;
+/// Generous pre-redaction ceiling per formatted warning / error; [`crate::diag_report::build_diagnostic_report`]
+/// applies redaction first and then truncates lines to [`crate::diag_report::DIAG_REPORT_LINE_MAX_CHARS`].
+const DIAG_SUMMARY_RAW_MAX_CHARS: usize = 16_384;
+
+/// Session state for the redacted diagnostic report (`crate::diag_report`).
+///
+/// The text fields are **not** redacted yet: pass them through
+/// [`crate::diag_report::DiagnosticReportInput`] / `redact_diagnostic_text` together with
+/// `game_dir_secret`, which is never serialized.
+#[derive(Debug, Clone, Serialize)]
+pub struct DiagnosticSessionSummary {
+    pub loaded: bool,
+    pub title: String,
+    pub epoch: u64,
+    pub warning_count: usize,
+    /// Up to [`DIAG_SUMMARY_RECENT_WARNINGS`] newest warnings, oldest first, each truncated.
+    pub recent_warnings: Vec<String>,
+    pub last_error: Option<String>,
+    /// The raw game directory, only for use as a redaction secret. Skipped by serde.
+    #[serde(skip)]
+    pub game_dir_secret: Option<PathBuf>,
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_owned(),
+    }
+}
+
+impl AppSession {
+    /// A cheap snapshot of what a bug report needs; never panics and never touches the frontend
+    /// warning cursor.
+    pub fn diagnostic_summary(&self) -> DiagnosticSessionSummary {
+        let start = self.warnings.len().saturating_sub(DIAG_SUMMARY_RECENT_WARNINGS);
+        DiagnosticSessionSummary {
+            loaded: self.process.is_some(),
+            title: self.window_title(),
+            epoch: self.session_epoch,
+            warning_count: self.warnings.len(),
+            recent_warnings: self.warnings[start..].iter()
+                .map(|w| truncate_chars(&w.to_string().replace(['\r', '\n'], " "), DIAG_SUMMARY_RAW_MAX_CHARS))
+                .collect(),
+            last_error: self.error.as_deref().map(|e| truncate_chars(e, DIAG_SUMMARY_RAW_MAX_CHARS)),
+            game_dir_secret: self.game_dir.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_summary_tests {
+    use super::*;
+
+    #[test]
+    fn empty_session_summary() {
+        let summary = AppSession::new().diagnostic_summary();
+        assert!(!summary.loaded);
+        assert_eq!(summary.title, "Emuera");
+        assert_eq!(summary.warning_count, 0);
+        assert!(summary.recent_warnings.is_empty() && summary.last_error.is_none() && summary.game_dir_secret.is_none());
+    }
+
+    #[test]
+    fn summary_keeps_five_newest_and_hides_game_dir() {
+        let mut session = AppSession::new();
+        for i in 0..8 {
+            session.warnings.push(Warning { message: format!("w{i}\nnext"), position: None, level: emuera_core::WarningLevel::Warn });
+        }
+        session.set_error("x".repeat(1000));
+        session.game_dir = Some(PathBuf::from("secret-game-dir"));
+        let summary = session.diagnostic_summary();
+        assert_eq!(summary.warning_count, 8);
+        assert_eq!(summary.recent_warnings.len(), DIAG_SUMMARY_RECENT_WARNINGS);
+        assert!(summary.recent_warnings[0].contains("w3 next"), "{:?}", summary.recent_warnings);
+        assert!(summary.recent_warnings[4].contains("w7"));
+        assert_eq!(summary.last_error.as_ref().unwrap().len(), 1000);
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(!json.contains("secret-game-dir") && !json.contains("game_dir"), "{json}");
+    }
+
+    #[test]
+    fn submit_without_process_is_rejected_not_panicking() {
+        let mut session = AppSession::new();
+        let batch = session.submit_text_input("0".into(), false, false);
+        assert!(batch.rejected);
     }
 }

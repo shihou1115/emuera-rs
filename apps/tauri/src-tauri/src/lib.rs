@@ -2,6 +2,7 @@ pub mod ai;
 pub mod commands;
 pub mod diag_analysis;
 pub mod diag_batch;
+pub mod diag_report;
 pub mod diag_patch;
 pub mod editor_open;
 pub mod erb_reload;
@@ -413,7 +414,12 @@ pub fn run() {
             app.state::<ai::AiHub>().set_appearance_dir(
                 handle.path().app_data_dir().ok().map(|dir| dir.join("comfy_appearance")),
             );
-            app.manage(SessionHost::new_with_ai(args, ai_cfg.enabled, ai_cfg.comfyui.enabled));
+            app.manage(SessionHost::new_with_ai_and_data_dir(
+                args,
+                ai_cfg.enabled,
+                ai_cfg.comfyui.enabled,
+                handle.path().app_data_dir().ok(),
+            ));
             if let Some(window) = app.get_webview_window("main") {
                 let (menu, debug_item) = build_menu(&handle, "ja")?;
                 window.set_menu(menu)?;
@@ -431,8 +437,12 @@ pub fn run() {
                 };
                 let _ = window.set_background_color(Some(bg));
                 // v0.1.8 E: restore the saved window geometry (clamped to the connected monitors).
+                // The window starts hidden ("visible": false) so it never flashes at the default spot.
                 if let Ok(dir) = handle.path().app_data_dir() {
                     ui_state::restore_main_window(&window, &app.state::<ui_state::UiStateStore>(), dir);
+                } else {
+                    let _ = window.show();
+                    app.state::<ui_state::UiStateStore>().start_tracking();
                 }
             }
             Ok(())
@@ -493,6 +503,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             minimize_window,
             pick_game_dir,
+            pick_editor_executable,
             get_session_state,
             load_game,
             submit_text_input,
@@ -508,6 +519,7 @@ pub fn run() {
             save_config,
             set_macro,
             output_log,
+            export_diagnostic_report,
             get_debug_state,
             run_debug_command,
             load_watch_list,
