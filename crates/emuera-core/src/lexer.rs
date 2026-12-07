@@ -366,7 +366,7 @@ impl WordCollection {
         if start >= self.collection.len() {
             return Self::new();
         }
-        let end = (start + count).min(self.collection.len());
+        let end = start.saturating_add(count).min(self.collection.len());
         Self {
             collection: self.collection[start..end].to_vec(),
             pointer: 0,

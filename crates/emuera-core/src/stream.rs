@@ -110,7 +110,7 @@ impl StringStream {
         if start >= self.chars.len() || length == 0 {
             return String::new();
         }
-        let end = (start + length).min(self.chars.len());
+        let end = start.saturating_add(length).min(self.chars.len());
         self.chars[start..end].iter().collect()
     }
 
@@ -512,26 +512,30 @@ pub fn entry_kind(entry: &std::fs::DirEntry, path: &Path) -> std::io::Result<(bo
 pub fn compare_erb_paths_hash_priority(a: &Path, b: &Path, base_dir: &Path) -> Ordering {
     let mut a = a.strip_prefix(base_dir).unwrap_or(a).components().peekable();
     let mut b = b.strip_prefix(base_dir).unwrap_or(b).components().peekable();
-    while let (Some(left), Some(right)) = (a.next(), b.next()) {
-        let left_is_dir = a.peek().is_some();
-        let right_is_dir = b.peek().is_some();
-        let left = left.as_os_str().to_string_lossy();
-        let right = right.as_os_str().to_string_lossy();
-        let order = right_is_dir
-            .cmp(&left_is_dir)
-            .then_with(|| {
-                if left_is_dir && right_is_dir {
-                    right.contains('#').cmp(&left.contains('#'))
-                } else {
-                    Ordering::Equal
+    loop {
+        match (a.next(), b.next()) {
+            (Some(left), Some(right)) => {
+                let left_is_dir = a.peek().is_some();
+                let right_is_dir = b.peek().is_some();
+                let left = left.as_os_str().to_string_lossy();
+                let right = right.as_os_str().to_string_lossy();
+                let order = right_is_dir
+                    .cmp(&left_is_dir)
+                    .then_with(|| {
+                        if left_is_dir && right_is_dir {
+                            right.contains('#').cmp(&left.contains('#'))
+                        } else {
+                            Ordering::Equal
+                        }
+                    })
+                    .then_with(|| left.to_ascii_lowercase().cmp(&right.to_ascii_lowercase()));
+                if order != Ordering::Equal {
+                    return order;
                 }
-            })
-            .then_with(|| left.to_ascii_lowercase().cmp(&right.to_ascii_lowercase()));
-        if order != Ordering::Equal {
-            return order;
+            }
+            (left, right) => return left.is_some().cmp(&right.is_some()),
         }
     }
-    Ordering::Equal
 }
 
 #[cfg(test)]
@@ -575,6 +579,19 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn hash_priority_compare_is_a_total_order_for_prefix_paths() {
+        let base = Path::new("base");
+        let (a, b) = (base.join("x"), base.join("x").join("y"));
+        // A path that is a strict component prefix of another no longer compares Equal.
+        assert_ne!(compare_erb_paths_hash_priority(&a, &b, base), Ordering::Equal);
+        assert_eq!(
+            compare_erb_paths_hash_priority(&a, &b, base),
+            compare_erb_paths_hash_priority(&b, &a, base).reverse()
+        );
+        assert_eq!(compare_erb_paths_hash_priority(&a, &a, base), Ordering::Equal);
+    }
 
     #[test]
     fn line_continuation_and_v3_v13_fixes() {
