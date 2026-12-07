@@ -21,20 +21,26 @@ pub fn decode_era_bytes(bytes: &[u8], default_lang: UseLanguage) -> String {
         return cow.into_owned();
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE, 0x00, 0x00]) {
-        return rest
-            .as_chunks::<4>()
-            .0
+        let (chunks, remainder) = rest.as_chunks::<4>();
+        let mut out: String = chunks
             .iter()
             .map(|&chunk| char::from_u32(u32::from_le_bytes(chunk)).unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect();
+        if !remainder.is_empty() {
+            out.push(char::REPLACEMENT_CHARACTER);
+        }
+        return out;
     }
     if let Some(rest) = bytes.strip_prefix(&[0x00, 0x00, 0xFE, 0xFF]) {
-        return rest
-            .as_chunks::<4>()
-            .0
+        let (chunks, remainder) = rest.as_chunks::<4>();
+        let mut out: String = chunks
             .iter()
             .map(|&chunk| char::from_u32(u32::from_be_bytes(chunk)).unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect();
+        if !remainder.is_empty() {
+            out.push(char::REPLACEMENT_CHARACTER);
+        }
+        return out;
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let (cow, _) = UTF_16LE.decode_without_bom_handling(rest);
@@ -117,6 +123,19 @@ mod tests {
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend_from_slice("UTF8テスト♥".as_bytes());
         assert_eq!(decode_era_bytes(&bytes, UseLanguage::Japanese), "UTF8テスト♥");
+    }
+
+    #[test]
+    fn decode_utf32_with_truncated_tail_marks_replacement() {
+        let mut le = vec![0xFF, 0xFE, 0x00, 0x00];
+        le.extend_from_slice(&u32::from('あ').to_le_bytes());
+        le.extend_from_slice(&[0x41, 0x00]);
+        assert_eq!(decode_era_bytes(&le, UseLanguage::Japanese), "あ\u{FFFD}");
+        let mut be = vec![0x00, 0x00, 0xFE, 0xFF];
+        be.extend_from_slice(&u32::from('A').to_be_bytes());
+        assert_eq!(decode_era_bytes(&be, UseLanguage::Japanese), "A");
+        be.push(0x00);
+        assert_eq!(decode_era_bytes(&be, UseLanguage::Japanese), "A\u{FFFD}");
     }
 
     #[test]

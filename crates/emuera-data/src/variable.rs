@@ -333,7 +333,8 @@ impl From<&UserDefinedVarDef> for UserDefinedVarStorage {
             }
             (true, [d0, d1]) => Self::Str2D(Array2D::new(*d0, *d1, None)),
             (true, [d0, d1, d2]) => Self::Str3D(Array3D::new(*d0, *d1, *d2, None)),
-            _ => Self::Int1D(Vec::new()),
+            (false, _) => Self::Int1D(Vec::new()),
+            (true, _) => Self::Str1D(Vec::new()),
         }
     }
 }
@@ -713,6 +714,7 @@ impl VariableData {
                 let arr = &mut self.data_integer_array[i];
                 let n = arr.len().min(constant.item_price.len());
                 arr[..n].copy_from_slice(&constant.item_price[..n]);
+                arr[n..].fill(0);
             } else {
                 self.data_integer_array.reset_default(i);
             }
@@ -1358,7 +1360,7 @@ impl VariableData {
         } else if param <= 0 {
             bar.extend(std::iter::repeat_n('.', 10));
         } else {
-            let count = ((param.wrapping_mul(10) / border) as usize).min(10);
+            let count = (((param as i128 * 10) / (border as i128)) as usize).min(10);
             bar.extend(std::iter::repeat_n(c, count));
             bar.extend(std::iter::repeat_n('.', 10 - count));
         }

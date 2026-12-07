@@ -41,7 +41,8 @@ impl From<&UserDefinedVarDef> for ArrayShape {
             (false, [rows, cols]) => Self::Int2D(*rows, *cols),
             (true, [n]) => Self::Str1D(*n),
             (true, [rows, cols]) => Self::Str2D(*rows, *cols),
-            _ => Self::Int1D(0),
+            (false, _) => Self::Int1D(0),
+            (true, _) => Self::Str1D(0),
         }
     }
 }

@@ -121,7 +121,11 @@ fn parse_value(column: &DtColumnDef, value: String) -> Result<DtCell, DtError> {
 impl EmDataTable {
     /// Writes an XSD and a .NET-compatible XML row document.
     pub fn to_xml_pair(&self) -> (String, String) {
-        let table = encode_name(&self.name);
+        let table = if self.name.is_empty() {
+            encode_name("Table1")
+        } else {
+            encode_name(&self.name)
+        };
         let case_sensitive = self.case_sensitive;
         let mut schema = format!(
             "<xs:schema id=\"NewDataSet\" xmlns=\"\" xmlns:xs=\"{SCHEMA}\" xmlns:msdata=\"{MSDATA}\">\
@@ -182,7 +186,10 @@ impl EmDataTable {
         let candidates: Vec<_> = schema.select("//*").map_err(xml_error)?.into_iter()
             .filter(|&node| local_name(&schema.node_name(node)) == "element"
                 && descendants_to_columns(&schema, node).is_some())
-            .filter_map(|node| attr(&schema, node, "name").map(|source| (node, decode_name(&source))))
+            .filter_map(|node| {
+                let source = decode_name(&attr(&schema, node, "name")?);
+                (!source.is_empty()).then_some((node, source))
+            })
             .collect();
         let (table_node, source_name) = candidates.iter().find(|(_, source)| source == name)
             .or(match candidates.as_slice() {
@@ -199,10 +206,11 @@ impl EmDataTable {
         for node in column_nodes {
             let column_name = attr(&schema, node, "name")
                 .map(|name| decode_name(&name))
+                .filter(|name| !name.is_empty())
                 .ok_or_else(|| DtError::Xml("unnamed schema column".to_owned()))?;
             let col_type = attr(&schema, node, "type").as_deref().and_then(DtColumnType::from_xsd)
                 .ok_or_else(|| DtError::InvalidType(column_name.clone()))?;
-            if column_name == "id" {
+            if column_name.eq_ignore_ascii_case("id") {
                 if declared_id || col_type != DtColumnType::Int64 {
                     return Err(DtError::InvalidType(column_name));
                 }
@@ -229,7 +237,7 @@ impl EmDataTable {
         for row_node in children(&data, data_root).filter(|&node| {
             decode_name(local_name(&data.node_name(node))) == *source_name
         }) {
-            let mut row = vec![DtCell::Null; table.columns.len()];
+            let mut row: Vec<DtCell> = table.columns.iter().map(|col| col.default_value.clone()).collect();
             let mut seen = HashSet::new();
             for node in children(&data, row_node) {
                 let column_name = decode_name(local_name(&data.node_name(node)));
@@ -237,7 +245,9 @@ impl EmDataTable {
                 if !seen.insert(index) {
                     return Err(DtError::Constraint(format!("duplicate row column {column_name}")));
                 }
-                if !attr(&data, node, "xsi:nil").as_deref().is_some_and(is_true) {
+                if attr(&data, node, "xsi:nil").as_deref().is_some_and(is_true) {
+                    row[index] = DtCell::Null;
+                } else {
                     row[index] = parse_value(&table.columns[index], data.inner_text(node))?;
                 }
             }
