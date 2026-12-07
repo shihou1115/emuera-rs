@@ -204,10 +204,20 @@ export function createSessionController({
     asyncWork = work;
     work.done = Promise.resolve().then(async () => {
       // A newer epoch can retain the same request. Let the previous resolver release its registration.
-      if (previous?.id === work.id && !forceRestart) await Promise.all([previous.done, previous.cancelled]);
+      // A forced restart (after a failed cancel) must also wait: the old resolver may still be
+      // in flight, and its result may already carry the committed batch.
+      if (previous?.id === work.id) {
+        await Promise.allSettled([previous.done, previous.cancelled]);
+      }
       if (work.abort.signal.aborted) return;
+      if (forceRestart && previous?.id === work.id && previous.result?.epoch === work.epoch && previous.result?.data) {
+        if (asyncWork === work) ctrl.applyBatch(previous.result.data);
+        return;
+      }
       const result = await callWithRemoteConfirm(
-        (args) => invoke("resolve_async_llm", args),
+        // Record the raw outcome even when this work was aborted meanwhile (the helper then
+        // returns null), so a forced restart can apply a batch the server already committed.
+        async (args) => (work.result = await invoke("resolve_async_llm", args)),
         (allow_remote, confirm_token) => ({ request_id: work.id, allow_remote, ...(confirm_token && { confirm_token }) }),
         { confirmRemote, signal: work.abort.signal },
       );

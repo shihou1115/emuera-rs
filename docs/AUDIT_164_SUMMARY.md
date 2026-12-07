@@ -37,3 +37,19 @@
    - `emuera-content`: `resources/` 外を指すシンボリックリンク／ジャンクション経由の画像は読み込まれません（通常実ゲーム複数タイトルで既存アセットに影響なしを確認済み）。
    - `emuera-llm`: ユーザー名・パスワード・クエリ・フラグメントを含む LLM エンドポイント URL は拒否されます。
    - `emuera-llm`: `{{prompt}}` テンプレートでもリクエストの `width` / `height` / `seed` が適用されます（テンプレート側固定 `seed` がある場合はリクエスト未指定時に保持）。
+
+---
+
+## Codex レビュー指摘への追加修正（P1 × 4 / P2 × 3）
+
+| # | 重要度 | 対象 | 修正内容 | 回帰テスト |
+|---|---|---|---|---|
+| 1 | P1 | `apps/tauri/src-tauri/src/session.rs` `/sound/` | `sound/` フォルダ自体がシンボリックリンク／ジャンクションなら拒否し、正規化後に `game_dir` 内であることを要求。配信は既知の音声拡張子（mp3/ogg/opus/wav/m4a/aac/flac/webm/mid/midi/wma/aif/aiff）に限定し、`.txt`/`.sav`/`.json` 等は 404。 | `sound_asset_tests`（正常音声 200・非音声 404・`sound/` 内リンク 404・外部を指す `sound/` リンク／ジャンクション 404） |
+| 2 | P1 | `crates/emuera-content/src/resources.rs` | `ContentStore` に `ResourceRoot` を保持し、遅延デコード（`const_image_bitmap`）と生ファイル配信（`whole_file_asset`）の直前に `ResourceRoot::verify_path` で再検証（全コンポーネントが通常名・非リンク／非リパースポイント・最終要素が通常ファイル・正規化可能なら root 内）。RAM ディスク等で正規化不可でもリンクと `..` は拒否。静的スプライトの画像が読めない場合は空 PNG ではなく `None`。 | ロード後に画像をシンボリックリンク／ディレクトリをジャンクションへ差し替えると `render_sprite_png`/`render_sprite_asset` が `None`、`canonical: None` でもリンク・`..` を拒否 |
+| 3 | P1 | `apps/tauri/src-tauri/src/ai.rs` / `commands.rs` | `(request_id, epoch)` 共有の `auto_comfyui_approved` と RAII ガードを廃止。`authorize_auto_comfyui` はモジュール外で生成不能な `BundledAutoApproval` を返し、`generate_comfyui_image_with_config` 内の呼び出し連鎖（`generate_scene_prompt_inner` → `structured_with_bundled_approval` → `infer_with_bundled`、`generate_comfyui_panel` → `run_comfyui_raw`）にのみ明示的に渡す。`Allowed`/`BlockedRemote` を先に判定し、バンドル承認は `NeedsConfirmation` の `generate_scene_prompt`/`comfyui_generate` だけに効く。 | 同一 `(request_id, epoch)` の独立呼び出しは引き続き確認要求、他機能名は素通りしない、`BlockedRemote` は常に拒否 |
+| 4 | P1 | `crates/emuera-data/src/em_ext/datatable/xml_pair.rs` | 名前なしテーブルの読み込み時に限り、旧形式 `<xs:element name="">`（行 0 件）を受理。空の列名は引き続き拒否。 | `legacy_empty_name_zero_row_xml_restores_columns` |
+| 5 | P2 | `apps/tauri/frontend/session-controller.mjs` | `cancel_async_llm` 失敗後の強制再開でも旧 `resolve_async_llm` の完了を `Promise.allSettled` で待機。旧呼び出しの生結果を中断後も記録し、同 epoch の確定バッチがあればそれを適用して重複解決しない。 | 旧解決がデータなしで終わる場合（待ってから再解決）／データ付きで終わる場合（そのまま適用・再解決なし） |
+| 6 | P2 | `apps/tauri/src-tauri/src/diag_report.rs` | URL 資格情報マスキングの走査を `'` と `)`（RFC 3986 userinfo の sub-delims）で止めない。 | `https://user:p'a)ss@…`・`(https://u:p@host)`・`(https://example.com) user@host` |
+| 7 | P2 | `apps/tauri/src-tauri/src/recent.rs` | `\?\UNC\server\share\…`（`UNC` は大小無視）を `\server\share\…` と同じキーへ正規化。 | `\?\UNC\Server\Share\Game`・`\?\unc\Server\Share//Game/` |
+
+**検証結果（本修正後）**: `cargo clippy --workspace --all-targets -- -D warnings` 警告 0 / `cargo test --workspace` 737 passed・0 failed・3 ignored / `real_game_read_only_title_smoke` 1 passed（実ゲーム読み込み） / フロントエンド `node --test` 207 passed・0 failed。

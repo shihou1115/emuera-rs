@@ -237,7 +237,9 @@ fn redact_url_credentials(text: &str) -> String {
                 if b == b'@' {
                     last_at = Some(j);
                 } else if b.is_ascii_whitespace()
-                    || matches!(b, b'/' | b'?' | b'#' | b'"' | b'\'' | b')' | b']' | b'>' | b'}')
+                    // `'` and `)` are RFC 3986 userinfo sub-delims, so they must not end the scan
+                    // before the `@` (a trailing `)` after the host is harmless: no `@` follows).
+                    || matches!(b, b'/' | b'?' | b'#' | b'"' | b']' | b'>' | b'}')
                 {
                     break;
                 }
@@ -725,6 +727,14 @@ mod tests {
         assert_eq!(redact_diagnostic_text("key ghp_0123456789abcdefXYZ end", &[]), "key <REDACTED> end");
         assert_eq!(redact_diagnostic_text("AIzaSyA0123456789abcdefgh", &[]), REDACTED);
         assert_eq!(redact_diagnostic_text("gsk_short", &[]), "gsk_short");
+        // `'` and `)` are valid userinfo characters and must not leak the rest of the password.
+        assert_eq!(
+            redact_credentials("GET https://user:p'a)ss@api.example.com/v1 failed", &[]),
+            "GET https://<REDACTED>@api.example.com/v1 failed"
+        );
+        assert_eq!(redact_credentials("see (https://u:p@host) now", &[]), "see (https://<REDACTED>@host) now");
+        assert_eq!(redact_credentials("(https://example.com) user@host", &[]), "(https://example.com) user@host");
+        assert_eq!(redact_credentials("'https://example.com/x' mail@host", &[]), "'https://example.com/x' mail@host");
         // Idempotent.
         let once = redact_diagnostic_text("https://u:p@h/x", &[]);
         assert_eq!(redact_diagnostic_text(&once, &[]), once);

@@ -627,5 +627,33 @@ mod tests {
         assert_eq!(table.get_cell(2, "Level", true), Ok(&DtCell::Null));
         assert_eq!(table.get_cell(3, "Level", true), Ok(&DtCell::Int(9)));
     }
-}
 
+    #[test]
+    fn legacy_empty_name_zero_row_xml_restores_columns() {
+        let schema = |column: &str| format!(r#"
+            <xs:schema id="NewDataSet" xmlns="" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+              <xs:element name="NewDataSet" msdata:IsDataSet="true" msdata:MainDataTable="" msdata:UseCurrentLocale="true">
+                <xs:complexType><xs:choice minOccurs="0" maxOccurs="unbounded">
+                  <xs:element name="">
+                    <xs:complexType><xs:sequence>
+                      <xs:element name="id" type="xs:long" />
+                      <xs:element name="{column}" type="xs:int" minOccurs="0" />
+                    </xs:sequence></xs:complexType>
+                  </xs:element>
+                </xs:choice></xs:complexType>
+              </xs:element>
+            </xs:schema>"#);
+        let table = EmDataTable::from_xml_pair("", &schema("Level"), "<DocumentElement/>").unwrap();
+        assert_eq!(table.columns().len(), 2);
+        assert_eq!(table.columns()[1].name, "Level");
+        assert_eq!(table.row_count(), 0);
+        // A named table never matches an empty-named schema element.
+        assert!(EmDataTable::from_xml_pair("Other", &schema("Level"), "<DocumentElement/>").is_err());
+        // Empty column names are still rejected.
+        assert!(matches!(
+            EmDataTable::from_xml_pair("", &schema(""), "<DocumentElement/>"),
+            Err(DtError::Xml(_))
+        ));
+    }
+}

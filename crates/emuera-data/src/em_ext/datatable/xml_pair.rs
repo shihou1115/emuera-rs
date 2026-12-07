@@ -188,7 +188,9 @@ impl EmDataTable {
                 && descendants_to_columns(&schema, node).is_some())
             .filter_map(|node| {
                 let source = decode_name(&attr(&schema, node, "name")?);
-                (!source.is_empty()).then_some((node, source))
+                // Legacy saves of an unnamed table wrote `<xs:element name="">` (with no rows,
+                // since an element cannot have an empty tag); accept it only for an unnamed table.
+                (!source.is_empty() || name.is_empty()).then_some((node, source))
             })
             .collect();
         let (table_node, source_name) = candidates.iter().find(|(_, source)| source == name)

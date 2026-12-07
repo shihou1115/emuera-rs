@@ -380,6 +380,9 @@ pub struct ContentStore {
     asset_revision: u64,
     /// Fonts for GDRAWTEXT / GGETTEXTSIZE (game `font/` folder, then system fonts).
     pub fonts: crate::FontStore,
+    /// The `resources/` root the registered images were resolved against; lazy loads re-verify
+    /// each path against it so a file swapped for a symlink after loading is never followed.
+    resource_root: Option<ResourceRoot>,
 }
 
 type ProbedImages = HashMap<String, (PathBuf, image::ImageResult<(u32, u32)>)>;
@@ -390,6 +393,14 @@ impl ContentStore {
             return Some(hit);
         }
         let path = &self.const_images.get(key)?.path;
+        let verified;
+        let path = match &self.resource_root {
+            Some(root) => {
+                verified = root.verify_path(path)?;
+                &verified
+            }
+            None => path,
+        };
         let image = Arc::new(load_image_from_path(path).ok()?);
         let mut cache = self.image_cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = cache.get(key) {
@@ -607,7 +618,10 @@ impl ContentStore {
         } else if ext.eq_ignore_ascii_case("webp") {
             ("image/webp", image::ImageFormat::WebP, b"ANIM")
         } else { return None };
-        let data = fs::read(&meta.path).ok()?;
+        let data = match &self.resource_root {
+            Some(root) => fs::read(root.verify_path(&meta.path)?).ok()?,
+            None => fs::read(&meta.path).ok()?,
+        };
         if image::guess_format(&data).ok()? != format || data.windows(4).any(|w| w == animation) { return None; }
         let pixels = image::load_from_memory_with_format(&data, format).ok()?.to_rgba8();
         let cached = self.image_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&sprite.parent);
@@ -634,8 +648,12 @@ impl ContentStore {
             return None;
         }
         target.g_create_from_image(RgbaImage::new(w as u32, h as u32));
-        if let Some((bitmap, dest, source)) = sprite.draw_plan_with_offset(self, Rect::new(0, 0, w, h), now_ms, false) {
-            target.draw(&bitmap, dest, source, None);
+        match sprite.draw_plan_with_offset(self, Rect::new(0, 0, w, h), now_ms, false) {
+            Some((bitmap, dest, source)) => target.draw(&bitmap, dest, source, None),
+            // A resource image that can no longer be loaded (missing, or refused by
+            // `ResourceRoot::verify_path`) yields no asset rather than a blank one.
+            None if matches!(sprite, Sprite::SpriteF(_)) => return None,
+            None => {}
         }
         png(&target.canvas)
     }
@@ -647,6 +665,7 @@ impl ContentStore {
 
     pub fn unload_contents(&mut self) {
         self.const_images.clear();
+        self.resource_root = None;
         self.clear_image_cache();
         self.sprites.clear();
         self.unload_graphic_list();
@@ -680,6 +699,7 @@ impl ContentStore {
         for (path, text) in paths.iter().zip(&texts) {
             self.load_csv(&resources, path, text, &mut probed, diag);
         }
+        self.resource_root = Some(resources);
         Ok(())
     }
 
@@ -838,9 +858,10 @@ impl ContentStore {
 }
 
 /// The game's `resources/` folder, which every image named by a resource CSV must stay inside.
-struct ResourceRoot {
-    dir: PathBuf,
-    canonical: Option<PathBuf>,
+#[derive(Debug)]
+pub(crate) struct ResourceRoot {
+    pub(crate) dir: PathBuf,
+    pub(crate) canonical: Option<PathBuf>,
 }
 
 impl ResourceRoot {
@@ -872,15 +893,49 @@ impl ResourceRoot {
     /// missing or a symlink / junction leads outside the root.
     fn resolve_image(&self, rel: &Path) -> Option<PathBuf> {
         let candidate = emuera_core::ci_path(&self.dir, rel);
-        if !candidate.is_file() {
-            return None;
-        }
-        if let Some(root) = &self.canonical
-            && !fs::canonicalize(&candidate).ok()?.starts_with(root)
-        {
-            return None;
-        }
+        // Keep the path under `self.dir` (not the canonical one) so later lazy loads can
+        // re-run `verify_path` on it.
+        self.verify_path(&candidate)?;
         Some(candidate)
+    }
+
+    /// Re-checks a path lexically under `self.dir` right before it is opened: every component
+    /// below the root must be a plain name and neither a symlink nor a junction, the final one a
+    /// regular file, and (when the root could be canonicalized) the canonical path must stay
+    /// inside the root. Returns the path to open, or `None` to refuse it.
+    pub(crate) fn verify_path(&self, path: &Path) -> Option<PathBuf> {
+        let rel = path.strip_prefix(&self.dir).ok()?;
+        let mut cur = self.dir.clone();
+        let mut any = false;
+        for component in rel.components() {
+            let Component::Normal(part) = component else { return None };
+            cur.push(part);
+            any = true;
+            let meta = fs::symlink_metadata(&cur).ok()?;
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+            #[cfg(windows)]
+            {
+                // Junctions / other reparse points are not reported as symlinks.
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return None;
+                }
+            }
+        }
+        if !any || !fs::symlink_metadata(&cur).ok()?.is_file() {
+            return None;
+        }
+        if let Some(root) = &self.canonical {
+            let canon = fs::canonicalize(&cur).ok()?;
+            if !canon.starts_with(root) {
+                return None;
+            }
+            return Some(canon);
+        }
+        Some(cur)
     }
 }
 

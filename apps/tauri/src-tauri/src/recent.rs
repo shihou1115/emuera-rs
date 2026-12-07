@@ -33,10 +33,13 @@ fn normalize_path_key(path: &Path, windows: bool) -> String {
     let mut s = path.to_string_lossy().into_owned();
     if windows {
         s = s.replace('/', "\\");
-        if let Some(rest) = s.strip_prefix(r"\\?\")
-            && rest.as_bytes().get(1) == Some(&b':')
-        {
-            s = rest.to_owned();
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            if rest.as_bytes().get(1) == Some(&b':') {
+                s = rest.to_owned();
+            } else if rest.get(..4).is_some_and(|unc| unc.eq_ignore_ascii_case(r"UNC\")) {
+                // `\\?\UNC\server\share\...` is the verbatim form of `\\server\share\...`.
+                s = format!(r"\\{}", &rest[4..]);
+            }
         }
         let is_unc = s.starts_with(r"\\");
         let mut collapsed = String::with_capacity(s.len());
@@ -188,6 +191,9 @@ mod tests {
         assert_eq!(key(r"\\?\C:\Games\Era"), key(r"C:\Games\Era"));
         assert_eq!(key(r"C:\"), r"c:\");
         assert_eq!(key(r"\\server\share\x"), r"\\server\share\x");
+        assert_eq!(key(r"\\?\UNC\Server\Share\Game"), key(r"\\server\share\game"));
+        assert_eq!(key(r"\\?\unc\Server\Share//Game/"), key(r"\\server\share\game"));
+        assert_eq!(key(r"\\?\UNC\Server\Share\Game"), r"\\server\share\game");
         assert_ne!(key(r"C:\Games\Era"), key(r"C:\Games\Era2"));
         let unix = |p: &str| normalize_path_key(Path::new(p), false);
         assert_eq!(unix("/games/era/"), "/games/era");

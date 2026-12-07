@@ -1084,6 +1084,8 @@ pub fn handle_emuera_asset_request(session: &mut AppSession, path: &str, now_ms:
     let current = versions.next().and_then(|v| v.parse::<u64>().ok()) == Some(session.current_asset_version())
         && versions.next().is_none();
     // EM+EE sound files: `/sound/<name>` from the game's `sound/` folder (no sub-folders or `..`).
+    // Only recognized audio extensions are served; the `sound/` folder itself must be a real
+    // directory inside the game folder (not a symlink/junction), and so must every file.
     if let Some(name) = path.strip_prefix("/sound/") {
         let file = decode_sprite_name(name).and_then(|name| {
             if name.is_empty()
@@ -1093,26 +1095,28 @@ pub fn handle_emuera_asset_request(session: &mut AppSession, path: &str, now_ms:
             {
                 return None;
             }
-            let dir = emuera_core::ci_join(session.game_dir.as_ref()?, "sound");
+            let content_type = sound_content_type(&name)?;
+            let game_dir = session.game_dir.as_ref()?;
+            let canonical_game = fs::canonicalize(game_dir).ok()?;
+            let dir = emuera_core::ci_join(game_dir, "sound");
+            let dir_meta = fs::symlink_metadata(&dir).ok()?;
+            if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+                return None;
+            }
             let canonical_dir = fs::canonicalize(&dir).ok()?;
+            if !canonical_dir.starts_with(&canonical_game) {
+                return None;
+            }
             let candidate = dir.join(&name);
             let meta = fs::symlink_metadata(&candidate).ok()?;
             if meta.file_type().is_symlink() || !meta.is_file() {
                 return None;
             }
             let canonical_file = fs::canonicalize(&candidate).ok()?;
-            canonical_file.starts_with(&canonical_dir).then_some(canonical_file)
+            canonical_file.starts_with(&canonical_dir).then_some((canonical_file, content_type))
         });
-        let content_type = match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
-            Some("mp3") => "audio/mpeg",
-            Some("ogg") => "audio/ogg",
-            Some("wav") => "audio/wav",
-            Some("m4a") | Some("aac") => "audio/aac",
-            Some("flac") => "audio/flac",
-            _ => "application/octet-stream",
-        };
-        return match file.and_then(|p| fs::read(p).ok()) {
-            Some(body) => AssetResponse { status: 200, content_type, cache_control: "max-age=3600", body },
+        return match file.and_then(|(p, content_type)| fs::read(p).ok().map(|body| (body, content_type))) {
+            Some((body, content_type)) => AssetResponse { status: 200, content_type, cache_control: "max-age=3600", body },
             None => AssetResponse { status: 404, content_type: "text/plain", cache_control: "no-store", body: b"Not Found".to_vec() },
         };
     }
@@ -1130,6 +1134,25 @@ pub fn handle_emuera_asset_request(session: &mut AppSession, path: &str, now_ms:
             cache_control: if current && is_static { "private, max-age=31536000, immutable" } else { "no-store" }, body },
         None => AssetResponse { status: 404, content_type: "text/plain", cache_control: "no-store", body: b"Not Found".to_vec() },
     }
+}
+
+/// MIME type for a `/sound/` asset, or `None` for anything that is not a recognized audio file
+/// (so `.sav`, `.txt`, `.json`, ... in `sound/` are never served).
+fn sound_content_type(name: &str) -> Option<&'static str> {
+    let (_, ext) = name.rsplit_once('.')?;
+    Some(match ext.to_ascii_lowercase().as_str() {
+        "mp3" => "audio/mpeg",
+        "ogg" | "opus" => "audio/ogg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "webm" => "audio/webm",
+        "mid" | "midi" => "audio/midi",
+        "wma" => "audio/x-ms-wma",
+        "aif" | "aiff" => "audio/aiff",
+        _ => return None,
+    })
 }
 
 fn decode_sprite_name(name: &str) -> Option<String> {
@@ -2057,5 +2080,102 @@ mod diagnostic_summary_tests {
         let mut session = AppSession::new();
         let batch = session.submit_text_input("0".into(), false, false);
         assert!(batch.rejected);
+    }
+}
+
+#[cfg(test)]
+mod sound_asset_tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let root = std::env::temp_dir().join(format!("emuera-sound-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn session_for(game: &Path) -> AppSession {
+        let mut session = AppSession::new();
+        session.game_dir = Some(game.to_path_buf());
+        session
+    }
+
+    #[cfg(unix)]
+    fn symlink_file(src: &Path, dst: &Path) -> bool { std::os::unix::fs::symlink(src, dst).is_ok() }
+    #[cfg(windows)]
+    fn symlink_file(src: &Path, dst: &Path) -> bool { std::os::windows::fs::symlink_file(src, dst).is_ok() }
+    #[cfg(unix)]
+    fn symlink_dir(src: &Path, dst: &Path) -> bool { std::os::unix::fs::symlink(src, dst).is_ok() }
+    /// A real directory symlink, or (Windows without the symlink privilege) an NTFS junction.
+    #[cfg(windows)]
+    fn symlink_dir(src: &Path, dst: &Path) -> bool {
+        std::os::windows::fs::symlink_dir(src, dst).is_ok()
+            || std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(dst).arg(src)
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .status().is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn serves_audio_and_rejects_non_audio_extensions() {
+        let root = temp_root("ext");
+        let game = root.join("game");
+        fs::create_dir_all(game.join("sound")).unwrap();
+        fs::write(game.join("sound").join("bgm.ogg"), b"OggS").unwrap();
+        fs::write(game.join("sound").join("se.MP3"), b"ID3").unwrap();
+        fs::write(game.join("sound").join("notes.txt"), b"secret").unwrap();
+        fs::write(game.join("sound").join("save.sav"), b"secret").unwrap();
+        fs::write(game.join("sound").join("cfg.json"), b"{}").unwrap();
+        fs::write(game.join("sound").join("noext"), b"secret").unwrap();
+        let mut session = session_for(&game);
+        let ok = handle_emuera_asset_request(&mut session, "/sound/bgm.ogg", 0);
+        assert_eq!((ok.status, ok.content_type, ok.body.as_slice()), (200, "audio/ogg", &b"OggS"[..]));
+        let ok = handle_emuera_asset_request(&mut session, "/sound/se.MP3", 0);
+        assert_eq!((ok.status, ok.content_type), (200, "audio/mpeg"));
+        for bad in ["notes.txt", "save.sav", "cfg.json", "noext", "missing.ogg", "..", "a%2Fb.ogg"] {
+            let res = handle_emuera_asset_request(&mut session, &format!("/sound/{bad}"), 0);
+            assert_eq!(res.status, 404, "{bad}");
+            assert_eq!(res.body, b"Not Found".to_vec(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_symlinked_audio_file_inside_sound_dir() {
+        let root = temp_root("file-link");
+        let game = root.join("game");
+        fs::create_dir_all(game.join("sound")).unwrap();
+        let outside = root.join("outside.ogg");
+        fs::write(&outside, b"outside").unwrap();
+        fs::write(game.join("sound").join("inner.ogg"), b"inner").unwrap();
+        let mut session = session_for(&game);
+        let link_ok = symlink_file(&outside, &game.join("sound").join("link.ogg"))
+            && symlink_file(&game.join("sound").join("inner.ogg"), &game.join("sound").join("inner_link.ogg"));
+        if !link_ok {
+            eprintln!("skipping symlink assertions: OS denied symlink creation");
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/link.ogg", 0).status, 404);
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/inner_link.ogg", 0).status, 404);
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/inner.ogg", 0).status, 200);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_symlinked_sound_dir_pointing_outside_game_dir() {
+        let root = temp_root("dir-link");
+        let game = root.join("game");
+        fs::create_dir_all(&game).unwrap();
+        let outside = root.join("outside_sound");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("bgm.ogg"), b"outside").unwrap();
+        if !symlink_dir(&outside, &game.join("sound")) {
+            eprintln!("skipping symlink assertions: OS denied symlink creation");
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        let mut session = session_for(&game);
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/bgm.ogg", 0).status, 404);
+        let _ = fs::remove_dir_all(&root);
     }
 }

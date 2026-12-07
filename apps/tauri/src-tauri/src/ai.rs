@@ -702,27 +702,18 @@ pub struct AiHub {
     danbooru_lock: Mutex<()>,
     /// Cancel flag of the running bulk Danbooru prefetch, if one runs.
     danbooru_prefetch: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
-    /// In-flight `(request_id, epoch)` scopes pre-approved for combined auto-prompt + ComfyUI runs.
-    auto_comfyui_approved: Mutex<HashSet<(String, u64)>>,
     circuit: Mutex<CircuitState>,
     /// Recent `.llm_mem.json` warnings taken from the game process (newest last).
     runtime_warnings: Mutex<VecDeque<UiMessage>>,
 }
 
-pub(crate) struct AutoComfyUiApprovalGuard<'a> {
-    hub: &'a AiHub,
-    key: (String, u64),
-}
-
-impl Drop for AutoComfyUiApprovalGuard<'_> {
-    fn drop(&mut self) {
-        self.hub
-            .auto_comfyui_approved
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.key);
-    }
-}
+/// Proof that the user confirmed a combined auto-prompt + ComfyUI run
+/// ([`AiHub::authorize_auto_comfyui`]). It is passed explicitly down that run's own call chain
+/// only — never stored in shared state — so another request reusing the same
+/// `(request_id, epoch)` cannot ride on the approval. The private field keeps it from being
+/// constructed outside this module.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BundledAutoApproval(());
 
 #[derive(Default)]
 struct CircuitState {
@@ -887,6 +878,7 @@ fn new_confirmation_token() -> std::io::Result<String> {
 }
 
 impl AiHub {
+    #[allow(clippy::too_many_arguments)]
     fn authorize_decision(
         &self,
         decision: SendDecision,
@@ -895,19 +887,15 @@ impl AiHub {
         payload_binding: &str,
         model: &str,
         api_key: &str,
+        bundled: Option<BundledAutoApproval>,
     ) -> Result<(), RemoteSendDenied> {
         let (endpoint, preview) = match decision {
             SendDecision::Allowed => return Ok(()),
             SendDecision::BlockedRemote { .. } => return Err(RemoteSendDenied::Blocked),
             SendDecision::NeedsConfirmation { endpoint, preview } => (endpoint, preview),
         };
-        if matches!(request.0, "generate_scene_prompt" | "comfyui_generate")
-            && self
-                .auto_comfyui_approved
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(&(request.1.to_owned(), request.2))
-        {
+        // Only the two steps of a confirmed combined run may skip their own confirmation.
+        if bundled.is_some() && matches!(request.0, "generate_scene_prompt" | "comfyui_generate") {
             return Ok(());
         }
         let endpoint = tauri::Url::parse(&endpoint).map_or(endpoint, |url| url.to_string());
@@ -944,6 +932,13 @@ impl AiHub {
         &self, config: &LlmConfig, request: (&str, &str, u64), approval: RemoteApproval<'_>,
         preview: &str, payload_binding: &str,
     ) -> Result<(), RemoteSendDenied> {
+        self.authorize_with_bundled(config, request, approval, preview, payload_binding, None)
+    }
+
+    pub(crate) fn authorize_with_bundled(
+        &self, config: &LlmConfig, request: (&str, &str, u64), approval: RemoteApproval<'_>,
+        preview: &str, payload_binding: &str, bundled: Option<BundledAutoApproval>,
+    ) -> Result<(), RemoteSendDenied> {
         self.authorize_decision(
             evaluate_send_policy(config, false, preview),
             request,
@@ -951,12 +946,20 @@ impl AiHub {
             payload_binding,
             &config.model,
             &config.api_key,
+            bundled,
         )
     }
 
     pub(crate) fn authorize_comfyui(
         &self, config: &ComfyUiConfig, request: (&str, &str, u64), approval: RemoteApproval<'_>,
         preview: &str, payload_binding: &str,
+    ) -> Result<(), RemoteSendDenied> {
+        self.authorize_comfyui_with_bundled(config, request, approval, preview, payload_binding, None)
+    }
+
+    pub(crate) fn authorize_comfyui_with_bundled(
+        &self, config: &ComfyUiConfig, request: (&str, &str, u64), approval: RemoteApproval<'_>,
+        preview: &str, payload_binding: &str, bundled: Option<BundledAutoApproval>,
     ) -> Result<(), RemoteSendDenied> {
         let model_key = format!(
             "{:?}|{}|{}|{}|{}|{}",
@@ -974,6 +977,7 @@ impl AiHub {
             payload_binding,
             &model_key,
             &config.api_key,
+            bundled,
         )
     }
 
@@ -990,7 +994,7 @@ impl AiHub {
         instruction: Option<&str>,
         req: &ComfyGenerateRequest,
         approval: RemoteApproval<'_>,
-    ) -> Result<Option<AutoComfyUiApprovalGuard<'_>>, RemoteSendDenied> {
+    ) -> Result<Option<BundledAutoApproval>, RemoteSendDenied> {
         let profile = llm_cfg
             .profile_override("structured_json")
             .is_some()
@@ -1056,13 +1060,9 @@ impl AiHub {
             &binding,
             &combined_model,
             &combined_key,
+            None,
         )?;
-        let key = (request_id.to_owned(), epoch);
-        self.auto_comfyui_approved
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone());
-        Ok(Some(AutoComfyUiApprovalGuard { hub: self, key }))
+        Ok(Some(BundledAutoApproval(())))
     }
 
     pub fn get_comfy_image(&self, id: &str) -> Option<(Vec<u8>, String)> {
@@ -1305,6 +1305,16 @@ impl AiHub {
         F: FnOnce(LlmClient, ChatRequest, CancelToken) -> Fut,
         Fut: Future<Output = Result<Inference<T>, InferError>>,
     {
+        self.infer_with_bundled(spec, instruction, None, run).await
+    }
+
+    async fn infer_with_bundled<T, F, Fut>(
+        &self, spec: &AiRequest<'_>, instruction: &str, bundled: Option<BundledAutoApproval>, run: F,
+    ) -> AiCallOutcome<T>
+    where
+        F: FnOnce(LlmClient, ChatRequest, CancelToken) -> Fut,
+        Fut: Future<Output = Result<Inference<T>, InferError>>,
+    {
         let mut outcome = AiCallOutcome::empty(spec.epoch);
         let profile_name = match spec.feature {
             "explain_diagnostic" | "suggest_debug_watches" | "filter_choices"
@@ -1334,7 +1344,9 @@ impl AiHub {
         let preview = format!("{system}\n\n{bounded_context}");
         let approval = RemoteApproval { allow_remote: spec.allow_remote, confirm_token: spec.confirm_token };
         let payload_binding = if spec.feature == "semantic_search_log" { spec.context } else { "" };
-        if let Err(mut decision) = self.authorize(&config, (spec.feature, spec.id, spec.epoch), approval, &preview, payload_binding) {
+        if let Err(mut decision) = self.authorize_with_bundled(
+            &config, (spec.feature, spec.id, spec.epoch), approval, &preview, payload_binding, bundled,
+        ) {
             if let RemoteSendDenied::Confirmation(prompt) = &mut decision {
                 prompt.endpoint = redact_prompt(&prompt.endpoint, &redact);
             }
@@ -1416,12 +1428,19 @@ impl AiHub {
         &self, spec: &AiRequest<'_>, instruction: &str, schema: serde_json::Value,
         fallback: impl FnOnce() -> Option<serde_json::Value>,
     ) -> AiCallOutcome<serde_json::Value> {
+        self.structured_with_bundled_approval(spec, instruction, schema, fallback, None).await
+    }
+
+    pub(crate) async fn structured_with_bundled_approval(
+        &self, spec: &AiRequest<'_>, instruction: &str, schema: serde_json::Value,
+        fallback: impl FnOnce() -> Option<serde_json::Value>, bundled: Option<BundledAutoApproval>,
+    ) -> AiCallOutcome<serde_json::Value> {
         let (min_plain, min_reasoning) = if matches!(spec.feature, "analyze_debug_trace" | "update_story_bookmark") {
             (2048, 4096)
         } else {
             (1024, 2048)
         };
-        self.infer(spec, instruction, |client, mut request, cancel| async move {
+        self.infer_with_bundled(spec, instruction, bundled, |client, mut request, cancel| async move {
             request.response_format = Some(ResponseFormat::JsonSchema {
                 name: spec.feature.into(), schema: schema.clone(), strict: true,
             });
@@ -1557,6 +1576,7 @@ impl AiHub {
         id: &str,
         epoch: u64,
         approval: RemoteApproval<'_>,
+        bundled: Option<BundledAutoApproval>,
         req: &ComfyGenerateRequest,
         cancel: &CancelToken,
         on_progress: impl FnMut(ComfyProgress),
@@ -1594,7 +1614,7 @@ impl AiHub {
         ])
         .to_string();
         if let Err(mut decision) =
-            self.authorize_comfyui(config, (feature, id, epoch), approval, &preview, &binding)
+            self.authorize_comfyui_with_bundled(config, (feature, id, epoch), approval, &preview, &binding, bundled)
         {
             if let RemoteSendDenied::Confirmation(prompt) = &mut decision {
                 prompt.endpoint = redact_prompt(&prompt.endpoint, &secrets);
@@ -1663,6 +1683,7 @@ impl AiHub {
         epoch: u64,
         variant: &str,
         approval: RemoteApproval<'_>,
+        bundled: Option<BundledAutoApproval>,
         req: ComfyGenerateRequest,
         summary_ja: Option<String>,
         on_progress: impl FnMut(ComfyProgress),
@@ -1677,6 +1698,7 @@ impl AiHub {
                 id,
                 epoch,
                 approval,
+                bundled,
                 &req,
                 &cancel,
                 on_progress,
@@ -1763,6 +1785,7 @@ impl AiHub {
                     &script_request_id(id),
                     epoch,
                     approval,
+                    None,
                     &req,
                     cancel,
                     |_| {},
@@ -2171,6 +2194,96 @@ mod tests {
         assert!(hub.authorize(&config, request, RemoteApproval {
             allow_remote: true, confirm_token: Some(&after_eviction),
         }, "preview", "").is_ok());
+    }
+
+    fn confirm_remote_configs() -> (LlmConfig, ComfyUiConfig) {
+        let llm = LlmConfig {
+            base_url: "https://llm.example.invalid/v1".into(),
+            remote_policy: emuera_llm::RemotePolicy::ConfirmRemote,
+            ..LlmConfig::default()
+        };
+        let comfy = ComfyUiConfig {
+            enabled: true,
+            base_url: "https://comfy.example.invalid:8188".into(),
+            remote_policy: emuera_llm::RemotePolicy::ConfirmRemote,
+            ..ComfyUiConfig::default()
+        };
+        (llm, comfy)
+    }
+
+    /// Runs the combined confirmation round trip and returns the bundled approval proof.
+    fn confirmed_bundle(hub: &AiHub, llm: &LlmConfig, comfy: &ComfyUiConfig, id: &str, epoch: u64) -> BundledAutoApproval {
+        let req = ComfyGenerateRequest::default();
+        let Err(RemoteSendDenied::Confirmation(prompt)) =
+            hub.authorize_auto_comfyui(llm, comfy, id, epoch, None, &req, RemoteApproval::default())
+        else {
+            panic!("expected a combined confirmation prompt");
+        };
+        let token = prompt.confirm_token.unwrap();
+        let approval = RemoteApproval { allow_remote: true, confirm_token: Some(&token) };
+        let Ok(Some(bundled)) = hub.authorize_auto_comfyui(llm, comfy, id, epoch, None, &req, approval) else {
+            panic!("confirmed combined run must return a proof");
+        };
+        bundled
+    }
+
+    #[test]
+    fn bundled_auto_approval_is_not_shared_by_request_id_and_epoch() {
+        let hub = AiHub::default();
+        let (llm, comfy) = confirm_remote_configs();
+        let _bundled = confirmed_bundle(&hub, &llm, &comfy, "req-1", 7);
+        // While the combined run holds its proof, an independent call with the same
+        // `(request_id, epoch)` but no proof must still ask for its own confirmation.
+        for feature in ["generate_scene_prompt", "comfyui_generate"] {
+            assert!(matches!(
+                hub.authorize(&llm, (feature, "req-1", 7), RemoteApproval::default(), "p", ""),
+                Err(RemoteSendDenied::Confirmation(_))
+            ), "{feature}");
+            assert!(matches!(
+                hub.authorize_comfyui(&comfy, (feature, "req-1", 7), RemoteApproval::default(), "p", ""),
+                Err(RemoteSendDenied::Confirmation(_))
+            ), "{feature}");
+        }
+    }
+
+    #[test]
+    fn bundled_auto_approval_covers_only_its_two_steps_and_never_blocked_remote() {
+        let hub = AiHub::default();
+        let (llm, comfy) = confirm_remote_configs();
+        let bundled = Some(confirmed_bundle(&hub, &llm, &comfy, "req-2", 3));
+        for feature in ["generate_scene_prompt", "comfyui_generate"] {
+            assert!(hub.authorize_with_bundled(&llm, (feature, "req-2", 3), RemoteApproval::default(), "p", "", bundled).is_ok(), "{feature}");
+            assert!(hub.authorize_comfyui_with_bundled(&comfy, (feature, "other", 9), RemoteApproval::default(), "p", "", bundled).is_ok(), "{feature}");
+        }
+        for feature in ["explain_term", "script_image", "generate_comfyui_image_auto", "list_llm_models"] {
+            assert!(matches!(
+                hub.authorize_with_bundled(&llm, (feature, "req-2", 3), RemoteApproval::default(), "p", "", bundled),
+                Err(RemoteSendDenied::Confirmation(_))
+            ), "{feature}");
+            assert!(matches!(
+                hub.authorize_comfyui_with_bundled(&comfy, (feature, "req-2", 3), RemoteApproval::default(), "p", "", bundled),
+                Err(RemoteSendDenied::Confirmation(_))
+            ), "{feature}");
+        }
+        let blocked_llm = LlmConfig { remote_policy: emuera_llm::RemotePolicy::LocalOnly, ..llm.clone() };
+        let blocked_comfy = ComfyUiConfig { remote_policy: emuera_llm::RemotePolicy::LocalOnly, ..comfy.clone() };
+        for feature in ["generate_scene_prompt", "comfyui_generate"] {
+            assert!(matches!(
+                hub.authorize_with_bundled(&blocked_llm, (feature, "req-2", 3), RemoteApproval::default(), "p", "", bundled),
+                Err(RemoteSendDenied::Blocked)
+            ), "{feature}");
+            assert!(matches!(
+                hub.authorize_comfyui_with_bundled(&blocked_comfy, (feature, "req-2", 3), RemoteApproval::default(), "p", "", bundled),
+                Err(RemoteSendDenied::Blocked)
+            ), "{feature}");
+        }
+        // A local ComfyUI needs no confirmation, so no proof is handed out.
+        let local = ComfyUiConfig { base_url: "http://127.0.0.1:8188".into(), ..comfy };
+        let local_llm = LlmConfig { base_url: "http://127.0.0.1:1234/v1".into(), ..llm };
+        assert!(matches!(
+            hub.authorize_auto_comfyui(&local_llm, &local, "req-3", 1, None, &ComfyGenerateRequest::default(), RemoteApproval::default()),
+            Ok(None)
+        ));
     }
 
     #[tokio::test]

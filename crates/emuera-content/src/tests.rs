@@ -397,3 +397,130 @@ fn oversized_sprites_are_not_rendered() {
     store.insert_sprite("huge", Sprite::SpriteAnime(SpriteAnime::new(i32::MAX, i32::MAX)));
     assert_eq!(store.render_sprite_png("huge", 0), None);
 }
+
+#[cfg(unix)]
+fn try_symlink_file(src: &std::path::Path, dst: &std::path::Path) -> bool { std::os::unix::fs::symlink(src, dst).is_ok() }
+#[cfg(windows)]
+fn try_symlink_file(src: &std::path::Path, dst: &std::path::Path) -> bool { std::os::windows::fs::symlink_file(src, dst).is_ok() }
+
+#[test]
+fn registered_image_swapped_for_symlink_after_load_is_not_followed() {
+    let dir = TestDir::new();
+    let root = dir.0.join("resources");
+    fs::create_dir(&root).unwrap();
+    let pixels = RgbaImage::from_fn(2, 1, |x, _| Rgba([x as u8 * 255, 0, 0, 255]));
+    pixels.save(root.join("sheet.png")).unwrap();
+    let outside = dir.0.join("outside.png");
+    RgbaImage::from_pixel(2, 1, Rgba([1, 2, 3, 255])).save(&outside).unwrap();
+    fs::write(root.join("sheet.csv"), "full,sheet.png
+crop,sheet.png,1,0,1,1
+").unwrap();
+    let mut store = ContentStore::default();
+    store.load_contents(&dir.0, &Config::default(), &mut DiagnosticSink::default()).unwrap();
+    assert_eq!(store.sprite_size("full"), Some((2, 1)));
+    // Nothing decoded or encoded yet: the swap below happens before the first lazy load.
+    fs::remove_file(root.join("sheet.png")).unwrap();
+    if !try_symlink_file(&outside, &root.join("sheet.png")) {
+        eprintln!("skipping symlink assertions: OS denied symlink creation");
+        return;
+    }
+    assert_eq!(store.render_sprite_png("full", 0), None);
+    assert_eq!(store.render_sprite_png("crop", 0), None);
+    assert_eq!(store.render_sprite_asset("full", 0), None);
+    assert_eq!(store.render_sprite_asset("crop", 0), None);
+}
+
+#[test]
+fn verify_path_without_canonical_root_rejects_symlinks_and_parent_dirs() {
+    use crate::resources::ResourceRoot;
+    let dir = TestDir::new();
+    let root_dir = dir.0.join("resources");
+    fs::create_dir_all(root_dir.join("sub")).unwrap();
+    fs::write(root_dir.join("sub").join("ok.png"), b"x").unwrap();
+    let outside = dir.0.join("outside.png");
+    fs::write(&outside, b"x").unwrap();
+    for canonical in [None, Some(fs::canonicalize(&root_dir).unwrap())] {
+        let root = ResourceRoot { dir: root_dir.clone(), canonical: canonical.clone() };
+        let ok = root.verify_path(&root_dir.join("sub").join("ok.png"));
+        assert!(ok.is_some(), "{canonical:?}");
+        if canonical.is_none() {
+            assert_eq!(ok.unwrap(), root_dir.join("sub").join("ok.png"));
+        }
+        // `..` components, paths outside the root, the root itself and directories are refused.
+        assert_eq!(root.verify_path(&root_dir.join("sub").join("..").join("sub").join("ok.png")), None);
+        assert_eq!(root.verify_path(&root_dir.join("..").join("outside.png")), None);
+        assert_eq!(root.verify_path(&outside), None);
+        assert_eq!(root.verify_path(&root_dir), None);
+        assert_eq!(root.verify_path(&root_dir.join("sub")), None);
+        assert_eq!(root.verify_path(&root_dir.join("sub").join("missing.png")), None);
+    }
+    if !try_symlink_file(&outside, &root_dir.join("sub").join("link.png"))
+        || !try_symlink_file(&root_dir.join("sub").join("ok.png"), &root_dir.join("inner_link.png"))
+    {
+        eprintln!("skipping symlink assertions: OS denied symlink creation");
+        return;
+    }
+    let root = ResourceRoot { dir: root_dir.clone(), canonical: None };
+    assert_eq!(root.verify_path(&root_dir.join("sub").join("link.png")), None);
+    assert_eq!(root.verify_path(&root_dir.join("inner_link.png")), None);
+}
+
+/// Directory links: a real symlink where allowed, else (Windows without the symlink privilege)
+/// an NTFS junction, which needs no privilege.
+fn try_link_dir(src: &std::path::Path, dst: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    { std::os::unix::fs::symlink(src, dst).is_ok() }
+    #[cfg(windows)]
+    {
+        let win = |p: &std::path::Path| p.to_string_lossy().replace('/', "\\");
+        std::os::windows::fs::symlink_dir(src, dst).is_ok()
+            || std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(win(dst)).arg(win(src))
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .status().is_ok_and(|s| s.success())
+    }
+}
+
+#[test]
+fn verify_path_rejects_linked_intermediate_directories() {
+    use crate::resources::ResourceRoot;
+    let dir = TestDir::new();
+    let root_dir = dir.0.join("resources");
+    fs::create_dir_all(root_dir.join("real")).unwrap();
+    fs::write(root_dir.join("real").join("a.png"), b"x").unwrap();
+    let outside = dir.0.join("outside_dir");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("a.png"), b"x").unwrap();
+    if !try_link_dir(&outside, &root_dir.join("out_link")) || !try_link_dir(&root_dir.join("real"), &root_dir.join("in_link")) {
+        eprintln!("skipping directory link assertions: OS denied link creation");
+        return;
+    }
+    for canonical in [None, Some(fs::canonicalize(&root_dir).unwrap())] {
+        let root = ResourceRoot { dir: root_dir.clone(), canonical };
+        assert!(root.verify_path(&root_dir.join("real").join("a.png")).is_some());
+        assert_eq!(root.verify_path(&root_dir.join("out_link").join("a.png")), None);
+        assert_eq!(root.verify_path(&root_dir.join("in_link").join("a.png")), None);
+    }
+}
+
+#[test]
+fn image_dir_swapped_for_link_after_load_is_not_followed() {
+    let dir = TestDir::new();
+    let root = dir.0.join("resources");
+    fs::create_dir_all(root.join("img")).unwrap();
+    RgbaImage::from_pixel(2, 1, Rgba([9, 9, 9, 255])).save(root.join("img").join("sheet.png")).unwrap();
+    let outside = dir.0.join("outside_dir");
+    fs::create_dir_all(&outside).unwrap();
+    RgbaImage::from_pixel(2, 1, Rgba([1, 2, 3, 255])).save(outside.join("sheet.png")).unwrap();
+    fs::write(root.join("sheet.csv"), "full,img/sheet.png
+").unwrap();
+    let mut store = ContentStore::default();
+    store.load_contents(&dir.0, &Config::default(), &mut DiagnosticSink::default()).unwrap();
+    assert_eq!(store.sprite_size("full"), Some((2, 1)));
+    fs::remove_dir_all(root.join("img")).unwrap();
+    if !try_link_dir(&outside, &root.join("img")) {
+        eprintln!("skipping directory link assertions: OS denied link creation");
+        return;
+    }
+    assert_eq!(store.render_sprite_png("full", 0), None);
+    assert_eq!(store.render_sprite_asset("full", 0), None);
+}

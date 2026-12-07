@@ -1599,6 +1599,20 @@ pub async fn generate_scene_prompt_with_config(
     instruction: Option<String>,
     approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<ScenePromptResult>> {
+    generate_scene_prompt_inner(host, hub, config, request_id, instruction, approval, None).await
+}
+
+/// `bundled` is only ever `Some` inside [`generate_comfyui_image_with_config`], after the user
+/// confirmed the combined auto-prompt + ComfyUI run.
+async fn generate_scene_prompt_inner(
+    host: &SessionHost,
+    hub: &AiHub,
+    config: impl std::future::Future<Output = SessionResult<LlmConfig>>,
+    request_id: String,
+    instruction: Option<String>,
+    approval: RemoteApproval<'_>,
+    bundled: Option<BundledAutoApproval>,
+) -> SessionResult<AiCallOutcome<ScenePromptResult>> {
     let snapshot = host.call_await(|session| Ok(session.snapshot_player_context(28, 3000))).await?;
     if !snapshot.loaded {
         return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("ゲームが読み込まれていません。")).await;
@@ -1646,7 +1660,7 @@ pub async fn generate_scene_prompt_with_config(
     ]);
     sync_player_names(host, hub).await;
     let outcome = hub
-        .structured(
+        .structured_with_bundled_approval(
             &phase_two_request!(
                 config,
                 request_id,
@@ -1661,6 +1675,7 @@ pub async fn generate_scene_prompt_with_config(
             &scene_prompt_instruction(style),
             schema,
             || None,
+            bundled,
         )
         .await;
 
@@ -2242,7 +2257,7 @@ pub async fn generate_comfyui_image_with_config(
     let variant = variant_folder_name(game_dir.as_deref(), &title);
     let config = config.await?;
     let mut summary_ja = None;
-    let mut _auto_approval = None;
+    let mut bundled = None;
 
     if auto_prompt && req.prompt.trim().is_empty() {
         match hub.authorize_auto_comfyui(
@@ -2254,7 +2269,7 @@ pub async fn generate_comfyui_image_with_config(
             &req,
             approval,
         ) {
-            Ok(guard) => _auto_approval = guard,
+            Ok(proof) => bundled = proof,
             Err(decision) => return reconcile_ai_outcome(host, decision.into_outcome(epoch)).await,
         }
         emit(ComfyProgressEvent {
@@ -2264,13 +2279,14 @@ pub async fn generate_comfyui_image_with_config(
             epoch,
         });
         let cfg_clone = config.clone();
-        let drafted = generate_scene_prompt_with_config(
+        let drafted = generate_scene_prompt_inner(
             host,
             hub,
             async { Ok(cfg_clone) },
             request_id.clone(),
             instruction,
             approval,
+            bundled,
         )
         .await?;
         let Some(prompt_data) = drafted.data else {
@@ -2311,6 +2327,7 @@ pub async fn generate_comfyui_image_with_config(
             epoch,
             &variant,
             approval,
+            bundled,
             req,
             summary_ja,
             |progress| {
