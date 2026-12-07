@@ -714,6 +714,22 @@ impl VirtualConsole {
             .unwrap_or_default())
     }
 
+    /// Splits rendered HTML at `width_half_chars` into `(first_line, remaining_html)`.
+    pub fn html_substring_pair(
+        &self,
+        html: &str,
+        width_half_chars: i64,
+        sprites: Option<&dyn SpriteLookup>,
+    ) -> Result<(String, String), EmueraError> {
+        html::html_substring_pair(
+            html,
+            width_half_chars,
+            self.measure.as_ref(),
+            &self.config,
+            sprites,
+        )
+    }
+
     /// Pops and returns the last logical line (with its wrapped continuations).
     pub fn pop_displaying_lines(&mut self) -> Vec<DisplayLine> {
         let mut out = Vec::new();
@@ -1122,7 +1138,8 @@ impl VirtualConsole {
         self.enforce_max_log();
     }
 
-    /// Drops the oldest display lines beyond `max_log`, never leaving an orphan continuation.
+    /// Drops the oldest display lines beyond `max_log`, never leaving an orphan continuation
+    /// and always preserving at least the most recent logical line.
     fn enforce_max_log(&mut self) {
         let max = self.config.max_log.max(0) as usize;
         if max == 0 || self.lines.len() <= max {
@@ -1132,7 +1149,16 @@ impl VirtualConsole {
         while cut < self.lines.len() && !self.lines[cut].is_logical_line {
             cut += 1;
         }
-        self.lines.drop_front(cut);
+        if cut == self.lines.len() {
+            cut = self
+                .lines
+                .iter()
+                .rposition(|line| line.is_logical_line)
+                .unwrap_or(0);
+        }
+        if cut > 0 {
+            self.lines.drop_front(cut);
+        }
     }
 
     /// `CreateTypeCString`: pads to `PRINTCLENGTH` bytes, then trims padding that overflows

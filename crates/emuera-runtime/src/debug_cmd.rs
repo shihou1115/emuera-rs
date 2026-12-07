@@ -27,7 +27,11 @@ impl Process {
             })?;
             Ok(eval_expr(&expr, ctx)?.to_string())
         });
-        self.state = saved_state;
+        if res.is_ok() {
+            self.state.restore_debug_control(saved_state);
+        } else {
+            self.state = saved_state;
+        }
         res
     }
 
@@ -38,7 +42,11 @@ impl Process {
     ) -> Result<Option<String>, EmueraError> {
         let saved_state = self.state.clone();
         let res = self.run_debug_command_inner(cmd, output_debug_console);
-        self.state = saved_state;
+        if res.is_ok() {
+            self.state.restore_debug_control(saved_state);
+        } else {
+            self.state = saved_state;
+        }
         res
     }
 

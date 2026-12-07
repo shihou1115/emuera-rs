@@ -101,10 +101,36 @@ impl ExecEnv<'_> {
     /// Resolves the storage `var` designates in the current frame, chasing `REF` bindings (which
     /// are stored already resolved, so a chain through several caller frames ends in one lookup).
     pub(crate) fn resolve_var_ref_target(
+        &mut self,
+        var: &VariableRef,
+    ) -> Result<ResolvedRefTarget, EmueraError> {
+        let evaluated_chara = if var.is_chara && !var.is_no_arg {
+            let c = match var.args.first() {
+                Some(expr) => self.with_eval_ctx(None, |ctx| eval_int(expr, ctx))?,
+                None => self.vars.target(),
+            };
+            Some(chk_chara(c, self.vars.characters.len(), var.name())?)
+        } else {
+            None
+        };
+        resolve_ref_core(
+            self.state,
+            self.program,
+            self.idents,
+            self.vars,
+            var,
+            evaluated_chara,
+            false,
+        )
+    }
+
+    /// Resolves `var` for `Operand::resolve` (which evaluates indices itself and may inspect
+    /// read-only arrays for operations like `VARSIZE` or `ARRAYCOPY`).
+    pub(crate) fn resolve_operand_ref_target(
         &self,
         var: &VariableRef,
     ) -> Result<ResolvedRefTarget, EmueraError> {
-        resolve_ref_core(self.state, self.program, self.idents, var)
+        resolve_ref_core(self.state, self.program, self.idents, self.vars, var, None, true)
     }
 
     #[allow(dead_code)] // consumed by Wave 2 exec_ops/chara_ops

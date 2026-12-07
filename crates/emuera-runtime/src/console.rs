@@ -895,6 +895,26 @@ impl ConsoleQuery for HeadlessConsole {
         self.sync_frontend_events();
     }
 
+    fn html_string_len(&self, html: &str, pixel: bool, _config: &Config) -> i64 {
+        self.inner.html_string_len(html, pixel, None).unwrap_or(0)
+    }
+
+    fn html_string_lines(&self, html: &str, width: i64, _config: &Config) -> i64 {
+        if html.is_empty() {
+            return 1;
+        }
+        self.inner.html_string_lines(html, width, None).unwrap_or(1)
+    }
+
+    fn html_substring(&self, html: &str, width: i64, _config: &Config) -> (String, String) {
+        if width <= 0 {
+            return (String::new(), html.to_owned());
+        }
+        self.inner
+            .html_substring_pair(html, width, None)
+            .unwrap_or_else(|_| (html.to_owned(), String::new()))
+    }
+
     fn emit_set_tooltip_font(&mut self, name: &str) {
         self.inner.set_tooltip_font((!name.is_empty()).then(|| name.to_owned()));
         self.sync_frontend_events();
@@ -1578,12 +1598,18 @@ impl RuntimeConsole for HeadlessConsole {
     }
 
     fn reset_style(&mut self) {
-        self.style = ConsoleStyleState::default();
+        let back_color = self.style.back_color;
+        let redraw = self.style.redraw;
+        self.style = ConsoleStyleState {
+            back_color,
+            redraw,
+            ..ConsoleStyleState::default()
+        };
         self.use_user_style = false;
         self.use_set_color_style = true;
         self.inner.reset_style();
-        self.sync_frontend_events();
         self.sync_style();
+        self.sync_frontend_events();
     }
 
     fn set_use_user_style(&mut self, v: bool) {
@@ -1721,5 +1747,27 @@ mod tests {
         assert!(c.events.is_empty());
         let frontend = c.take_frontend_events();
         assert!(!frontend.is_empty());
+    }
+
+    #[test]
+    fn html_queries_use_virtual_console_layout() {
+        let c = HeadlessConsole::new();
+        let cfg = Config::default();
+        assert_eq!(ConsoleQuery::html_string_len(&c, "abcd", false, &cfg), 4);
+        assert_eq!(ConsoleQuery::html_string_lines(&c, "", 4, &cfg), 1);
+        assert_eq!(ConsoleQuery::html_string_lines(&c, "abcdefgh", 4, &cfg), 2);
+        let (head, tail) = ConsoleQuery::html_substring(&c, "abcdefgh", 4, &cfg);
+        assert!(head.contains("abcd") && !head.contains('e'), "{head}");
+        assert!(tail.contains("efgh") && !tail.contains('d'), "{tail}");
+        assert_eq!(ConsoleQuery::html_substring(&c, "abc", 0, &cfg), (String::new(), "abc".to_owned()));
+    }
+
+    #[test]
+    fn reset_style_keeps_background_color_like_virtual_console() {
+        let mut c = HeadlessConsole::new();
+        ConsoleQuery::emit_set_bg_color(&mut c, 0x00_11_22);
+        RuntimeConsole::reset_style(&mut c);
+        assert_eq!(c.style.back_color, Some(0x00_11_22));
+        assert_eq!(c.inner.bg_color(), rgb(0x00_11_22));
     }
 }

@@ -126,6 +126,7 @@ pub(super) fn do_return(env: &mut ExecEnv<'_>, ret: i64) {
             env.state.shift_next_line(program);
         } else if env.state.frames().is_empty() && env.state.is_begun() {
             env.state.begin();
+            env.console.emit_set_is_skip(env.state.skip_print());
         }
         return;
     }
@@ -551,6 +552,13 @@ pub(super) fn exec_instruction(
             env.state.reset_static_privates();
             env.state.clear_function_list();
             env.state.set_current_line(None);
+            env.state.skip_disp = false;
+            env.state.noskip_depth = 0;
+            env.state.calltrain_active = false;
+            env.state.calltrain_count = 0;
+            env.state.calltrain_index = 0;
+            env.state.calltrain_commands.clear();
+            env.console.emit_set_is_skip(false);
             env.state
                 .set_system_state(SystemStateCode::LoadDataDataLoaded);
             Ok(StepResult::Continue)
@@ -721,10 +729,14 @@ pub(super) fn exec_instruction(
                     )));
                 }
             }
-            env.state.calltrain_active = false;
-            env.state.calltrain_count = 0;
-            env.state.calltrain_index = 0;
-            env.state.calltrain_commands.clear();
+            if env.state.calltrain_active {
+                env.state.calltrain_active = false;
+                env.state.calltrain_count = 0;
+                env.state.calltrain_index = 0;
+                env.state.calltrain_commands.clear();
+                env.state.skip_disp = false;
+                env.console.emit_set_is_skip(env.state.skip_print());
+            }
             let InstructionArg::Int(e) = arg else {
                 return Err(missing_link(code));
             };

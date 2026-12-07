@@ -731,6 +731,22 @@ impl ProcessState {
         }
         self.frames.clear();
         self.begin_type = BeginType::Null;
+        self.noskip_depth = 0;
+    }
+
+    /// Restores the interpreter state from `saved` after a successful debug command or expression,
+    /// keeping only the private variable values it assigned (`frames[*].privates` of frames that
+    /// still run the same label, and `static_privates`). Every control field is rolled back.
+    pub(crate) fn restore_debug_control(&mut self, mut saved: ProcessState) {
+        if self.frames.len() == saved.frames.len() {
+            for (dst, src) in saved.frames.iter_mut().zip(self.frames.drain(..)) {
+                if dst.current_label == src.current_label {
+                    dst.privates = src.privates;
+                }
+            }
+        }
+        std::mem::swap(&mut saved.static_privates, &mut self.static_privates);
+        *self = saved;
     }
 
     /// System-forced `BEGIN` (`Begin(BeginType)`).

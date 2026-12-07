@@ -39,6 +39,13 @@ impl Process {
         self.last_response = None;
         self.quit = false;
         self.state.pending_input_kind = None;
+        self.state.skip_disp = false;
+        self.state.noskip_depth = 0;
+        self.state.calltrain_active = false;
+        self.state.calltrain_count = 0;
+        self.state.calltrain_index = 0;
+        self.state.calltrain_commands.clear();
+        self.console.set_is_skip(false);
         self.state.begin_forced(BeginType::Title);
     }
 
@@ -70,6 +77,7 @@ impl Process {
     /// Forces `BEGIN TITLE` (system start).
     pub fn begin_title(&mut self) -> Result<(), EmueraError> {
         self.state.begin_forced(BeginType::Title);
+        self.console.set_is_skip(self.state.skip_print());
         Ok(())
     }
 
@@ -468,10 +476,10 @@ impl Process {
     /// the current call frame.
     #[allow(dead_code)] // consumed by Wave 2 exec_ops/chara_ops
     pub(crate) fn resolve_var_ref_target(
-        &self,
+        &mut self,
         var: &VariableRef,
     ) -> Result<ResolvedRefTarget, EmueraError> {
-        resolve_ref_core(&self.state, &self.game.program, &self.game.idents, var)
+        self.exec_env().resolve_var_ref_target(var)
     }
 
     #[allow(dead_code)] // consumed by Wave 2 exec_ops/chara_ops
