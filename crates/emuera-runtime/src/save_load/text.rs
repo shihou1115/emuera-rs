@@ -319,6 +319,11 @@ impl TextWriter {
         self.out.push_str("\r\n");
     }
 
+    pub(super) fn string_value(&mut self, s: &str) {
+        let sanitized = sanitize_text_value(s);
+        self.line(&sanitized);
+    }
+
     pub(super) fn int(&mut self, v: i64) {
         self.line(&v.to_string());
     }
@@ -337,7 +342,7 @@ impl TextWriter {
             .rposition(|v| v.as_deref().is_some_and(|s| !s.is_empty()))
             .map_or(0, |i| i + 1);
         for v in &a[..count] {
-            self.line(v.as_deref().unwrap_or(""));
+            self.string_value(v.as_deref().unwrap_or(""));
         }
         self.line(FINISHER);
     }
@@ -354,7 +359,10 @@ impl TextWriter {
 
     pub(super) fn ext_str(&mut self, key: &str, v: Option<&str>) {
         if let Some(s) = v.filter(|s| !s.is_empty()) {
-            self.line(&format!("{key}:{s}"));
+            let sanitized = sanitize_text_line(s);
+            if !sanitized.is_empty() {
+                self.line(&format!("{key}:{sanitized}"));
+            }
         }
     }
 
@@ -465,23 +473,40 @@ pub(super) fn apply_str_scalar(t: Option<LoadTarget<'_>>, v: &str) {
     }
 }
 
+fn sanitize_text_line(s: &str) -> String {
+    s.chars().filter(|&c| c != '\r' && c != '\n').collect()
+}
+
+fn sanitize_text_value(s: &str) -> String {
+    let cleaned = sanitize_text_line(s);
+    if cleaned == FINISHER || cleaned == EMU_SEPARATOR || emu_start_version(&cleaned).is_some() {
+        format!(" {cleaned}")
+    } else {
+        cleaned
+    }
+}
+
 pub(super) fn apply_int_list(t: Option<LoadTarget<'_>>, src: &[i64]) {
     if let Some(LoadTarget::I1(d)) = t {
         let n = src.len().min(d.len());
         d[..n].copy_from_slice(&src[..n]);
+        d[n..].fill(0);
     }
 }
 
 pub(super) fn apply_str_list(t: Option<LoadTarget<'_>>, src: &[String]) {
     if let Some(LoadTarget::S1(d)) = t {
-        for (dst, s) in d.iter_mut().zip(src) {
+        let n = src.len().min(d.len());
+        for (dst, s) in d[..n].iter_mut().zip(&src[..n]) {
             *dst = norm_str(s.clone());
         }
+        d[n..].fill(None);
     }
 }
 
 pub(super) fn apply_int_2d(t: Option<LoadTarget<'_>>, src: &[Vec<i64>]) {
     if let Some(LoadTarget::I2(arr)) = t {
+        arr.clear_to_default();
         for (x, row) in src.iter().enumerate().take(arr.d0) {
             for (y, &v) in row.iter().enumerate().take(arr.d1) {
                 arr.set(x, y, v);
@@ -492,6 +517,7 @@ pub(super) fn apply_int_2d(t: Option<LoadTarget<'_>>, src: &[Vec<i64>]) {
 
 pub(super) fn apply_int_3d(t: Option<LoadTarget<'_>>, src: &[Vec<Vec<i64>>]) {
     if let Some(LoadTarget::I3(arr)) = t {
+        arr.clear_to_default();
         for (x, plane) in src.iter().enumerate().take(arr.d0) {
             for (y, row) in plane.iter().enumerate().take(arr.d1) {
                 for (z, &v) in row.iter().enumerate().take(arr.d2) {
@@ -521,7 +547,7 @@ pub(super) fn user_group(def: &UserDefinedVarDef) -> Option<usize> {
 
 pub(super) fn text_write_chara_legacy(w: &mut TextWriter, ch: &CharacterData) {
     for s in ch.data_string.iter().take(COUNT_SAVE_CHARACTER_STRING) {
-        w.line(s.as_deref().unwrap_or(""));
+        w.string_value(s.as_deref().unwrap_or(""));
     }
     for v in ch.data_integer.iter().take(COUNT_SAVE_CHARACTER_INTEGER) {
         w.int(*v);
@@ -709,7 +735,7 @@ pub(super) fn text_read_user_vars(
 
 pub(super) fn text_write_vars_legacy(w: &mut TextWriter, vars: &VariableData) {
     for s in vars.data_string.iter().take(COUNT_SAVE_STRING) {
-        w.line(s.as_deref().unwrap_or(""));
+        w.string_value(s.as_deref().unwrap_or(""));
     }
     for v in vars.data_integer.iter().take(COUNT_SAVE_INTEGER) {
         w.int(*v);

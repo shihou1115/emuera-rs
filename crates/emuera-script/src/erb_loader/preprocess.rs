@@ -15,16 +15,16 @@ enum PPFrame {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct PPState {
+pub(crate) struct PPState {
     frames: Vec<PPFrame>,
 }
 
 impl PPState {
-    pub(super) fn has_open_frames(&self) -> bool {
+    pub(crate) fn has_open_frames(&self) -> bool {
         !self.frames.is_empty()
     }
 
-    pub(super) fn is_skipping(&self) -> bool {
+    pub(crate) fn is_skipping(&self) -> bool {
         self.frames.iter().any(|f| match f {
             PPFrame::SkipStart => true,
             PPFrame::IfBlock { branch_active, .. } => !branch_active,
@@ -37,7 +37,7 @@ impl PPState {
 
     /// Processes `[SKIPSTART]`, `[SKIPEND]`, `[IF ...]`, `[IF_DEBUG]`, `[IF_NDEBUG]`,
     /// `[ELSEIF ...]`, `[ELSE]`, `[ENDIF]`. Returns `true` if the line was a preprocessor directive.
-    pub(super) fn try_consume(
+    pub(crate) fn try_consume(
         &mut self,
         raw_line: &str,
         idents: &IdentifierDictionary,
@@ -83,29 +83,53 @@ impl PPState {
                 true
             }
             "IF_DEBUG" => {
-                self.frames.push(PPFrame::IfBlock {
-                    any_taken: debug_mode,
-                    branch_active: debug_mode,
-                    in_else: false,
-                });
+                if self.is_skipping() {
+                    self.frames.push(PPFrame::IfBlock {
+                        any_taken: true,
+                        branch_active: false,
+                        in_else: false,
+                    });
+                } else {
+                    self.frames.push(PPFrame::IfBlock {
+                        any_taken: debug_mode,
+                        branch_active: debug_mode,
+                        in_else: false,
+                    });
+                }
                 true
             }
             "IF_NDEBUG" => {
-                let cond = !debug_mode;
-                self.frames.push(PPFrame::IfBlock {
-                    any_taken: cond,
-                    branch_active: cond,
-                    in_else: false,
-                });
+                if self.is_skipping() {
+                    self.frames.push(PPFrame::IfBlock {
+                        any_taken: true,
+                        branch_active: false,
+                        in_else: false,
+                    });
+                } else {
+                    let cond = !debug_mode;
+                    self.frames.push(PPFrame::IfBlock {
+                        any_taken: cond,
+                        branch_active: cond,
+                        in_else: false,
+                    });
+                }
                 true
             }
             "IF" => {
-                let cond = eval_pp_macro_cond(rest, idents, diag, pos);
-                self.frames.push(PPFrame::IfBlock {
-                    any_taken: cond,
-                    branch_active: cond,
-                    in_else: false,
-                });
+                if self.is_skipping() {
+                    self.frames.push(PPFrame::IfBlock {
+                        any_taken: true,
+                        branch_active: false,
+                        in_else: false,
+                    });
+                } else {
+                    let cond = eval_pp_macro_cond(rest, idents, diag, pos);
+                    self.frames.push(PPFrame::IfBlock {
+                        any_taken: cond,
+                        branch_active: cond,
+                        in_else: false,
+                    });
+                }
                 true
             }
             "ELSEIF" => {

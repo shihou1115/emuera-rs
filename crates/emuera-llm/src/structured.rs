@@ -47,15 +47,36 @@ fn parse_json(text: &str) -> Result<Value, serde_json::Error> {
         Err(error) => error,
     };
     for fenced in text.split("```").skip(1).step_by(2) {
-        let json = fenced.strip_prefix("json").unwrap_or(fenced);
-        if let Ok(value) = serde_json::from_str(json) {
+        let candidate = if let Some((first_line, rest)) = fenced.split_once('\n') {
+            let tag = first_line.trim();
+            if tag.is_empty() || tag.eq_ignore_ascii_case("json") || tag.eq_ignore_ascii_case("jsonc") {
+                rest
+            } else {
+                fenced
+            }
+        } else {
+            fenced
+        };
+        if let Ok(value) = serde_json::from_str(candidate.trim()) {
             return Ok(value);
         }
+        let trimmed = fenced.trim_start();
+        if trimmed.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("json")) {
+            let rest = &trimmed[4..];
+            if let Ok(value) = serde_json::from_str(rest.trim()) {
+                return Ok(value);
+            }
+        }
     }
-    if let Some(start) = text.find('{') {
+    for (start, _) in text.match_indices('{') {
         // The JSON parser handles balanced braces and escapes inside strings.
-        return serde_json::Deserializer::from_str(&text[start..])
-            .into_iter().next().unwrap_or(Err(error));
+        match serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>().next() {
+            Some(Ok(value)) => return Ok(value),
+            // A broken or truncated JSON object (`{"...`) must not yield one of its nested
+            // objects as the answer. Braces in prose (`{name}`) are skipped.
+            _ if text[start + 1..].trim_start().starts_with('"') => break,
+            _ => {}
+        }
     }
     Err(error)
 }
@@ -150,5 +171,11 @@ mod tests {
         assert_eq!(parse_json_lenient("```json\n{\"a\":2}\n```").unwrap(), json!({"a": 2}));
         assert_eq!(parse_json_lenient("Sure: {\"a\":3} done").unwrap(), json!({"a": 3}));
         assert!(parse_json_lenient("no json here").is_err());
+        assert_eq!(parse_json_lenient("Hi {name}: {\"a\":4}").unwrap(), json!({"a": 4}));
+        assert_eq!(parse_json_lenient("{{\"a\":5}}").unwrap(), json!({"a": 5}));
+        assert_eq!(parse_json_lenient("```JSON\n{\"a\":6}\n```").unwrap(), json!({"a": 6}));
+        // Truncated or malformed outer objects are errors, not their inner objects.
+        assert!(parse_json_lenient(r#"{"a": {"b": 1}, "c": "#).is_err());
+        assert!(parse_json_lenient(r#"{"a": {"b": 1},}"#).is_err());
     }
 }

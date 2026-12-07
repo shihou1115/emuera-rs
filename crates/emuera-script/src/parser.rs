@@ -1002,6 +1002,14 @@ impl TermStack {
             }
             let priority = op.priority();
             while self.last_priority() >= priority {
+                if op == OperatorCode::TernaryA
+                    && matches!(
+                        self.last_op(),
+                        Some(OperatorCode::TernaryA | OperatorCode::TernaryB)
+                    )
+                {
+                    break;
+                }
                 self.reduce_last_three()?;
             }
             self.stack.push(StackItem::Op(op));
@@ -1030,14 +1038,18 @@ impl TermStack {
         Ok(())
     }
 
-    fn last_priority(&self) -> i32 {
+    fn last_op(&self) -> Option<OperatorCode> {
         if self.stack.len() < 3 {
-            return -1;
+            return None;
         }
         match &self.stack[self.stack.len() - 2] {
-            StackItem::Op(op) => op.priority(),
-            StackItem::Expr(_) => -1,
+            StackItem::Op(op) => Some(*op),
+            StackItem::Expr(_) => None,
         }
+    }
+
+    fn last_priority(&self) -> i32 {
+        self.last_op().map_or(-1, OperatorCode::priority)
     }
 
     fn reduce_all(mut self) -> Result<Option<Expr>, EmueraError> {
@@ -1093,7 +1105,10 @@ impl TermStack {
         let right = self.pop_expr()?;
         let op = self.pop_op()?;
         let left = self.pop_expr()?;
-        if op.is_ternary() {
+        if op == OperatorCode::TernaryA {
+            return Err(EmueraError::code("対応する'#'のない'?'です"));
+        }
+        if op == OperatorCode::TernaryB {
             if self.stack.len() >= 2 {
                 let q_op = self.pop_op()?;
                 let cond = self.pop_expr()?;
@@ -1104,7 +1119,7 @@ impl TermStack {
                 self.stack.push(StackItem::Expr(expr));
                 return Ok(());
             }
-            return Err(EmueraError::code("式の数が不足しています"));
+            return Err(EmueraError::code("対応する'?'のない'#'です"));
         }
         let expr = make_binary_expr(op, left, right)?;
         self.stack.push(StackItem::Expr(expr));

@@ -13,6 +13,8 @@ pub struct RenameMap {
     entries: Vec<(String, String)>,
     /// key -> index into `entries`.
     lookup: HashMap<String, usize>,
+    #[serde(default)]
+    has_non_bracket_keys: bool,
 }
 
 impl RenameMap {
@@ -55,6 +57,9 @@ impl RenameMap {
     }
 
     pub fn insert(&mut self, key: String, value: String) {
+        if !is_bracket_key(&key) {
+            self.has_non_bracket_keys = true;
+        }
         if let Some(&idx) = self.lookup.get(&key) {
             self.entries[idx].1 = value;
         } else {
@@ -85,7 +90,26 @@ impl RenameMap {
 
     pub fn apply_cow<'a>(&self, line: &'a str) -> std::borrow::Cow<'a, str> {
         use std::borrow::Cow;
-        if self.entries.is_empty() || !line.contains("[[") || !line.contains("]]") {
+        if self.entries.is_empty() {
+            return Cow::Borrowed(line);
+        }
+        if self.has_non_bracket_keys {
+            let mut out: Option<String> = None;
+            for (key, value) in &self.entries {
+                if key.is_empty() {
+                    continue;
+                }
+                let current = out.as_deref().unwrap_or(line);
+                if current.contains(key.as_str()) {
+                    out = Some(current.replace(key.as_str(), value.as_str()));
+                }
+            }
+            return match out {
+                Some(s) => Cow::Owned(s),
+                None => Cow::Borrowed(line),
+            };
+        }
+        if !line.contains("[[") || !line.contains("]]") {
             return Cow::Borrowed(line);
         }
         let Some(mut idx) = self.first_entry_in(line, None) else {
@@ -123,6 +147,10 @@ impl RenameMap {
     }
 }
 
+fn is_bracket_key(key: &str) -> bool {
+    key.len() >= 4 && key.starts_with("[[") && key.ends_with("]]")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +176,25 @@ mod tests {
         let map = RenameMap::from_text("1,X\n");
         assert_eq!(map.apply("[[[X]]]] [[Y]] [[X]]"), "[1]] [[Y]] 1");
         assert_eq!(map.apply("no brackets"), "no brackets");
+    }
+
+    #[test]
+    fn parse_keeps_parser_mediator_last_segment_rule() {
+        // ParserMediator only looks at the segment after the last `\,`: no comma there skips the line.
+        let map = RenameMap::from_text("a,b\\,c\n");
+        assert!(map.is_empty());
+        // Fields after the second comma are dropped.
+        let map = RenameMap::from_text("v,K,extra\n");
+        assert_eq!(map.get("[[K]]"), Some("v"));
+    }
+
+    #[test]
+    fn manually_inserted_non_bracket_keys_still_apply_in_order() {
+        let mut map = RenameMap::default();
+        map.insert("[[A]]".to_string(), "FOO".to_string());
+        map.insert("FOO".to_string(), "BAR".to_string());
+        assert_eq!(map.apply("[[A]] FOO"), "BAR BAR");
+        assert_eq!(map.apply("nothing"), "nothing");
     }
 }
 

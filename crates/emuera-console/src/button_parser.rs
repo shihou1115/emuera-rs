@@ -101,7 +101,7 @@ fn core(token: &str) -> Option<i64> {
         Some(b'p' | b'P') => 2.0,
         _ => return Some(value),
     };
-    let exponent = read_digits(&rest[1..], radix)?.0 as i32;
+    let exponent = i32::try_from(read_digits(&rest[1..], radix)?.0).ok()?;
     if exponent == 0 {
         return Some(value);
     }

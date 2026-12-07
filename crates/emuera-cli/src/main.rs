@@ -93,6 +93,7 @@ struct LoadedGame {
 
 fn load_game(
     exe_dir: &Path,
+    debug_mode: bool,
     analysis_mode: bool,
 ) -> Result<LoadedGame, Box<dyn std::error::Error>> {
     let csv_dir = emuera_core::ci_join(exe_dir, "csv");
@@ -104,9 +105,16 @@ fn load_game(
         return Err(format!("erb folder not found: {}", erb_dir.display()).into());
     }
 
-    let mut diag = DiagnosticSink::new(1, analysis_mode);
+    let mut diag = DiagnosticSink::new(
+        if debug_mode { WarningLevel::Info.as_i32() } else { 1 },
+        analysis_mode,
+    );
     let config = Config::load_from_dir(exe_dir, &csv_dir, analysis_mode, &mut diag)?;
-    diag.min_level = config.display_warning_level;
+    diag.min_level = if debug_mode {
+        WarningLevel::Info.as_i32()
+    } else {
+        config.display_warning_level
+    };
 
     let mut replace = ReplaceConfig::default();
     if config.use_replace_file && !analysis_mode {
@@ -269,9 +277,21 @@ fn run_eval_cmd(args: &[String]) -> ExitCode {
     let mut json_output = false;
     let mut add_charas: Vec<i64> = Vec::new();
 
+    let mut after_double_dash = false;
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let arg = args[i].as_str();
+        if after_double_dash {
+            if expr.is_some() {
+                eprintln!("Multiple <expr> arguments provided");
+                return ExitCode::from(2);
+            }
+            expr = Some(arg.to_string());
+            i += 1;
+            continue;
+        }
+        match arg {
+            "--" => after_double_dash = true,
             "-h" | "--help" => {
                 print_usage();
                 return ExitCode::SUCCESS;
@@ -300,7 +320,10 @@ fn run_eval_cmd(args: &[String]) -> ExitCode {
                     }
                 }
             }
-            s if s.starts_with('-') => {
+            s if s.starts_with("--")
+                || (s.starts_with('-')
+                    && s.as_bytes().get(1).is_some_and(|b| b.is_ascii_alphabetic())) =>
+            {
                 eprintln!("Unknown flag: {s}");
                 return ExitCode::from(2);
             }
@@ -339,10 +362,10 @@ fn run_eval_cmd(args: &[String]) -> ExitCode {
 fn run_inspect(
     exe_dir: &Path,
     json_output: bool,
-    _debug_mode: bool,
+    debug_mode: bool,
     analysis_mode: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut loaded = load_game(exe_dir, analysis_mode)?;
+    let mut loaded = load_game(exe_dir, debug_mode, analysis_mode)?;
 
     let defined_items = loaded.constant.names[emuera_data::CsvNameTable::Item as usize]
         .iter()
@@ -436,7 +459,7 @@ fn run_eval(
     json_output: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut loaded = match game_dir {
-        Some(dir) => load_game(dir, false)?,
+        Some(dir) => load_game(dir, false, false)?,
         None => new_empty_game(),
     };
     if loaded.erh_result.had_error {
@@ -561,6 +584,10 @@ fn run_check_cmd(args: &[String]) -> ExitCode {
                 print_usage();
                 return ExitCode::SUCCESS;
             }
+            s if s.starts_with('-') => {
+                eprintln!("Unknown flag: {s}");
+                return ExitCode::from(2);
+            }
             other => {
                 if game_dir.is_none() {
                     game_dir = Some(emuera_core::resolve_game_dir(Path::new(other)));
@@ -578,7 +605,7 @@ fn run_check_cmd(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let mut loaded = match load_game(&dir, analysis_mode) {
+    let mut loaded = match load_game(&dir, debug_mode, analysis_mode) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("Check failed: {e}");
@@ -954,7 +981,7 @@ fn next_response(
         InputType::IntValue | InputType::IntButton => InputResponse::Int(
             value.trim().parse().map_err(|_| format!("Expected an integer for {input_type:?}, got {value:?}"))?,
         ),
-        InputType::StrValue => InputResponse::Str(value),
+        InputType::StrValue | InputType::StrButton => InputResponse::Str(value),
         InputType::AnyValue => match value.trim().parse() {
             Ok(number) => InputResponse::Int(number),
             Err(_) => InputResponse::Str(value),
@@ -1183,6 +1210,8 @@ mod run_tests {
         assert_eq!(next_response(InputType::EnterKey, &mut inputs, false), Ok(Some(InputResponse::Enter)));
         assert_eq!(next_response(InputType::StrValue, &mut inputs, true), Ok(Some(InputResponse::Str(String::new()))));
         assert_eq!(next_response(InputType::Void, &mut inputs, false), Ok(None));
+        let mut inputs = VecDeque::from(["word".to_string()]);
+        assert_eq!(next_response(InputType::StrButton, &mut inputs, false), Ok(Some(InputResponse::Str("word".into()))));
         inputs.push_back("bad".into());
         assert!(next_response(InputType::IntValue, &mut inputs, false).is_err());
     }

@@ -69,6 +69,12 @@ pub fn parse_dim_line(
                 is_const = true;
             }
             "REF" => {
+                if !is_private {
+                    return Err(EmueraError::Code {
+                        message: format!("広域変数の宣言に{kw}キーワードは指定できません"),
+                        position,
+                    });
+                }
                 if static_defined && is_static {
                     return Err(EmueraError::Code {
                         message: format!("{kw}とSTATICキーワードは同時に指定できません"),
@@ -204,6 +210,12 @@ pub fn parse_dim_line(
                         } else {
                             "DYNAMICとGLOBALキーワードは同時に指定できません".to_string()
                         },
+                        position,
+                    });
+                }
+                if is_global {
+                    return Err(EmueraError::Code {
+                        message: format!("{kw}キーワードが二重に指定されています"),
                         position,
                     });
                 }

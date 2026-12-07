@@ -43,6 +43,9 @@ pub(super) fn check_file(
             }
             Ok(result(EraDataState::Ok, &r.string()?))
         } else {
+            if matches!(kind, EraSaveFileType::Chara | EraSaveFileType::Var) {
+                return Ok(result(EraDataState::InvalidFile, MSG_BROKEN));
+            }
             let mut r = TextReader::new(&bytes, config);
             let unique = r.read_i64()?;
             if !gb.unique_code_equal_to(unique) {

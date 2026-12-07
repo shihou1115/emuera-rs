@@ -87,7 +87,7 @@ export class InputHistory {
         this.selected -= 1;
         this.lastSelected = this.selected;
       } else {
-        this.lastSelected = 100;
+        this.lastSelected = n;
       }
     } else {
       this.lastSelected = this.selected;

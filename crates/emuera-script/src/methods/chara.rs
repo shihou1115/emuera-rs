@@ -120,7 +120,7 @@ pub fn check_args(
                         i + 1
                     )));
                 };
-                if v.is_calc || v.is_chara || v.dimensions == 0 || v.is_const {
+                if v.is_calc || v.is_chara || v.dimensions == 0 || (i == 0 && v.dimensions != 1) || v.is_const {
                     return Err(EmueraError::code(format!(
                         "{name}関数の{}番目の引数にソートできない変数が指定されました",
                         i + 1
@@ -332,11 +332,7 @@ fn resolve_var_lengths(var_name: &str, ctx: &EvalContext<'_>) -> Result<VarLengt
         return match resolved {
             ResolvedVariable::Builtin(code) => var_eval::builtin_var_lengths(code, ctx),
             ResolvedVariable::Local(code) => {
-                if code.is_int() {
-                    Ok(VarLengths::from_1(ctx.constant.variable_int_array_length[code.slot_index()]))
-                } else {
-                    Ok(VarLengths::from_1(ctx.constant.variable_str_array_length[code.slot_index()]))
-                }
+                Ok(var_eval::local_var_lengths(code, None, u32::MAX, ctx))
             }
             ResolvedVariable::UserGlobal(def) | ResolvedVariable::UserChara { def, .. } => {
                 Ok(def.lengths.into())

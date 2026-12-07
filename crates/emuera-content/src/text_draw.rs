@@ -66,44 +66,47 @@ impl FontStore {
             self.index = Some(FontIndex::build(self.font_dir.as_deref()));
         }
 
-        let index_ref = self.index.as_ref()?;
-
         let key = normalize(family);
-        
-        // Try to find entry in the index. We need to clone path and index to avoid borrow issues
-        // when calling load_font which takes &mut self.
-        let mut found_entry: Option<(PathBuf, u32)> = None;
-
-        if let Some(entries) = index_ref.by_name.get(&key)
-            && let Some(entry) = entries.first() {
-                found_entry = Some((entry.path.clone(), entry.face_index));
-            }
-
-        if found_entry.is_none() {
-            for fb in FALLBACK_FAMILIES {
-                let fb_key = normalize(fb);
-                if let Some(entries) = index_ref.by_name.get(&fb_key)
-                    && let Some(entry) = entries.first() {
-                        found_entry = Some((entry.path.clone(), entry.face_index));
-                        break;
-                    }
-            }
-        }
-
-        if found_entry.is_none() {
-            // Fallback to any font found in the index
-            for entries in index_ref.by_name.values() {
-                if let Some(entry) = entries.first() {
-                    found_entry = Some((entry.path.clone(), entry.face_index));
-                    break;
+        let candidates: Vec<(PathBuf, u32)> = {
+            let index_ref = self.index.as_ref()?;
+            let mut list = Vec::new();
+            if let Some(entries) = index_ref.by_name.get(&key) {
+                for entry in entries {
+                    list.push((entry.path.clone(), entry.face_index));
                 }
             }
+            for fb in FALLBACK_FAMILIES {
+                let fb_key = normalize(fb);
+                if let Some(entries) = index_ref.by_name.get(&fb_key) {
+                    for entry in entries {
+                        list.push((entry.path.clone(), entry.face_index));
+                    }
+                }
+            }
+            list
+        };
+
+        for (path, face_index) in candidates {
+            if let Some(font) = self.load_font(&path, face_index) {
+                return Some(font);
+            }
         }
 
-        match found_entry {
-            Some((path, face_index)) => self.load_font(&path, face_index),
-            None => None,
+        // Last resort: try any font found in the index.
+        let any_candidates: Vec<(PathBuf, u32)> = self
+            .index
+            .as_ref()?
+            .by_name
+            .values()
+            .flat_map(|entries| entries.iter().map(|e| (e.path.clone(), e.face_index)))
+            .collect();
+        for (path, face_index) in any_candidates {
+            if let Some(font) = self.load_font(&path, face_index) {
+                return Some(font);
+            }
         }
+
+        None
     }
 
     fn load_font(&mut self, path: &Path, face_index: u32) -> Option<Arc<FontVec>> {
@@ -159,12 +162,13 @@ impl FontIndex {
 
         #[cfg(not(target_os = "windows"))]
         {
-            collect_font_files_recursive(Path::new("/usr/share/fonts"), &mut paths);
+            let mut visited_dirs = std::collections::HashSet::new();
+            collect_font_files_recursive(Path::new("/usr/share/fonts"), &mut visited_dirs, &mut paths);
             // Also check common alternative locations.
-            collect_font_files_recursive(Path::new("/usr/local/share/fonts"), &mut paths);
+            collect_font_files_recursive(Path::new("/usr/local/share/fonts"), &mut visited_dirs, &mut paths);
             if let Some(home) = std::env::var_os("HOME") {
                 let user_fonts = PathBuf::from(home).join(".local/share/fonts");
-                collect_font_files_recursive(&user_fonts, &mut paths);
+                collect_font_files_recursive(&user_fonts, &mut visited_dirs, &mut paths);
             }
         }
 
@@ -201,14 +205,24 @@ fn collect_font_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[cfg(not(windows))]
-fn collect_font_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_font_files_recursive(
+    dir: &Path,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
+    let Ok(canonical) = std::fs::canonicalize(dir) else {
+        return;
+    };
+    if !visited.insert(canonical) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_font_files_recursive(&path, out);
+            collect_font_files_recursive(&path, visited, out);
         } else if path.is_file() && is_font_path(&path) {
             out.push(path);
         }
@@ -322,14 +336,14 @@ fn src_over_pixel(img: &mut RgbaImage, x: u32, y: u32, color: [f32; 4]) {
 /// width = sum of horizontal advances + kerning (+1 px per glyph when bold), height = ceil(ascent - descent) of the scaled font.
 /// Text containing '\n' is measured per line: width = max line width, height = line height * line count.
 pub fn measure_text(font: &FontVec, text: &str, size_px: f32, style: i32) -> (i32, i32) {
-    if text.is_empty() || size_px <= 0.0 {
+    if text.is_empty() || !size_px.is_finite() || size_px <= 0.0 {
         let lh = line_height(font, size_px);
         return (0, lh.max(1));
     }
 
     let scale_font = font.as_scaled(PxScale::from(size_px));
     
-    // In ab_glyph, height() returns ascent - descent. 
+    // In ab_glyph, height() returns ascent - descent.
     // The original code calculated line_h as ceil(ascent - descent).
     // sf.height() does exactly this.
     let line_h = (scale_font.height().ceil() as i32).max(1);
@@ -337,22 +351,18 @@ pub fn measure_text(font: &FontVec, text: &str, size_px: f32, style: i32) -> (i3
     let bold = (style & STYLE_BOLD) != 0;
 
     let mut max_w: f32 = 0.0;
-    let mut line_count = 1usize;
+    let mut line_count: i32 = 0;
 
     for line in text.split('\n') {
         let w = measure_line(font, &scale_font, line, bold);
         if w > max_w {
             max_w = w;
         }
-        line_count += 1;
+        line_count = line_count.saturating_add(1);
     }
-    
-    // split('\n') on "a\nb" gives ["a","b"], so line_count starts at 1 and increments per newline.
-    // Actually split('\n') on "a\nb" yields 2 items, but we started line_count=1 and incremented once -> 2. Correct.
-    // For empty string handled above. For "\n" -> ["", ""], line_count becomes 2. Correct.
 
     let width = max_w.ceil() as i32;
-    let height = line_h * line_count as i32;
+    let height = line_h.saturating_mul(line_count.max(1));
     (width.max(0), height.max(1))
 }
 
@@ -386,7 +396,7 @@ fn measure_line(_font: &FontVec, sf: &ab_glyph::PxScaleFont<&FontVec>, text: &st
 }
 
 fn line_height(font: &FontVec, size_px: f32) -> i32 {
-    if size_px <= 0.0 {
+    if !size_px.is_finite() || size_px <= 0.0 {
         return 1;
     }
     let sf = font.as_scaled(PxScale::from(size_px));
@@ -413,7 +423,7 @@ pub fn draw_text(
     style: i32,
     argb: u32,
 ) {
-    if text.is_empty() || size_px <= 0.0 {
+    if text.is_empty() || !size_px.is_finite() || size_px <= 0.0 {
         return;
     }
 
@@ -438,7 +448,7 @@ pub fn draw_text(
             img, font, &sf, line, x, cursor_y, ascent, bold, italic, underline, strikeout,
             stroke_w, color, size_px,
         );
-        cursor_y += line_h;
+        cursor_y = cursor_y.saturating_add(line_h);
     }
 }
 
@@ -462,14 +472,17 @@ pub fn draw_text_outlined(
 ) {
     if let Some((pen_argb, width)) = outline.filter(|&(_, w)| w > 0)
         && !text.is_empty()
+        && size_px.is_finite()
         && size_px > 0.0
     {
             let radius = (((width as f64) / 2.0).ceil() as i32).clamp(1, MAX_OUTLINE_RADIUS);
             let mut mask = RgbaImage::new(img.width(), img.height());
             for dy in -radius..=radius {
                 for dx in -radius..=radius {
-                    if dx * dx + dy * dy <= radius * radius {
-                        draw_text(&mut mask, font, text, x + dx, y + dy, size_px, style, 0xffff_ffff);
+                    if dx * dx + dy * dy <= radius * radius
+                        && let (Some(ox), Some(oy)) = (x.checked_add(dx), y.checked_add(dy))
+                    {
+                        draw_text(&mut mask, font, text, ox, oy, size_px, style, 0xffff_ffff);
                     }
                 }
             }
@@ -573,8 +586,10 @@ fn draw_glyph(
     
     // The draw callback provides coordinates relative to px_bounds.min.
     // We need to calculate the absolute position on the image.
-    let min_x = px_bounds.min.x as i32;
-    let min_y = px_bounds.min.y as i32;
+    let min_x = px_bounds.min.x as i64;
+    let min_y = px_bounds.min.y as i64;
+    let img_w = i64::from(img.width());
+    let img_h = i64::from(img.height());
 
     let color_f = [unit(color[0]), unit(color[1]), unit(color[2]), unit(color[3])];
 
@@ -584,16 +599,16 @@ fn draw_glyph(
         }
         
         // Absolute coordinates on the image
-        let mut dx = min_x + gx as i32;
-        let dy = min_y + gy as i32;
+        let mut dx = min_x.saturating_add(i64::from(gx));
+        let dy = min_y.saturating_add(i64::from(gy));
 
         if italic {
-            // Shear: shift x by 0.2 * (baseline - actual_y). 
+            // Shear: shift x by 0.2 * (baseline - actual_y).
             // baseline is the y coordinate of the text baseline in image space.
             // dy is the current pixel's y coordinate in image space.
             let dist_above_baseline = baseline - (dy as f32);
             if dist_above_baseline > 0.0 {
-                dx += (0.2 * dist_above_baseline).round() as i32;
+                dx = dx.saturating_add((0.2 * dist_above_baseline).round() as i64);
             }
         }
 
@@ -603,25 +618,27 @@ fn draw_glyph(
         }
         let src = [color_f[0], color_f[1], color_f[2], alpha];
         
-        // Bounds check is handled by src_over_pixel, but we can skip negative coords early
-        if dx >= 0 && dy >= 0 {
+        if dx >= 0 && dx < img_w && dy >= 0 && dy < img_h {
             src_over_pixel(img, dx as u32, dy as u32, src);
         }
     });
 }
 
 fn fill_rect(img: &mut RgbaImage, x: i32, y: i32, w: i32, h: i32, color: Rgba<u8>) {
-    if w <= 0 || h <= 0 {
+    if w <= 0 || h <= 0 || img.width() == 0 || img.height() == 0 {
+        return;
+    }
+    let start_x = i64::from(x).max(0);
+    let end_x = (i64::from(x) + i64::from(w)).min(i64::from(img.width()));
+    let start_y = i64::from(y).max(0);
+    let end_y = (i64::from(y) + i64::from(h)).min(i64::from(img.height()));
+    if start_x >= end_x || start_y >= end_y {
         return;
     }
     let src = [unit(color[0]), unit(color[1]), unit(color[2]), unit(color[3])];
-    for dy in 0..h {
-        for dx in 0..w {
-            let px = x + dx;
-            let py = y + dy;
-            if px >= 0 && py >= 0 {
-                src_over_pixel(img, px as u32, py as u32, src);
-            }
+    for py in start_y..end_y {
+        for px in start_x..end_x {
+            src_over_pixel(img, px as u32, py as u32, src);
         }
     }
 }
@@ -650,12 +667,12 @@ pub fn draw_line(
     let color = from_argb(argb);
     let src = [unit(color[0]), unit(color[1]), unit(color[2]), unit(color[3])];
 
-    if src[3] <= 0.0 {
+    if src[3] <= 0.0 || img.width() == 0 || img.height() == 0 {
         return;
     }
 
-    let dx = (x1 - x0) as f64;
-    let dy = (y1 - y0) as f64;
+    let dx = f64::from(x1) - f64::from(x0);
+    let dy = f64::from(y1) - f64::from(y0);
     let length = (dx * dx + dy * dy).sqrt();
 
     if length < 0.5 {
@@ -696,13 +713,18 @@ pub fn draw_line(
     let half = f64::from(w) / 2.0;
     let (ux, uy) = (dx / length, dy / length);
     let (fx0, fy0) = (f64::from(x0), f64::from(y0));
-    let pad = half.ceil() as i32 + 1;
-    let (min_x, max_x) = (x0.min(x1) - pad, x0.max(x1) + pad);
-    let (min_y, max_y) = (y0.min(y1) - pad, y0.max(y1) + pad);
+    let pad = (half.ceil() as i64).saturating_add(1);
+    let start_x = (i64::from(x0.min(x1)) - pad).max(0);
+    let end_x = (i64::from(x0.max(x1)) + pad).min(i64::from(img.width()) - 1);
+    let start_y = (i64::from(y0.min(y1)) - pad).max(0);
+    let end_y = (i64::from(y0.max(y1)) + pad).min(i64::from(img.height()) - 1);
+    if start_x > end_x || start_y > end_y {
+        return;
+    }
     // Each pixel is tested once (no overdraw), so translucent pens keep their alpha.
-    for py in min_y.max(0)..=max_y.min(img.height() as i32 - 1) {
-        for px in min_x.max(0)..=max_x.min(img.width() as i32 - 1) {
-            let (rx, ry) = (f64::from(px) - fx0, f64::from(py) - fy0);
+    for py in start_y..=end_y {
+        for px in start_x..=end_x {
+            let (rx, ry) = (px as f64 - fx0, py as f64 - fy0);
             let t = rx * ux + ry * uy; // distance along the line
             let d = (rx * uy - ry * ux).abs(); // distance from the line
             if d > half {
@@ -711,11 +733,20 @@ pub fn draw_line(
             let inside = if (0.0..=length).contains(&t) {
                 // Within the segment: respect the dash pattern; caps extend dash ends.
                 is_on(t)
-                    || match dash_cap {
-                        2 => is_on(t - half) || is_on(t + half),
-                        3 => is_on(t - (half - d)) || is_on(t + (half - d)),
-                        _ => false,
-                    } && dash_style != 0
+                    || (dash_style != 0
+                        && match dash_cap {
+                            2 => {
+                                let ext = (half * half - d * d).max(0.0).sqrt();
+                                (t - ext >= 0.0 && is_on(t - ext))
+                                    || (t + ext <= length && is_on(t + ext))
+                            }
+                            3 => {
+                                let ext = (half - d).max(0.0);
+                                (t - ext >= 0.0 && is_on(t - ext))
+                                    || (t + ext <= length && is_on(t + ext))
+                            }
+                            _ => false,
+                        })
             } else {
                 // Beyond the endpoints only round / triangle caps paint.
                 let over = if t < 0.0 { -t } else { t - length };
@@ -733,17 +764,24 @@ pub fn draw_line(
 }
 
 fn stamp_disc(img: &mut RgbaImage, cx: f64, cy: f64, diameter: i32, color: [f32; 4]) {
-    let r = (diameter as f64) / 2.0;
-    let min_x = (cx - r).floor() as i32;
-    let max_x = (cx + r).ceil() as i32;
-    let min_y = (cy - r).floor() as i32;
-    let max_y = (cy + r).ceil() as i32;
+    if img.width() == 0 || img.height() == 0 {
+        return;
+    }
+    let r = f64::from(diameter.max(1)) / 2.0;
+    let start_x = ((cx - r).floor() as i64).max(0);
+    let end_x = ((cx + r).ceil() as i64).min(i64::from(img.width()) - 1);
+    let start_y = ((cy - r).floor() as i64).max(0);
+    let end_y = ((cy + r).ceil() as i64).min(i64::from(img.height()) - 1);
+    if start_x > end_x || start_y > end_y {
+        return;
+    }
 
-    for y in min_y..=max_y {
-        for x in min_x..=max_x {
+    let r2 = r * r;
+    for y in start_y..=end_y {
+        for x in start_x..=end_x {
             let dx = (x as f64) - cx;
             let dy = (y as f64) - cy;
-            if dx * dx + dy * dy <= r * r {
+            if dx * dx + dy * dy <= r2 {
                 src_over_pixel(img, x as u32, y as u32, color);
             }
         }
@@ -1062,5 +1100,24 @@ mod tests {
         let sample = bilinear_sample(&img, 1.5, 1.5);
         assert!((sample[0] - unit(128)).abs() < 0.01);
         assert!((sample[3] - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn measure_text_counts_each_line_once() {
+        let mut fonts = FontStore::new(None);
+        // Hosts without any system font cannot measure.
+        let Some(font) = fonts.resolve("MS Gothic") else { return };
+        let (_, one) = measure_text(&font, "a", 20.0, 0);
+        assert_eq!(measure_text(&font, "a\nb", 20.0, 0).1, one * 2);
+    }
+
+    #[test]
+    fn drawing_with_extreme_coordinates_stays_in_bounds() {
+        let mut img = RgbaImage::new(4, 4);
+        draw_line(&mut img, i32::MIN, 1, i32::MAX, 1, 0xffff_0000, 1, 0, 0);
+        draw_line(&mut img, i32::MAX, i32::MAX, i32::MAX, i32::MAX, 0xffff_0000, i32::MAX, 0, 0);
+        fill_rect(&mut img, i32::MAX, i32::MAX, i32::MAX, i32::MAX, Rgba([255; 4]));
+        assert_eq!(img.get_pixel(0, 1).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(0, 3).0, [0; 4]);
     }
 }

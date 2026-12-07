@@ -70,6 +70,19 @@ pub fn for_each_ordered<T: Sync, R: Send>(
                 self.cvar.notify_all();
             }
         }
+        struct WorkerPanicGuard<'a> {
+            state: &'a Mutex<WindowState>,
+            cvar: &'a Condvar,
+        }
+        impl Drop for WorkerPanicGuard<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.done = true;
+                    self.cvar.notify_all();
+                }
+            }
+        }
         let _done_guard = DoneGuard {
             state: &state,
             cvar: &cvar,
@@ -81,6 +94,7 @@ pub fn for_each_ordered<T: Sync, R: Send>(
             std::thread::Builder::new()
                 .stack_size(WORKER_STACK_SIZE)
                 .spawn_scoped(scope, move || {
+                    let _panic_guard = WorkerPanicGuard { state, cvar };
                     loop {
                         let i = {
                             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -174,6 +188,29 @@ mod tests {
             },
         );
         assert_eq!(out, items);
+    }
+
+    #[test]
+    fn producer_panic_propagates_instead_of_deadlocking() {
+        // Without the worker panic guard, the consumer waits forever for the panicked item while the
+        // surviving workers park on the full window holding their senders.
+        let items: Vec<usize> = (0..256).collect();
+        let mut consumed = Vec::new();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for_each_ordered(
+                &items,
+                |&n| {
+                    if n == 3 {
+                        panic!("producer failed on item 3");
+                    }
+                    n
+                },
+                |i, _| consumed.push(i),
+            );
+        }));
+        assert!(result.is_err(), "the worker panic must reach the caller");
+        // Results are only ever handed over in order, so nothing past the failed item is consumed.
+        assert!(consumed.iter().enumerate().all(|(i, &n)| i == n && n < 3), "{consumed:?}");
     }
 
     #[test]

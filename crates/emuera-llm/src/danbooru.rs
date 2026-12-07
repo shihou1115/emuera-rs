@@ -7,7 +7,7 @@
 //! - `/related_tag.json` lists the general tags that co-occur with a character tag and how often,
 //!   which is the character's look as drawn by many artists (`pink_hair` on 90% of posts).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -169,7 +169,8 @@ impl DanbooruClient {
             })
             .collect();
         out.sort_by_key(|c| std::cmp::Reverse(c.post_count));
-        out.dedup_by(|a, b| a.tag == b.tag);
+        let mut seen = HashSet::new();
+        out.retain(|c| seen.insert(c.tag.clone()));
         Ok(out)
     }
 
@@ -467,10 +468,31 @@ pub fn normalize_tag(text: &str) -> String {
     text.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join("_")
 }
 
-/// `jack_frost_(megami_tensei)` → `jack_frost`.
+/// Finds the byte index of the `"_("` opening the balanced trailing `(...)` group.
+fn rfind_balanced_qualifier(s: &str) -> Option<usize> {
+    if !s.ends_with(')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (idx, ch) in s.char_indices().rev() {
+        match ch {
+            ')' => depth += 1,
+            '(' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return (idx > 0 && s.as_bytes()[idx - 1] == b'_').then_some(idx - 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `jack_frost_(megami_tensei)` → `jack_frost`; handles nested parentheses such as `foo_(bar_(baz))`.
 fn tag_core(tag: &str) -> &str {
     let mut core = tag;
-    while let Some(open) = core.rfind("_(").filter(|_| core.ends_with(')')) {
+    while let Some(open) = rfind_balanced_qualifier(core) {
         core = &core[..open];
     }
     core
@@ -479,7 +501,10 @@ fn tag_core(tag: &str) -> &str {
 /// `jack_frost_(megami_tensei)` → `megami_tensei`; empty without a qualifier.
 fn tag_qualifier(tag: &str) -> &str {
     let core = tag_core(tag);
-    tag[core.len()..].trim_start_matches("_(").trim_end_matches(')')
+    tag[core.len()..]
+        .strip_prefix("_(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or("")
 }
 
 /// True when the tag's qualifier names the same work as `copyright` (sharing a distinctive word,
@@ -559,13 +584,11 @@ impl DanbooruDict {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let text = serde_json::to_string(self).map_err(io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)
+        crate::config::atomic_write_bytes(path, text.as_bytes())
     }
 
     /// The character tag chosen for `name` in `variant`: `Some("")` means "searched, none".
@@ -612,7 +635,7 @@ pub fn exact_candidate<'a>(name: &str, copyright: &str, candidates: &'a [Danboor
     }
     let top = candidates.iter().map(|c| c.post_count).max()?;
     let first = *exact.first()?;
-    let clear_lead = exact.get(1).is_none_or(|second| first.post_count >= second.post_count * EXACT_LEAD_RATIO);
+    let clear_lead = exact.get(1).is_none_or(|second| first.post_count >= second.post_count.saturating_mul(EXACT_LEAD_RATIO));
     (first.post_count == top && clear_lead).then_some(first)
 }
 
@@ -745,5 +768,13 @@ mod tests {
         dict.forget_mapping("eraTW", "謎の人");
         assert!(dict.variants.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tag_core_strips_nested_qualifiers() {
+        assert_eq!(tag_core("foo_(bar_(baz))"), "foo");
+        assert_eq!(tag_qualifier("foo_(bar_(baz))"), "bar_(baz)");
+        assert_eq!(tag_core("plain)"), "plain)");
+        assert_eq!(tag_qualifier("plain"), "");
     }
 }

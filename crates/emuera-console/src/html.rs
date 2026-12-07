@@ -372,6 +372,38 @@ pub fn html_split_to_width(
         .collect())
 }
 
+/// Splits rendered HTML at `width_half_chars` into `(first_line, remaining_html)`.
+pub fn html_substring_pair(
+    html: &str,
+    width_half_chars: i64,
+    measure: &dyn StringMeasure,
+    cfg: &ConsoleConfig,
+    sprites: Option<&dyn SpriteLookup>,
+) -> Result<(String, String), EmueraError> {
+    if html.is_empty() {
+        return Ok((String::new(), String::new()));
+    }
+    if width_half_chars <= 0 {
+        return Ok((String::new(), html.to_owned()));
+    }
+    let mut sub_cfg = cfg.clone();
+    let width = width_half_chars.min(i64::from(i32::MAX / 64)) as i32;
+    sub_cfg.drawable_width = width.saturating_mul((cfg.font_size / 2).max(1));
+    let lines = html_to_display_lines_with_sprites(html, measure, &sub_cfg, 0, sprites)?;
+    let Some((first, rest)) = lines.split_first() else {
+        return Ok((String::new(), String::new()));
+    };
+    let head = display_lines_to_html(std::slice::from_ref(first), false, &sub_cfg);
+    let mut tail = String::new();
+    for (idx, line) in rest.iter().enumerate() {
+        if idx > 0 && line.is_logical_line {
+            tail.push_str("<br>");
+        }
+        tail.push_str(&display_lines_to_html(std::slice::from_ref(line), false, &sub_cfg));
+    }
+    Ok((head, tail))
+}
+
 /// Like [`html_to_display_lines`], resolving `<img src=...>` through `sprites` so that
 /// known sprites get their real geometry (`ImagePart::with_sprite_size`).
 pub fn html_to_display_lines_with_sprites(
@@ -477,6 +509,12 @@ fn parse_display_lines(
                 break;
             }
             Some(f) if f > 0 => {
+                if state.flag_p_closed {
+                    return Err(EmueraError::code("</p>の後にテキストがあります"));
+                }
+                if state.flag_nobr_closed {
+                    return Err(EmueraError::code("</nobr>の後にテキストがあります"));
+                }
                 let txt = unescape(&st.substring(st.position(), f))?;
                 css.push(text_part(txt, &state, cfg));
                 state.line_head = false;
@@ -730,6 +768,10 @@ fn read_html_attrs(st: &mut StringStream) -> Result<Vec<(String, String)>, Emuer
                 st.shift_next();
             } else {
                 while !st.eos() && !st.current().is_whitespace() && st.current() != '>' {
+                    if st.current_equal_to("/>") {
+                        st.shift_next();
+                        break;
+                    }
                     value.push(st.current());
                     st.shift_next();
                 }
@@ -753,6 +795,7 @@ fn take_div_contents(st: &mut StringStream, nested: bool) -> Result<String, Emue
         st.jump(offset);
         let tag_start = st.position();
         if st.current_equal_to("<!--") {
+            st.jump(4);
             let Some(end) = st.find_str("-->") else {
                 break;
             };
@@ -765,7 +808,7 @@ fn take_div_contents(st: &mut StringStream, nested: bool) -> Result<String, Emue
         while !st.eos() {
             let c = st.current();
             if let Some(delimiter) = quote {
-                if c == '\\' {
+                if !nested && c == '\\' {
                     st.shift_next();
                 } else if c == delimiter {
                     quote = None;
@@ -939,14 +982,25 @@ fn layout_div_vvii(
         let content = div
             .children
             .iter()
-            .map(|line| line.buttons.iter().map(|b| b.width.max(0)).sum::<i32>())
+            .map(|line| {
+                line.buttons
+                    .iter()
+                    .fold(0i64, |acc, b| acc.saturating_add(i64::from(b.width.max(0))))
+            })
             .max()
             .unwrap_or(0);
-        div.width = content + pad.left.resolve_px(cfg.font_size) + pad.right.resolve_px(cfg.font_size);
+        let width = content
+            .saturating_add(i64::from(pad.left.resolve_px(cfg.font_size)))
+            .saturating_add(i64::from(pad.right.resolve_px(cfg.font_size)));
+        div.width = width.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     }
     if div.height == VVII_DIV_AUTO {
-        let lines = div.children.len().max(1) as i32;
-        div.height = cfg.line_height * lines + pad.top.resolve_px(cfg.font_size) + pad.bottom.resolve_px(cfg.font_size);
+        let lines = i64::try_from(div.children.len().max(1)).unwrap_or(i64::from(i32::MAX));
+        let height = i64::from(cfg.line_height)
+            .saturating_mul(lines)
+            .saturating_add(i64::from(pad.top.resolve_px(cfg.font_size)))
+            .saturating_add(i64::from(pad.bottom.resolve_px(cfg.font_size)));
+        div.height = height.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     }
     Ok(())
 }

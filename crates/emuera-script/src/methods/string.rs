@@ -229,7 +229,7 @@ pub fn eval(
             if mode == 1 {
                 let not_array = || EmueraError::code("REPLACE関数: 第3引数は文字列型1次元配列変数ではありません".to_owned());
                 let Some(Some(Expr::Var(v))) = args.get(2) else { return Err(not_array()) };
-                if v.is_calc || v.is_const || v.dimensions != 1 || v.value_type != ValueType::Str {
+                if v.is_calc || v.is_chara || v.dimensions != 1 || v.value_type != ValueType::Str {
                     return Err(not_array());
                 }
                 let len = var_eval::var_last_length(v, ctx)? as i64;
@@ -256,7 +256,7 @@ pub fn eval(
             }
             let u = code as u32;
             // Private mod v6/v6.1/v6.2: reject control chars other than CR/LF with warning
-            if (u < 0x001F && u != 0x000A && u != 0x000D) || (0x007F..=0x009F).contains(&u) {
+            if (u <= 0x001F && u != 0x000A && u != 0x000D) || (0x007F..=0x009F).contains(&u) {
                 ctx.diag.warn(
                     format!("UNICODE関数に制御文字(0x{u:04X})が指定されました"),
                     ctx.position.map(emuera_core::PositionRef::to_owned),
@@ -372,6 +372,12 @@ pub fn eval(
             let delimiter = opt_str(args, 1, ctx)?.unwrap_or_else(|| ",".to_string());
             let last_len = var_eval::var_last_length(vref, ctx)? as i64;
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
+            if start < 0 || start > last_len {
+                return Err(EmueraError::code(format!(
+                    "STRJOIN命令の第3引数({start})は配列{}の範囲外です",
+                    vref.name()
+                )));
+            }
             let default_count = last_len - start;
             let count = opt_int(args, 3, ctx)?.unwrap_or(default_count);
             if count < 0 {
@@ -379,7 +385,12 @@ pub fn eval(
                     "STRJOIN関数の4番目の引数({count})に負の値が指定されました"
                 )));
             }
-            let end = start + count;
+            let end = start.checked_add(count).ok_or_else(|| {
+                EmueraError::code(format!(
+                    "STRJOIN命令の第4引数({count})は配列{}の範囲外です",
+                    vref.name()
+                ))
+            })?;
             var_eval::check_array_range(vref, &prefix, start, end, "STRJOIN", 3, 4, ctx)?;
             let joined = var_eval::get_joined_str(vref, &prefix, &delimiter, start, count, ctx)?;
             Ok(Value::Str(joined))
@@ -915,7 +926,7 @@ fn format_custom_dotnet(val: i64, fmt: &str) -> String {
         }
     }
 
-    let scaled = ((val.abs() as i128).saturating_mul(scale_mul)) / scale_div;
+    let scaled = ((val.unsigned_abs() as i128).saturating_mul(scale_mul)) / scale_div;
     let total_int_slots = int_tokens
         .iter()
         .filter(|t| matches!(t, FmtTok::DigitZero | FmtTok::DigitSharp))

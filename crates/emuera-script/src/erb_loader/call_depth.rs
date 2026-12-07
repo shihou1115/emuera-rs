@@ -166,8 +166,9 @@ pub(super) fn collect_arg_user_calls(arg: &InstructionArg, out: &mut Vec<String>
                 .chain(a.int.iter())
                 .for_each(|e| collect_expr_user_calls(e, out));
         }
+        InstructionArg::OptionalVar(Some(v)) => collect_var_user_calls(v, out),
         InstructionArg::OptInt(None)
-        | InstructionArg::OptionalVar(_)
+        | InstructionArg::OptionalVar(None)
         | InstructionArg::OptStr(None)
         | InstructionArg::ReturnF(None) => {}
         InstructionArg::PrintImg(a) => {

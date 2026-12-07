@@ -940,21 +940,61 @@ fn split_macro_pieces(input: &str) -> Vec<String> {
     }
 }
 
+const MAX_MACRO_NEST_DEPTH: usize = 32;
+const MAX_MACRO_OUTPUT_BYTES: usize = 1024 * 1024;
+
+fn push_bounded_char(sb: &mut String, ch: char, remaining: &mut usize) -> bool {
+    let len = ch.len_utf8();
+    if len > *remaining {
+        *remaining = 0;
+        return false;
+    }
+    *remaining -= len;
+    sb.push(ch);
+    true
+}
+
+fn push_bounded_str(sb: &mut String, text: &str, remaining: &mut usize) -> bool {
+    if text.len() > *remaining {
+        *remaining = 0;
+        return false;
+    }
+    *remaining -= text.len();
+    sb.push_str(text);
+    true
+}
+
 fn parse_input_str(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut pos = 0usize;
-    parse_input_inner(&chars, &mut pos, false)
+    let mut remaining = MAX_MACRO_OUTPUT_BYTES;
+    parse_input_inner(&chars, &mut pos, false, 0, &mut remaining)
 }
 
-fn parse_input_inner(chars: &[char], pos: &mut usize, is_nest: bool) -> String {
+fn parse_input_inner(
+    chars: &[char],
+    pos: &mut usize,
+    is_nest: bool,
+    depth: usize,
+    remaining: &mut usize,
+) -> String {
     let mut sb = String::new();
     let mut has_ret = false;
-    while *pos < chars.len() && (!is_nest || chars[*pos] != ')') {
+    while *pos < chars.len() && *remaining > 0 && (!is_nest || chars[*pos] != ')') {
         match chars[*pos] {
             '(' => {
+                if depth >= MAX_MACRO_NEST_DEPTH {
+                    if !push_bounded_char(&mut sb, '(', remaining) {
+                        break;
+                    }
+                    *pos += 1;
+                    continue;
+                }
                 *pos += 1;
-                let inner = parse_input_inner(chars, pos, true);
-                if *pos < chars.len() {
+                // `inner`'s bytes were already charged against `remaining` while it was built, so
+                // moving one copy up a level is free; only extra repeat copies cost budget.
+                let inner = parse_input_inner(chars, pos, true, depth + 1, remaining);
+                if *pos < chars.len() && chars[*pos] == ')' {
                     *pos += 1; // consume ')'
                     if *pos < chars.len() && chars[*pos] == '*' {
                         *pos += 1;
@@ -962,11 +1002,19 @@ fn parse_input_inner(chars: &[char], pos: &mut usize, is_nest: bool) -> String {
                         while *pos < chars.len() && chars[*pos].is_ascii_digit() {
                             *pos += 1;
                         }
-                        if *pos > start
-                            && let Ok(count) = chars[start..*pos].iter().collect::<String>().parse::<usize>()
-                        {
-                            for _ in 0..count.min(1000) {
-                                sb.push_str(&inner);
+                        let count = (*pos > start)
+                            .then(|| chars[start..*pos].iter().collect::<String>().parse::<usize>().ok())
+                            .flatten()
+                            .map_or(0, |count| count.min(1000));
+                        if count == 0 {
+                            // Dropped: refund the bytes charged for it.
+                            *remaining += inner.len();
+                        } else {
+                            sb.push_str(&inner);
+                            for _ in 1..count {
+                                if !push_bounded_str(&mut sb, &inner, remaining) {
+                                    break;
+                                }
                             }
                         }
                     } else {
@@ -984,20 +1032,38 @@ fn parse_input_inner(chars: &[char], pos: &mut usize, is_nest: bool) -> String {
                 }
                 match chars[*pos] {
                     'n' => {
-                        if !has_ret { sb.push('\n'); } else { has_ret = false; }
+                        if !has_ret {
+                            if !push_bounded_char(&mut sb, '\n', remaining) {
+                                break;
+                            }
+                        } else {
+                            has_ret = false;
+                        }
                     }
-                    'r' => sb.push('\r'),
+                    'r' => {
+                        if !push_bounded_char(&mut sb, '\r', remaining) {
+                            break;
+                        }
+                    }
                     'e' => {
-                        sb.push_str("\\e\n");
+                        if !push_bounded_str(&mut sb, "\\e\n", remaining) {
+                            break;
+                        }
                         has_ret = true;
                     }
                     '\n' => {}
-                    other => sb.push(other),
+                    other => {
+                        if !push_bounded_char(&mut sb, other, remaining) {
+                            break;
+                        }
+                    }
                 }
                 *pos += 1;
             }
             other => {
-                sb.push(other);
+                if !push_bounded_char(&mut sb, other, remaining) {
+                    break;
+                }
                 *pos += 1;
             }
         }
@@ -1018,22 +1084,39 @@ pub fn handle_emuera_asset_request(session: &mut AppSession, path: &str, now_ms:
     let current = versions.next().and_then(|v| v.parse::<u64>().ok()) == Some(session.current_asset_version())
         && versions.next().is_none();
     // EM+EE sound files: `/sound/<name>` from the game's `sound/` folder (no sub-folders or `..`).
+    // Only recognized audio extensions are served; the `sound/` folder itself must be a real
+    // directory inside the game folder (not a symlink/junction), and so must every file.
     if let Some(name) = path.strip_prefix("/sound/") {
         let file = decode_sprite_name(name).and_then(|name| {
-            let dir = emuera_core::ci_join(session.game_dir.as_ref()?, "sound");
-            let path = dir.join(&name);
-            (!name.contains(['\\', '/']) && name != ".." && path.is_file()).then_some(path)
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains(['\\', '/', ':', '\0'])
+            {
+                return None;
+            }
+            let content_type = sound_content_type(&name)?;
+            let game_dir = session.game_dir.as_ref()?;
+            let canonical_game = fs::canonicalize(game_dir).ok()?;
+            let dir = emuera_core::ci_join(game_dir, "sound");
+            let dir_meta = fs::symlink_metadata(&dir).ok()?;
+            if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+                return None;
+            }
+            let canonical_dir = fs::canonicalize(&dir).ok()?;
+            if !canonical_dir.starts_with(&canonical_game) {
+                return None;
+            }
+            let candidate = dir.join(&name);
+            let meta = fs::symlink_metadata(&candidate).ok()?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return None;
+            }
+            let canonical_file = fs::canonicalize(&candidate).ok()?;
+            canonical_file.starts_with(&canonical_dir).then_some((canonical_file, content_type))
         });
-        let content_type = match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
-            Some("mp3") => "audio/mpeg",
-            Some("ogg") => "audio/ogg",
-            Some("wav") => "audio/wav",
-            Some("m4a") | Some("aac") => "audio/aac",
-            Some("flac") => "audio/flac",
-            _ => "application/octet-stream",
-        };
-        return match file.and_then(|p| fs::read(p).ok()) {
-            Some(body) => AssetResponse { status: 200, content_type, cache_control: "max-age=3600", body },
+        return match file.and_then(|(p, content_type)| fs::read(p).ok().map(|body| (body, content_type))) {
+            Some((body, content_type)) => AssetResponse { status: 200, content_type, cache_control: "max-age=3600", body },
             None => AssetResponse { status: 404, content_type: "text/plain", cache_control: "no-store", body: b"Not Found".to_vec() },
         };
     }
@@ -1051,6 +1134,25 @@ pub fn handle_emuera_asset_request(session: &mut AppSession, path: &str, now_ms:
             cache_control: if current && is_static { "private, max-age=31536000, immutable" } else { "no-store" }, body },
         None => AssetResponse { status: 404, content_type: "text/plain", cache_control: "no-store", body: b"Not Found".to_vec() },
     }
+}
+
+/// MIME type for a `/sound/` asset, or `None` for anything that is not a recognized audio file
+/// (so `.sav`, `.txt`, `.json`, ... in `sound/` are never served).
+fn sound_content_type(name: &str) -> Option<&'static str> {
+    let (_, ext) = name.rsplit_once('.')?;
+    Some(match ext.to_ascii_lowercase().as_str() {
+        "mp3" => "audio/mpeg",
+        "ogg" | "opus" => "audio/ogg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "webm" => "audio/webm",
+        "mid" | "midi" => "audio/midi",
+        "wma" => "audio/x-ms-wma",
+        "aif" | "aiff" => "audio/aiff",
+        _ => return None,
+    })
 }
 
 fn decode_sprite_name(name: &str) -> Option<String> {
@@ -1874,6 +1976,9 @@ pub struct DiagnosticSessionSummary {
     /// The raw game directory, only for use as a redaction secret. Skipped by serde.
     #[serde(skip)]
     pub game_dir_secret: Option<PathBuf>,
+    /// The raw `--save-dir` override, only for use as a redaction secret. Skipped by serde.
+    #[serde(skip)]
+    pub save_dir_secret: Option<PathBuf>,
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -1898,7 +2003,44 @@ impl AppSession {
                 .collect(),
             last_error: self.error.as_deref().map(|e| truncate_chars(e, DIAG_SUMMARY_RAW_MAX_CHARS)),
             game_dir_secret: self.game_dir.clone(),
+            save_dir_secret: self.save_dir.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod macro_parse_tests {
+    use super::*;
+
+    #[test]
+    fn repeat_and_nesting_still_expand() {
+        assert_eq!(parse_input_str("(ab)*3"), "ababab");
+        assert_eq!(parse_input_str("((a)*2b)*2"), "aabaab");
+    }
+
+    #[test]
+    fn exponential_repeat_is_capped() {
+        // 1000^4 copies without the output cap.
+        let out = parse_input_str("((((a)*1000)*1000)*1000)*1000");
+        assert!(out.len() <= MAX_MACRO_OUTPUT_BYTES, "{}", out.len());
+        assert!(out.chars().all(|c| c == 'a'));
+    }
+
+    #[test]
+    fn deep_nesting_does_not_recurse_unbounded() {
+        let input = format!("{}x{}", "(".repeat(100_000), ")".repeat(100_000));
+        let out = parse_input_str(&input);
+        assert!(out.contains('x'));
+        assert!(out.len() <= MAX_MACRO_OUTPUT_BYTES);
+    }
+
+    #[test]
+    fn nested_content_is_not_charged_once_per_level() {
+        // 40 KiB nested 30 levels deep must survive (the cap applies to output, not per copy).
+        let body = "a".repeat(40 * 1024);
+        let input = format!("{}{body}{}", "(".repeat(30), ")".repeat(30));
+        assert_eq!(parse_input_str(&input), body);
+        assert_eq!(parse_input_str("(a)*0b"), "b");
     }
 }
 
@@ -1938,5 +2080,102 @@ mod diagnostic_summary_tests {
         let mut session = AppSession::new();
         let batch = session.submit_text_input("0".into(), false, false);
         assert!(batch.rejected);
+    }
+}
+
+#[cfg(test)]
+mod sound_asset_tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let root = std::env::temp_dir().join(format!("emuera-sound-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn session_for(game: &Path) -> AppSession {
+        let mut session = AppSession::new();
+        session.game_dir = Some(game.to_path_buf());
+        session
+    }
+
+    #[cfg(unix)]
+    fn symlink_file(src: &Path, dst: &Path) -> bool { std::os::unix::fs::symlink(src, dst).is_ok() }
+    #[cfg(windows)]
+    fn symlink_file(src: &Path, dst: &Path) -> bool { std::os::windows::fs::symlink_file(src, dst).is_ok() }
+    #[cfg(unix)]
+    fn symlink_dir(src: &Path, dst: &Path) -> bool { std::os::unix::fs::symlink(src, dst).is_ok() }
+    /// A real directory symlink, or (Windows without the symlink privilege) an NTFS junction.
+    #[cfg(windows)]
+    fn symlink_dir(src: &Path, dst: &Path) -> bool {
+        std::os::windows::fs::symlink_dir(src, dst).is_ok()
+            || std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(dst).arg(src)
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .status().is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn serves_audio_and_rejects_non_audio_extensions() {
+        let root = temp_root("ext");
+        let game = root.join("game");
+        fs::create_dir_all(game.join("sound")).unwrap();
+        fs::write(game.join("sound").join("bgm.ogg"), b"OggS").unwrap();
+        fs::write(game.join("sound").join("se.MP3"), b"ID3").unwrap();
+        fs::write(game.join("sound").join("notes.txt"), b"secret").unwrap();
+        fs::write(game.join("sound").join("save.sav"), b"secret").unwrap();
+        fs::write(game.join("sound").join("cfg.json"), b"{}").unwrap();
+        fs::write(game.join("sound").join("noext"), b"secret").unwrap();
+        let mut session = session_for(&game);
+        let ok = handle_emuera_asset_request(&mut session, "/sound/bgm.ogg", 0);
+        assert_eq!((ok.status, ok.content_type, ok.body.as_slice()), (200, "audio/ogg", &b"OggS"[..]));
+        let ok = handle_emuera_asset_request(&mut session, "/sound/se.MP3", 0);
+        assert_eq!((ok.status, ok.content_type), (200, "audio/mpeg"));
+        for bad in ["notes.txt", "save.sav", "cfg.json", "noext", "missing.ogg", "..", "a%2Fb.ogg"] {
+            let res = handle_emuera_asset_request(&mut session, &format!("/sound/{bad}"), 0);
+            assert_eq!(res.status, 404, "{bad}");
+            assert_eq!(res.body, b"Not Found".to_vec(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_symlinked_audio_file_inside_sound_dir() {
+        let root = temp_root("file-link");
+        let game = root.join("game");
+        fs::create_dir_all(game.join("sound")).unwrap();
+        let outside = root.join("outside.ogg");
+        fs::write(&outside, b"outside").unwrap();
+        fs::write(game.join("sound").join("inner.ogg"), b"inner").unwrap();
+        let mut session = session_for(&game);
+        let link_ok = symlink_file(&outside, &game.join("sound").join("link.ogg"))
+            && symlink_file(&game.join("sound").join("inner.ogg"), &game.join("sound").join("inner_link.ogg"));
+        if !link_ok {
+            eprintln!("skipping symlink assertions: OS denied symlink creation");
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/link.ogg", 0).status, 404);
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/inner_link.ogg", 0).status, 404);
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/inner.ogg", 0).status, 200);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_symlinked_sound_dir_pointing_outside_game_dir() {
+        let root = temp_root("dir-link");
+        let game = root.join("game");
+        fs::create_dir_all(&game).unwrap();
+        let outside = root.join("outside_sound");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("bgm.ogg"), b"outside").unwrap();
+        if !symlink_dir(&outside, &game.join("sound")) {
+            eprintln!("skipping symlink assertions: OS denied symlink creation");
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        let mut session = session_for(&game);
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/bgm.ogg", 0).status, 404);
+        let _ = fs::remove_dir_all(&root);
     }
 }

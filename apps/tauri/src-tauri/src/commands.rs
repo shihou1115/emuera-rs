@@ -51,17 +51,36 @@ const SESSION_STACK_SIZE: usize = 256 * 1024 * 1024;
 
 type Job = Box<dyn FnOnce(&mut Option<AppSession>) + Send>;
 
+const MIN_URL_USERNAME_SECRET_CHARS: usize = 8;
+
+fn push_url_credentials(secrets: &mut Vec<String>, raw_url: &str) {
+    let Ok(url) = reqwest::Url::parse(raw_url.trim()) else { return };
+    // A short username ("user", "admin") is not a credential on its own and would mangle
+    // unrelated words in reports; token-style usernames (`https://<token>@host`) are long.
+    if url.username().len() >= MIN_URL_USERNAME_SECRET_CHARS {
+        secrets.push(url.username().to_owned());
+    }
+    if let Some(password) = url.password().filter(|p| !p.is_empty()) {
+        secrets.push(password.to_owned());
+    }
+}
+
 fn collect_llm_config_secrets(llm_cfg: &LlmConfig) -> Vec<String> {
     let mut secrets = Vec::new();
     if !llm_cfg.api_key.trim().is_empty() {
         secrets.push(llm_cfg.api_key.clone());
     }
+    push_url_credentials(&mut secrets, &llm_cfg.base_url);
     if !llm_cfg.comfyui.api_key.trim().is_empty() {
         secrets.push(llm_cfg.comfyui.api_key.clone());
     }
+    push_url_credentials(&mut secrets, &llm_cfg.comfyui.base_url);
     for profile in llm_cfg.profiles.values() {
         if let Some(key) = profile.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             secrets.push(key.to_owned());
+        }
+        if let Some(url) = profile.base_url.as_deref() {
+            push_url_credentials(&mut secrets, url);
         }
     }
     secrets
@@ -109,12 +128,16 @@ impl SessionHost {
                 game_dir: None, ..args.clone()
             }, llm_enabled, comfyui_enabled);
             let startup_game = args.game_dir.as_ref().map(|p| p.to_string_lossy().into_owned());
+            let startup_save = args.save_dir.as_ref().map(|p| p.to_string_lossy().into_owned());
             if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.load_startup_game(args))) {
                 if let Some(dir) = thread_data_dir.as_deref() {
                     let msg = crate::diag_report::extract_panic_message_raw(payload.as_ref());
                     let mut secret_strings = collect_llm_config_secrets_from_dir(dir);
                     if let Some(game) = startup_game {
                         secret_strings.push(game);
+                    }
+                    if let Some(save) = startup_save {
+                        secret_strings.push(save);
                     }
                     let secrets: Vec<&str> = secret_strings.iter().map(String::as_str).collect();
                     let _ = crate::diag_report::write_crash_log(dir, "session_startup", &msg, &secrets);
@@ -140,6 +163,17 @@ impl SessionHost {
         response.recv().map_err(|_| "Session worker stopped".to_string())?
     }
 
+    pub async fn call_await<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut AppSession) -> SessionResult<T> + Send + 'static,
+    ) -> SessionResult<T> {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        self.call_async(operation, move |res| {
+            let _ = reply.send(res);
+        });
+        response.await.map_err(|_| "Session worker stopped".to_string())?
+    }
+
     pub fn call_async<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut AppSession) -> SessionResult<T> + Send + 'static,
@@ -159,6 +193,9 @@ impl SessionHost {
                         let mut secret_strings = collect_llm_config_secrets_from_dir(dir);
                         if let Some(game_dir) = summary.game_dir_secret.as_ref() {
                             secret_strings.push(game_dir.to_string_lossy().into_owned());
+                        }
+                        if let Some(save_dir) = summary.save_dir_secret.as_ref() {
+                            secret_strings.push(save_dir.to_string_lossy().into_owned());
                         }
                         let secrets: Vec<&str> = secret_strings.iter().map(String::as_str).collect();
                         let msg = crate::diag_report::extract_panic_message_raw(payload.as_ref());
@@ -307,7 +344,7 @@ pub async fn pick_editor_executable(app: AppHandle) -> SessionResult<Option<Path
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_session_state(app: AppHandle, window: Window, host: State<'_, SessionHost>, ui_store: State<'_, crate::ui_state::UiStateStore>) -> SessionResult<SessionSnapshot> {
-    let (snap, seq, geom) = host.call(move |s| Ok((s.get_session_state(), s.load_seq(), s.window_geometry())))?;
+    let (snap, seq, geom) = host.call_await(move |s| Ok((s.get_session_state(), s.load_seq(), s.window_geometry()))).await?;
     if let Some(geom) = geom
         && host.applied_window_seq.swap(seq, Ordering::SeqCst) != seq
     {
@@ -322,10 +359,10 @@ pub async fn get_session_state(app: AppHandle, window: Window, host: State<'_, S
 #[tauri::command(rename_all = "snake_case")]
 pub async fn load_game(app: AppHandle, window: Window, host: State<'_, SessionHost>, ui_store: State<'_, crate::ui_state::UiStateStore>, game_dir: PathBuf, save_dir: Option<PathBuf>, debug_mode: Option<bool>) -> SessionResult<SessionSnapshot> {
     let startup_debug = host.startup_debug;
-    let (snap, seq, geom) = host.call(move |s| {
+    let (snap, seq, geom) = host.call_await(move |s| {
         let snap = s.load_game(game_dir, save_dir, debug_mode.unwrap_or(startup_debug));
         Ok((snap, s.load_seq(), s.window_geometry()))
-    })?;
+    }).await?;
     if let Some(geom) = geom {
         host.applied_window_seq.store(seq, Ordering::SeqCst);
         apply_window_geometry(&window, &ui_store, &geom, false);
@@ -405,7 +442,7 @@ pub async fn set_menu_language(app: AppHandle, window: Window, ui: State<'_, UiS
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn submit_text_input(window: Window, host: State<'_, SessionHost>, text: String, mes_skip: Option<bool>, by_mouse: Option<bool>) -> SessionResult<StepBatch> {
-    let batch = host.call(move |s| Ok(s.submit_text_input(text, mes_skip.unwrap_or_default(), by_mouse.unwrap_or_default())))?;
+    let batch = host.call_await(move |s| Ok(s.submit_text_input(text, mes_skip.unwrap_or_default(), by_mouse.unwrap_or_default()))).await?;
     sync_batch_title(&window, &batch.events);
     Ok(batch)
 }
@@ -421,28 +458,28 @@ pub async fn submit_primitive_input(
     x: Option<i64>,
     y: Option<i64>,
 ) -> SessionResult<StepBatch> {
-    let batch = host.call(move |s| Ok(s.submit_primitive_input(kind, key_or_button, modifiers, x, y)))?;
+    let batch = host.call_await(move |s| Ok(s.submit_primitive_input(kind, key_or_button, modifiers, x, y))).await?;
     sync_batch_title(&window, &batch.events);
     Ok(batch)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn submit_timeout(window: Window, host: State<'_, SessionHost>, request_id: u64) -> SessionResult<StepBatch> {
-    let batch = host.call(move |s| Ok(s.submit_timeout(request_id)))?;
+    let batch = host.call_await(move |s| Ok(s.submit_timeout(request_id))).await?;
     sync_batch_title(&window, &batch.events);
     Ok(batch)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn continue_run(window: Window, host: State<'_, SessionHost>) -> SessionResult<StepBatch> {
-    let batch = host.call(move |s| Ok(s.continue_run()))?;
+    let batch = host.call_await(move |s| Ok(s.continue_run())).await?;
     sync_batch_title(&window, &batch.events);
     Ok(batch)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn goto_title(window: Window, host: State<'_, SessionHost>) -> SessionResult<SessionSnapshot> {
-    let snap = host.call(move |s| Ok(s.goto_title()))?;
+    let snap = host.call_await(move |s| Ok(s.goto_title())).await?;
     if snap.loaded {
         let _ = window.set_title(&snap.title);
     }
@@ -451,10 +488,10 @@ pub async fn goto_title(window: Window, host: State<'_, SessionHost>) -> Session
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn reboot_game(window: Window, host: State<'_, SessionHost>, ui_store: State<'_, crate::ui_state::UiStateStore>) -> SessionResult<SessionSnapshot> {
-    let (snap, seq, geom) = host.call(move |s| {
+    let (snap, seq, geom) = host.call_await(move |s| {
         let snap = s.reboot_game();
         Ok((snap, s.load_seq(), s.window_geometry()))
-    })?;
+    }).await?;
     if let Some(geom) = geom {
         host.applied_window_seq.store(seq, Ordering::SeqCst);
         apply_window_geometry(&window, &ui_store, &geom, false);
@@ -464,10 +501,10 @@ pub async fn reboot_game(window: Window, host: State<'_, SessionHost>, ui_store:
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn reload_erb(window: Window, host: State<'_, SessionHost>, ui_store: State<'_, crate::ui_state::UiStateStore>, mode: Option<crate::erb_reload::ReloadErbMode>) -> SessionResult<crate::erb_reload::ReloadErbResult> {
-    let (result, seq, geom) = host.call(move |s| {
+    let (result, seq, geom) = host.call_await(move |s| {
         let result = s.reload_erb_with(mode.unwrap_or_default());
         Ok((result, s.load_seq(), s.window_geometry()))
-    })?;
+    }).await?;
     // A differential reload keeps the window as the player left it.
     if result.report.outcome == crate::erb_reload::ReloadOutcome::FullReboot
         && let Some(geom) = geom
@@ -481,26 +518,26 @@ pub async fn reload_erb(window: Window, host: State<'_, SessionHost>, ui_store: 
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_config(host: State<'_, SessionHost>) -> SessionResult<ConfigState> {
-    host.call(move |s| Ok(s.get_config()))
+    host.call_await(move |s| Ok(s.get_config())).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_macros(host: State<'_, SessionHost>) -> SessionResult<MacroState> {
-    host.call(move |s| Ok(s.get_macros()))
+    host.call_await(move |s| Ok(s.get_macros())).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_plain_log(host: State<'_, SessionHost>) -> SessionResult<String> {
-    host.call(move |s| Ok(s.get_plain_log()))
+    host.call_await(move |s| Ok(s.get_plain_log())).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn save_config(window: Window, host: State<'_, SessionHost>, ui_store: State<'_, crate::ui_state::UiStateStore>, config: Config, reboot: bool) -> SessionResult<SessionSnapshot> {
-    let (prev_geom, snap, seq, new_geom) = host.call(move |s| {
+    let (prev_geom, snap, seq, new_geom) = host.call_await(move |s| {
         let prev_geom = s.window_geometry();
         let snap = s.save_config(config, reboot)?;
         Ok((prev_geom, snap, s.load_seq(), s.window_geometry()))
-    })?;
+    }).await?;
     if let Some(geom) = new_geom {
         let _ = window.set_title(&geom.title);
         if reboot || prev_geom.as_ref().is_none_or(|p| !p.same_frame(&geom)) {
@@ -513,23 +550,26 @@ pub async fn save_config(window: Window, host: State<'_, SessionHost>, ui_store:
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn set_macro(host: State<'_, SessionHost>, group: usize, fkey: usize, text: String) -> SessionResult<MacroState> {
-    host.call(move |s| s.set_macro(group, fkey, &text))
+    host.call_await(move |s| s.set_macro(group, fkey, &text)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn output_log(host: State<'_, SessionHost>, hide_info: Option<bool>) -> SessionResult<SavedLog> {
-    host.call(move |s| s.output_log(hide_info.unwrap_or_default()))
+    host.call_await(move |s| s.output_log(hide_info.unwrap_or_default())).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_diagnostic_report(app: AppHandle, host: State<'_, SessionHost>) -> SessionResult<String> {
-    let summary = host.call(|s| Ok(s.diagnostic_summary()))?;
+    let summary = host.call_await(|s| Ok(s.diagnostic_summary())).await?;
     let llm_cfg = llm_config_file(&app)
         .ok()
         .and_then(|path| emuera_llm::load_config(&path).ok())
         .unwrap_or_default();
     let mut secret_strings = collect_llm_config_secrets(&llm_cfg);
     if let Some(dir) = summary.game_dir_secret.as_ref() {
+        secret_strings.push(dir.to_string_lossy().into_owned());
+    }
+    if let Some(dir) = summary.save_dir_secret.as_ref() {
         secret_strings.push(dir.to_string_lossy().into_owned());
     }
     let secret_refs: Vec<&str> = secret_strings.iter().map(String::as_str).collect();
@@ -547,28 +587,28 @@ pub async fn export_diagnostic_report(app: AppHandle, host: State<'_, SessionHos
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_debug_state(host: State<'_, SessionHost>, watch_exprs: Vec<String>) -> SessionResult<DebugState> {
-    host.call(move |s| Ok(s.get_debug_state(watch_exprs)))
+    host.call_await(move |s| Ok(s.get_debug_state(watch_exprs))).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn run_debug_command(host: State<'_, SessionHost>, command: String, output_debug_console: bool) -> SessionResult<DebugResponse> {
-    host.call(move |s| Ok(s.run_debug_command(&command, output_debug_console)))
+    host.call_await(move |s| Ok(s.run_debug_command(&command, output_debug_console))).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn load_watch_list(host: State<'_, SessionHost>) -> SessionResult<Vec<String>> {
-    host.call(move |s| s.load_watch_list())
+    host.call_await(move |s| s.load_watch_list()).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn save_watch_list(host: State<'_, SessionHost>, exprs: Vec<String>) -> SessionResult<()> {
-    host.call(move |s| s.save_watch_list(&exprs))
+    host.call_await(move |s| s.save_watch_list(&exprs)).await
 }
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(rename_all = "snake_case")]
 pub async fn update_host_input(host: State<'_, SessionHost>, mouse_x: Option<i32>, mouse_y: Option<i32>, client_width: Option<i32>, client_height: Option<i32>, is_active: Option<bool>, vk: Option<i32>, key_down: Option<bool>, mes_skip: Option<bool>, text_box: Option<String>, hovered_button: Option<String>) -> SessionResult<HostState> {
-    host.call(move |s| Ok(s.update_host_input(HostInput { mouse_x, mouse_y, client_width, client_height, is_active, vk, key_down, mes_skip, text_box, hovered_button })))
+    host.call_await(move |s| Ok(s.update_host_input(HostInput { mouse_x, mouse_y, client_width, client_height, is_active, vk, key_down, mes_skip, text_box, hovered_button }))).await
 }
 
 pub(crate) fn llm_config_file(app: &AppHandle) -> SessionResult<PathBuf> {
@@ -650,11 +690,11 @@ pub async fn save_llm_config(app: AppHandle, host: State<'_, SessionHost>, confi
     emuera_llm::save_config(&path, &config).map_err(|e| e.to_string())?;
     let enabled = config.enabled;
     let comfy_enabled = config.comfyui.enabled;
-    host.call(move |session| {
+    host.call_await(move |session| {
         session.set_llm_enabled(enabled);
         session.set_comfyui_enabled(comfy_enabled);
         Ok(())
-    })?;
+    }).await?;
     if let Some(hub) = app.try_state::<AiHub>() {
         hub.reset_circuit();
     }
@@ -698,10 +738,14 @@ pub async fn list_llm_models_with_config(
     if let Err(outcome) = hub.authorize(&config, ("list_llm_models", "", 0), approval, "モデル一覧を取得します。", "") {
         return Ok(outcome.into_outcome(0));
     }
-    let client = LlmClient::new(config).map_err(|error| error.to_string())?.with_remote_confirmation();
+    let api_key = config.api_key.clone();
+    let client = LlmClient::new(config)
+        .map_err(|error| crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))?
+        .with_remote_confirmation();
     match client.list_models().await {
         Ok(models) => Ok(AiCallOutcome::success(0, models)),
-        Err(error) => Ok(AiCallOutcome::empty(0).fail(error.to_string())),
+        Err(error) => Ok(AiCallOutcome::empty(0)
+            .fail(crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))),
     }
 }
 
@@ -728,7 +772,10 @@ pub async fn test_llm_connection_with_config(
     if let Err(outcome) = hub.authorize(&config, ("test_llm_connection", "", 0), approval, &preview, "") {
         return Ok(outcome.into_outcome(0));
     }
-    let client = LlmClient::new(config).map_err(|error| error.to_string())?.with_remote_confirmation();
+    let api_key = config.api_key.clone();
+    let client = LlmClient::new(config)
+        .map_err(|error| crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))?
+        .with_remote_confirmation();
     Ok(AiCallOutcome::success(0, client.test_connection(prompt.as_deref()).await))
 }
 
@@ -747,18 +794,18 @@ pub async fn resolve_async_llm_with_config(
     host: &SessionHost, hub: &AiHub, config: SessionResult<LlmConfig>, request_id: u64,
     approval: RemoteApproval<'_>, emit: impl Fn(AsyncLlmChunkEvent) + Send + Sync + 'static,
 ) -> SessionResult<AiCallOutcome<StepBatch>> {
-    let (epoch, request, game_dir, title) = host.call(move |session| {
+    let (epoch, request, game_dir, title) = host.call_await(move |session| {
         let (epoch, req) = session.snapshot_async_llm().filter(|(_, req)| req.request_id == request_id)
             .ok_or_else(|| "Async LLM request is no longer pending".to_owned())?;
         let (_, game_dir, title) = session.variant_context();
         Ok((epoch, req, game_dir, title))
-    })?;
+    }).await?;
     let variant = variant_folder_name(game_dir.as_deref(), &title);
     let registry_id = script_request_id(request_id);
     let Some((cancel, _registration)) = hub.register(&registry_id) else {
         return Ok(AiCallOutcome::empty(epoch));
     };
-    if !host.call(move |session| Ok(session.has_async_llm(epoch, request_id)))? {
+    if !host.call_await(move |session| Ok(session.has_async_llm(epoch, request_id))).await? {
         return Ok(AiCallOutcome::empty(epoch));
     }
     let result = match config {
@@ -884,22 +931,22 @@ pub async fn explain_diagnostic(
     level: String, message: String, position: Option<ScriptPosition>, allow_remote: Option<bool>, confirm_token: Option<String>,
     ui_lang: Option<String>, related: Option<Vec<crate::diag_patch::RelatedDiagnostic>>,
 ) -> SessionResult<AiCallOutcome<DiagnosticExplanation>> {
-    let (snapshot, context) = host.call(move |session| {
+    let (snapshot, context) = host.call_await(move |session| {
         Ok(diagnostic_context(session, &level, &message, position.as_ref(), related.as_deref().unwrap_or_default()))
-    })?;
+    }).await?;
     let config = get_llm_config(app).await?;
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
-    sync_player_names(&host, &hub);
+    sync_player_names(&host, &hub).await;
     let outcome = hub.explain_diagnostic(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
         config: &config, id: &request_id, feature: "explain_diagnostic", epoch: snapshot.epoch,
         allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref(), context: &context, redact: &[path.as_ref()],
     }, ui_lang.as_deref()).await;
-    let mut outcome = reconcile_ai_outcome(&host, outcome)?;
+    let mut outcome = reconcile_ai_outcome(&host, outcome).await?;
     if let Some(data) = outcome.data.as_mut().filter(|data| !data.edits.is_empty()) {
         let edits = data.edits.clone();
-        let (verified, diff) = host.call(move |session| {
+        let (verified, diff) = host.call_await(move |session| {
             Ok(crate::diag_patch::verify_with_diff(&edits, |file| session.read_game_source_file(file)))
-        })?;
+        }).await?;
         data.verified_edits = verified;
         data.unified_diff = diff;
     }
@@ -954,14 +1001,14 @@ pub fn circuit_paused_outcome<T>(epoch: u64, status: &LlmCircuitStatus) -> AiCal
 }
 
 /// Hands the MASTER's names to the hub so `mask_sensitive` can mask them in prompts.
-fn sync_player_names(host: &SessionHost, hub: &AiHub) {
-    if let Ok(names) = host.call(|session| Ok(session.player_names())) {
+async fn sync_player_names(host: &SessionHost, hub: &AiHub) {
+    if let Ok(names) = host.call_await(|session| Ok(session.player_names())).await {
         hub.set_player_names(names);
     }
 }
 
-fn reconcile_ai_outcome<T>(host: &SessionHost, outcome: AiCallOutcome<T>) -> SessionResult<AiCallOutcome<T>> {
-    if outcome.ok && host.call(|session| Ok(session.session_epoch()))? != outcome.epoch {
+async fn reconcile_ai_outcome<T>(host: &SessionHost, outcome: AiCallOutcome<T>) -> SessionResult<AiCallOutcome<T>> {
+    if outcome.ok && host.call_await(|session| Ok(session.session_epoch())).await? != outcome.epoch {
         return Ok(outcome.fail("Game session changed"));
     }
     Ok(outcome)
@@ -976,16 +1023,16 @@ pub async fn explain_term(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
     selected_text: String, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<TextAiResult>> {
-    let snapshot = host.call(|session| Ok(session.snapshot_player_context(12, 2000)))?;
+    let snapshot = host.call_await(|session| Ok(session.snapshot_player_context(12, 2000))).await?;
     let config = get_llm_config(app.clone()).await?;
     let context = format!("Game: {}\nRecent text:\n{}\nSelected term:\n{selected_text}", snapshot.title, snapshot.plain_tail);
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
-    sync_player_names(&host, &hub);
+    sync_player_names(&host, &hub).await;
     let outcome = hub.stream_text(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
         config: &config, id: &request_id, feature: "explain_term", epoch: snapshot.epoch,
         allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref(), context: &context, redact: &[path.as_ref()],
     }, "Explain the selected term in Japanese using the available context. Mark uncertainty and avoid spoilers.", |event| emit_stream(&app, event)).await;
-    reconcile_ai_outcome(&host, outcome)
+    reconcile_ai_outcome(&host, outcome).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -994,7 +1041,7 @@ pub async fn translate_text(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
     text_override: Option<String>, since_line: Option<usize>, target_lang: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<TranslationResult>> {
-    let snapshot = host.call(move |session| Ok(session.snapshot_turn_delta(since_line.unwrap_or_default())))?;
+    let snapshot = host.call_await(move |session| Ok(session.snapshot_turn_delta(since_line.unwrap_or_default()))).await?;
     let config = get_llm_config(app.clone()).await?;
     let lang = target_lang.filter(|lang| !lang.trim().is_empty()).unwrap_or_else(|| config.translate_lang.clone());
     let target = crate::ai::language_name(&lang).to_owned();
@@ -1028,7 +1075,7 @@ pub async fn translate_text(
     }
     let context = format!("Target language: {target}\nCharacter names: {}\nSource:\n{source_text}", snapshot.glossary_names.join(", "));
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
-    sync_player_names(&host, &hub);
+    sync_player_names(&host, &hub).await;
     let outcome = hub.stream_text(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
         config: &config, id: &request_id, feature: "translate", epoch: snapshot.epoch,
         allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref(), context: &context, redact: &[path.as_ref()],
@@ -1038,12 +1085,12 @@ pub async fn translate_text(
         hub.subtitles.lock().unwrap_or_else(|e| e.into_inner()).remember(&lang, &lines);
     }
     reconcile_ai_outcome(&host, outcome.map(|result| TranslationResult { source_text, translated_text: result.text,
-        total_lines: snapshot.total_lines, model: result.model, elapsed_ms: result.elapsed_ms, unchanged: false }))
+        total_lines: snapshot.total_lines, model: result.model, elapsed_ms: result.elapsed_ms, unchanged: false })).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_story_bookmarks(app: AppHandle, host: State<'_, SessionHost>) -> SessionResult<StoryBookmarks> {
-    let snapshot = host.call(|session| Ok(session.snapshot_diagnostic_context(None, 0)))?;
+    let snapshot = host.call_await(|session| Ok(session.snapshot_diagnostic_context(None, 0))).await?;
     let Some(dir) = snapshot.game_dir else { return Ok(StoryBookmarks::default()) };
     let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     sidecar::load_bookmarks(&app_data, &dir, &snapshot.title).map_err(|e| e.to_string())
@@ -1076,21 +1123,21 @@ pub async fn update_bookmark(
     emit: impl Fn(LlmStreamEvent) + Send + Sync,
 ) -> SessionResult<AiCallOutcome<StoryBookmarks>> {
     let BookmarkRequest { app_data, config, request_id, slot_key, allow_remote, confirm_token } = request;
-    let identity = host.call(|session| Ok(session.snapshot_diagnostic_context(None, 0)))?;
+    let identity = host.call_await(|session| Ok(session.snapshot_diagnostic_context(None, 0))).await?;
     let Some(dir) = identity.game_dir else { return Ok(AiCallOutcome::empty(identity.epoch).fail("No game loaded")) };
     let baseline = sidecar::load_bookmarks(app_data, &dir, &identity.title).map_err(|e| e.to_string())?;
     let since = baseline.last_summarized_lines;
-    let snapshot = host.call(move |session| {
+    let snapshot = host.call_await(move |session| {
         let delta = session.snapshot_turn_delta(since);
         Ok(if delta.total_lines < since { session.snapshot_turn_delta(0) } else { delta })
-    })?;
+    }).await?;
     if !snapshot.loaded || snapshot.epoch != identity.epoch {
         return Ok(AiCallOutcome::empty(identity.epoch).fail("Game session changed"));
     }
     let context = format!("Game: {}\nPrevious summary:\n{}\nNew events:\n{}",
         snapshot.title, baseline.rolling_summary, snapshot.new_lines_text);
     let path = dir.to_string_lossy();
-    sync_player_names(host, hub);
+    sync_player_names(host, hub).await;
     let mut outcome = hub.stream_text(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
         config, id: request_id, feature: "update_story_bookmark", epoch: snapshot.epoch,
         allow_remote, confirm_token: confirm_token.as_deref(), context: &context, redact: &[path.as_ref()],
@@ -1102,10 +1149,10 @@ pub async fn update_bookmark(
         return Ok(outcome.fail("The generated story summary is empty"));
     }
 
-    let _guard = hub.bookmarks.lock().unwrap_or_else(|e| e.into_inner());
-    if host.call(|session| Ok(session.session_epoch()))? != snapshot.epoch {
+    if host.call_await(|session| Ok(session.session_epoch())).await? != snapshot.epoch {
         return Ok(outcome.fail("Game session changed"));
     }
+    let _guard = hub.bookmarks.lock().unwrap_or_else(|e| e.into_inner());
     if sidecar::load_bookmarks(app_data, &dir, &snapshot.title).map_err(|e| e.to_string())? != baseline {
         return Ok(outcome.fail("Story bookmarks changed during inference"));
     }
@@ -1180,23 +1227,23 @@ pub fn sanitize_key_macro_draft(data: &mut serde_json::Value) -> bool {
     true
 }
 
-fn validate_ai_watches(
+async fn validate_ai_watches(
     host: &SessionHost, outcome: AiCallOutcome<serde_json::Value>, suggested: bool,
     config: &LlmConfig, game_dir: &str,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
-    let mut outcome = reconcile_ai_outcome(host, outcome)?;
+    let mut outcome = reconcile_ai_outcome(host, outcome).await?;
     let Some(data) = &mut outcome.data else { return Ok(outcome) };
     let key = if suggested { "suggestions" } else { "suggested_watches" };
     let Some(exprs) = ai_watch_exprs(data, key, suggested) else {
-        return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE));
+        return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE)).await;
     };
     let epoch = outcome.epoch;
-    let validation = host.call(move |session| Ok(
+    let validation = host.call_await(move |session| Ok(
         (session.session_epoch() == epoch).then(|| session.dry_run_debug_expressions(&exprs))
-    ))?;
+    )).await?;
     let Some(validation) = validation else { return Ok(outcome.fail("Game session changed")) };
     let Some(watches) = outcome.data.as_mut().and_then(|data| data.get_mut(key)).and_then(serde_json::Value::as_array_mut) else {
-        return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE));
+        return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE)).await;
     };
     let resolved = config.resolve_profile(Some("structured_json"));
     let secrets = [game_dir, config.api_key.as_str(), resolved.api_key.as_str()];
@@ -1208,7 +1255,7 @@ fn validate_ai_watches(
         item["preview_value"] = json!(result.ok.then_some(&result.value_or_error));
         item["validation_error"] = json!((!result.ok).then(|| redact_prompt(&result.value_or_error, &secrets)));
     }
-    reconcile_ai_outcome(host, outcome)
+    reconcile_ai_outcome(host, outcome).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1223,11 +1270,11 @@ pub async fn suggest_debug_watches_with_config(
     host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
     goal: String, approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
-    let (snapshot, game_dir, goal) = host.call(move |session| Ok((
+    let (snapshot, game_dir, goal) = host.call_await(move |session| Ok((
         session.snapshot_debug_metadata(&goal, 48), session.snapshot_diagnostic_context(None, 0).game_dir, goal,
-    )))?;
+    ))).await?;
     if !snapshot.loaded {
-        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("No game loaded"));
+        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("No game loaded")).await;
     }
     let config = config.await?;
     let path = game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
@@ -1235,11 +1282,11 @@ pub async fn suggest_debug_watches_with_config(
     let string = json!({"type": "string"});
     let watch = object_schema(&[("expr", string.clone()), ("label", string.clone()), ("reason", string.clone())]);
     let schema = object_schema(&[("summary", string), ("suggestions", json!({"type": "array", "items": watch, "maxItems": 8}))]);
-    sync_player_names(host, hub);
+    sync_player_names(host, hub).await;
     let outcome = hub.structured(&phase_two_request!(config, request_id, "suggest_debug_watches", snapshot,
         approval, context, path, High, false),
         "Suggest up to 8 read-only ERB watch expressions. Use Japanese for the summary, labels and reasons.", schema, || None).await;
-    validate_ai_watches(host, outcome, true, &config, &path)
+    validate_ai_watches(host, outcome, true, &config, &path).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1259,13 +1306,13 @@ pub async fn analyze_debug_trace_with_config(
         expressions.truncate(8);
         expressions
     });
-    let (snapshot, player, watches, question) = host.call(move |session| Ok((
+    let (snapshot, player, watches, question) = host.call_await(move |session| Ok((
         session.snapshot_debug_metadata(question.as_deref().unwrap_or_default(), 48),
         session.snapshot_player_context(16, 2000),
         session.dry_run_debug_expressions(watch_exprs.as_deref().unwrap_or_default()), question,
-    )))?;
+    ))).await?;
     if !snapshot.loaded {
-        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("No game loaded"));
+        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("No game loaded")).await;
     }
     let config = config.await?;
     let path = player.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
@@ -1276,11 +1323,11 @@ pub async fn analyze_debug_trace_with_config(
         ("confidence", json!({"type": "string", "enum": ["high", "medium", "low"]}))]);
     let schema = object_schema(&[("summary", string), ("hypotheses", json!({"type": "array", "items": hypothesis})),
         ("suggested_watches", json!({"type": "array", "items": {"type": "string"}, "maxItems": 8})), ("cautions", strings)]);
-    sync_player_names(host, hub);
+    sync_player_names(host, hub).await;
     let outcome = hub.structured(&phase_two_request!(config, request_id, "analyze_debug_trace", snapshot,
         approval, context, path, High, false),
         "Analyze the ERB trace in Japanese. Tie hypotheses to evidence and propose read-only watch expressions.", schema, || None).await;
-    validate_ai_watches(host, outcome, false, &config, &path)
+    validate_ai_watches(host, outcome, false, &config, &path).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1295,19 +1342,19 @@ pub async fn filter_choices_with_config(
     host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
     goal: String, approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
-    let (snapshot, sensitive_input) = host.call(|session| Ok((
+    let (snapshot, sensitive_input) = host.call_await(|session| Ok((
         session.snapshot_player_context(20, 2400), session.choice_filter_input_sensitive(),
-    )))?;
+    ))).await?;
     if !snapshot.loaded || snapshot.pending_input.is_none() {
-        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("No pending game input"));
+        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("No pending game input")).await;
     }
     if sensitive_input {
         return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch)
-            .fail("時間制限入力またはマウス/キー入力中は選択肢フィルタを使用できません"));
+            .fail("時間制限入力またはマウス/キー入力中は選択肢フィルタを使用できません")).await;
     }
     if snapshot.buttons.is_empty() {
         return reconcile_ai_outcome(host, AiCallOutcome::success(snapshot.epoch,
-            json!({"summary": "", "matches": [], "dropped_hallucinations": 0, "model": "", "elapsed_ms": 0})));
+            json!({"summary": "", "matches": [], "dropped_hallucinations": 0, "model": "", "elapsed_ms": 0}))).await;
     }
     let config = config.await?;
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
@@ -1319,7 +1366,7 @@ pub async fn filter_choices_with_config(
     let item = object_schema(&[("value", string.clone()), ("label", string.clone()),
         ("reason", string.clone()), ("score", json!({"type": "number"}))]);
     let schema = object_schema(&[("summary", string), ("matches", json!({"type": "array", "items": item}))]);
-    sync_player_names(host, hub);
+    sync_player_names(host, hub).await;
     let mut outcome = hub.structured(&phase_two_request!(config, request_id, "filter_choices", snapshot,
         approval, context, path, High, false),
         "Rank visible choices for the goal. Copy each selected value exactly.", schema, || {
@@ -1335,10 +1382,10 @@ pub async fn filter_choices_with_config(
     if let Some(data) = &mut outcome.data {
         let visible: std::collections::HashSet<_> = snapshot.buttons.iter().map(|button| button.value.as_str()).collect();
         if !retain_visible_choice_matches(data, &visible) {
-            return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE));
+            return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE)).await;
         }
     }
-    reconcile_ai_outcome(host, outcome)
+    reconcile_ai_outcome(host, outcome).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1353,23 +1400,23 @@ pub async fn draft_key_macro_with_config(
     host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
     goal: String, approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
-    let snapshot = host.call(|session| Ok(session.snapshot_player_context(20, 2000)))?;
+    let snapshot = host.call_await(|session| Ok(session.snapshot_player_context(20, 2000))).await?;
     let config = config.await?;
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
     let context = json!({"goal": goal, "title": snapshot.title, "plain_tail": snapshot.plain_tail}).to_string();
     let string = json!({"type": "string"});
     let schema = object_schema(&[("summary", string.clone()), ("sequence", string.clone()),
         ("explanation", string.clone()), ("cautions", json!({"type": "array", "items": string}))]);
-    sync_player_names(host, hub);
+    sync_player_names(host, hub).await;
     let mut outcome = hub.structured(&phase_two_request!(config, request_id, "draft_key_macro", snapshot,
         approval, context, path, High, false),
         "Draft a single-line Emuera key macro and explain it in Japanese.", schema, || None).await;
     if let Some(data) = &mut outcome.data
         && !sanitize_key_macro_draft(data)
     {
-        return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE));
+        return reconcile_ai_outcome(host, outcome.fail(AI_MALFORMED_RESPONSE)).await;
     }
-    reconcile_ai_outcome(host, outcome)
+    reconcile_ai_outcome(host, outcome).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1385,19 +1432,19 @@ pub async fn semantic_search_log_with_config(
     host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
     query: String, max_results: Option<usize>, approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
-    let snapshot = host.call(|session| Ok(session.snapshot_search_chunks(120)))?;
+    let snapshot = host.call_await(|session| Ok(session.snapshot_search_chunks(120))).await?;
     if query.trim().is_empty() || snapshot.chunks.is_empty() {
         return reconcile_ai_outcome(host, AiCallOutcome::success(snapshot.epoch, json!({
             "query": query, "mode": "keyword_ngram", "hits": [], "model": "", "elapsed_ms": 0,
-        })));
+        }))).await;
     }
     let config = config.await?;
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
     let context = "";
-    sync_player_names(host, hub);
+    sync_player_names(host, hub).await;
     let outcome = hub.search(&phase_two_request!(config, request_id, "semantic_search_log", snapshot,
         approval, context, path, Low, true), &query, &snapshot.chunks, max_results.unwrap_or(10).clamp(1, 50)).await;
-    reconcile_ai_outcome(host, outcome)
+    reconcile_ai_outcome(host, outcome).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1430,12 +1477,14 @@ pub async fn list_comfyui_checkpoints_with_config(
     ) {
         return Ok(outcome.into_outcome(0));
     }
+    let api_key = config.api_key.clone();
     let client = ComfyUiClient::new(config)
-        .map_err(|error| error.to_string())?
+        .map_err(|error| crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))?
         .with_remote_confirmation();
     match client.list_checkpoints().await {
         Ok(checkpoints) => Ok(AiCallOutcome::success(0, checkpoints)),
-        Err(error) => Ok(AiCallOutcome::empty(0).fail(error.to_string())),
+        Err(error) => Ok(AiCallOutcome::empty(0)
+            .fail(crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))),
     }
 }
 
@@ -1469,12 +1518,14 @@ pub async fn list_comfyui_models_with_config(
     ) {
         return Ok(outcome.into_outcome(0));
     }
+    let api_key = config.api_key.clone();
     let client = ComfyUiClient::new(config)
-        .map_err(|error| error.to_string())?
+        .map_err(|error| crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))?
         .with_remote_confirmation();
     match client.list_models().await {
         Ok(catalog) => Ok(AiCallOutcome::success(0, catalog)),
-        Err(error) => Ok(AiCallOutcome::empty(0).fail(error.to_string())),
+        Err(error) => Ok(AiCallOutcome::empty(0)
+            .fail(crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))),
     }
 }
 
@@ -1517,8 +1568,9 @@ pub async fn test_comfyui_connection_with_config(
     ) {
         return Ok(outcome.into_outcome(0));
     }
+    let api_key = config.api_key.clone();
     let client = ComfyUiClient::new(config)
-        .map_err(|error| error.to_string())?
+        .map_err(|error| crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))?
         .with_remote_confirmation();
     Ok(AiCallOutcome::success(0, client.test_connection().await))
 }
@@ -1547,9 +1599,23 @@ pub async fn generate_scene_prompt_with_config(
     instruction: Option<String>,
     approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<ScenePromptResult>> {
-    let snapshot = host.call(|session| Ok(session.snapshot_player_context(28, 3000)))?;
+    generate_scene_prompt_inner(host, hub, config, request_id, instruction, approval, None).await
+}
+
+/// `bundled` is only ever `Some` inside [`generate_comfyui_image_with_config`], after the user
+/// confirmed the combined auto-prompt + ComfyUI run.
+async fn generate_scene_prompt_inner(
+    host: &SessionHost,
+    hub: &AiHub,
+    config: impl std::future::Future<Output = SessionResult<LlmConfig>>,
+    request_id: String,
+    instruction: Option<String>,
+    approval: RemoteApproval<'_>,
+    bundled: Option<BundledAutoApproval>,
+) -> SessionResult<AiCallOutcome<ScenePromptResult>> {
+    let snapshot = host.call_await(|session| Ok(session.snapshot_player_context(28, 3000))).await?;
     if !snapshot.loaded {
-        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("ゲームが読み込まれていません。"));
+        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("ゲームが読み込まれていません。")).await;
     }
     let config = config.await?;
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
@@ -1592,9 +1658,9 @@ pub async fn generate_scene_prompt_with_config(
         ("negative", string.clone()),
         ("summary_ja", string),
     ]);
-    sync_player_names(host, hub);
+    sync_player_names(host, hub).await;
     let outcome = hub
-        .structured(
+        .structured_with_bundled_approval(
             &phase_two_request!(
                 config,
                 request_id,
@@ -1609,6 +1675,7 @@ pub async fn generate_scene_prompt_with_config(
             &scene_prompt_instruction(style),
             schema,
             || None,
+            bundled,
         )
         .await;
 
@@ -1638,7 +1705,7 @@ pub async fn generate_scene_prompt_with_config(
         };
         ScenePromptResult { prompt, negative, summary_ja, model, elapsed_ms, prompt_style: style.as_str().into() }
     });
-    reconcile_ai_outcome(host, mapped)
+    reconcile_ai_outcome(host, mapped).await
 }
 
 /// Characters in the current scene (MASTER excluded) with their game and saved appearance tags.
@@ -1837,7 +1904,7 @@ pub async fn danbooru_prefetch_with(
     interval: std::time::Duration,
     mut on_progress: impl FnMut(&DanbooruPrefetchProgress),
 ) -> SessionResult<DanbooruPrefetchProgress> {
-    let names = host.call(|session| Ok(session.character_template_names()))?;
+    let names = host.call_await(|session| Ok(session.character_template_names())).await?;
     if names.is_empty() {
         return Err("ゲームが読み込まれていないか、キャラ CSV に名前がありません。".into());
     }
@@ -1969,14 +2036,14 @@ pub async fn danbooru_translate_names_with_config(
     retranslate: bool,
     approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<DanbooruTranslateResult>> {
-    let (epoch, game_dir, title) = host.call(|session| Ok(session.variant_context()))?;
+    let (epoch, game_dir, title) = host.call_await(|session| Ok(session.variant_context())).await?;
     let variant = variant_folder_name(game_dir.as_deref(), &title);
     let dict = hub.danbooru_dict();
     let pending: Vec<String> = match names {
         Some(names) => names.into_iter().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
             .filter(|n| retranslate || !dict.translations.get(&variant).is_some_and(|t| t.contains_key(n)))
             .collect(),
-        None => host.call(|session| Ok(session.character_template_names()))?
+        None => host.call_await(|session| Ok(session.character_template_names())).await?
             .into_iter()
             .filter(|n| !dict.translations.get(&variant).is_some_and(|t| t.contains_key(n)))
             .filter(|n| dict.mapping(&variant, n).is_none_or(str::is_empty))
@@ -2067,10 +2134,10 @@ pub async fn danbooru_translate_names_with_config(
             }
         });
         if let Err(error) = save {
-            return reconcile_ai_outcome(host, mapped.fail(error));
+            return reconcile_ai_outcome(host, mapped.fail(error)).await;
         }
     }
-    reconcile_ai_outcome(host, mapped)
+    reconcile_ai_outcome(host, mapped).await
 }
 
 /// Asks the LLM for one character's appearance tags (not saved; the player edits and saves).
@@ -2098,12 +2165,12 @@ pub async fn draft_character_appearance_with_config(
     name: String,
     approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<AppearanceDraft>> {
-    let snapshot = host.call(|session| Ok(session.snapshot_player_context(0, 0)))?;
+    let snapshot = host.call_await(|session| Ok(session.snapshot_player_context(0, 0))).await?;
     if !snapshot.loaded {
-        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("ゲームが読み込まれていません。"));
+        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("ゲームが読み込まれていません。")).await;
     }
     let Some(chara) = snapshot.characters.iter().find(|c| c.name == name.trim()) else {
-        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("そのキャラクターは現在の場面にいません。"));
+        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("そのキャラクターは現在の場面にいません。")).await;
     };
     let config = config.await?;
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
@@ -2116,7 +2183,7 @@ pub async fn draft_character_appearance_with_config(
     .to_string();
     let string = json!({"type": "string"});
     let schema = object_schema(&[("tags", string.clone()), ("note_ja", string)]);
-    sync_player_names(host, hub);
+    sync_player_names(host, hub).await;
     let outcome = hub
         .structured(
             &phase_two_request!(
@@ -2140,7 +2207,7 @@ pub async fn draft_character_appearance_with_config(
         note_ja: data["note_ja"].as_str().unwrap_or_default().trim().to_owned(),
         model: data["model"].as_str().unwrap_or_default().to_owned(),
     });
-    reconcile_ai_outcome(host, mapped)
+    reconcile_ai_outcome(host, mapped).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2186,12 +2253,25 @@ pub async fn generate_comfyui_image_with_config(
     approval: RemoteApproval<'_>,
     emit: impl Fn(ComfyProgressEvent) + Send + Sync,
 ) -> SessionResult<AiCallOutcome<ComfyImageResult>> {
-    let (epoch, game_dir, title) = host.call(|session| Ok(session.variant_context()))?;
+    let (epoch, game_dir, title) = host.call_await(|session| Ok(session.variant_context())).await?;
     let variant = variant_folder_name(game_dir.as_deref(), &title);
     let config = config.await?;
     let mut summary_ja = None;
+    let mut bundled = None;
 
     if auto_prompt && req.prompt.trim().is_empty() {
+        match hub.authorize_auto_comfyui(
+            &config,
+            &config.comfyui,
+            &request_id,
+            epoch,
+            instruction.as_deref(),
+            &req,
+            approval,
+        ) {
+            Ok(proof) => bundled = proof,
+            Err(decision) => return reconcile_ai_outcome(host, decision.into_outcome(epoch)).await,
+        }
         emit(ComfyProgressEvent {
             request_id: request_id.clone(),
             stage: "prompting".into(),
@@ -2199,13 +2279,14 @@ pub async fn generate_comfyui_image_with_config(
             epoch,
         });
         let cfg_clone = config.clone();
-        let drafted = generate_scene_prompt_with_config(
+        let drafted = generate_scene_prompt_inner(
             host,
             hub,
             async { Ok(cfg_clone) },
             request_id.clone(),
             instruction,
             approval,
+            bundled,
         )
         .await?;
         let Some(prompt_data) = drafted.data else {
@@ -2236,7 +2317,7 @@ pub async fn generate_comfyui_image_with_config(
         return reconcile_ai_outcome(
             host,
             AiCallOutcome::empty(epoch).fail("画像生成プロンプトが空です。プロンプトを入力するか「プロンプト作成」を使用してください。"),
-        );
+        ).await;
     }
 
     let outcome = hub
@@ -2246,6 +2327,7 @@ pub async fn generate_comfyui_image_with_config(
             epoch,
             &variant,
             approval,
+            bundled,
             req,
             summary_ja,
             |progress| {
@@ -2258,7 +2340,7 @@ pub async fn generate_comfyui_image_with_config(
             },
         )
         .await;
-    reconcile_ai_outcome(host, outcome)
+    reconcile_ai_outcome(host, outcome).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2373,6 +2455,20 @@ pub async fn open_release_page(url: String) -> SessionResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_credentials_become_secrets_but_short_usernames_do_not() {
+        let mut secrets = Vec::new();
+        push_url_credentials(&mut secrets, "https://user:hunter2pw@api.example.com/v1");
+        assert_eq!(secrets, vec!["hunter2pw".to_owned()], "short username skipped, password kept");
+        let mut secrets = Vec::new();
+        push_url_credentials(&mut secrets, " https://ghp_tokenlikeusername@example.com ");
+        assert_eq!(secrets, vec!["ghp_tokenlikeusername".to_owned()]);
+        let mut secrets = Vec::new();
+        push_url_credentials(&mut secrets, "http://localhost:1234/v1");
+        push_url_credentials(&mut secrets, "not a url");
+        assert!(secrets.is_empty());
+    }
 
     #[test]
     fn editor_filter_is_windows_only() {

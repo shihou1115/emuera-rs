@@ -1,6 +1,7 @@
 use std::{fs, io::ErrorKind, path::Path};
 
-use crate::{EmueraError, UseLanguage, decode_era_bytes, encode_era_str};
+use crate::config::encode_config_str;
+use crate::{EmueraError, UseLanguage, decode_era_bytes, split_era_lines};
 
 pub const MAX_GROUP: usize = 10;
 pub const MAX_FKEY: usize = 12;
@@ -34,7 +35,9 @@ impl KeyMacroStore {
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(err.into()),
         };
-        for line in decode_era_bytes(&bytes, lang).lines() {
+        let text = decode_era_bytes(&bytes, lang);
+        for line in split_era_lines(&text) {
+            let line = line.as_str();
             if line.is_empty() || line.starts_with(';') {
                 continue;
             }
@@ -80,7 +83,7 @@ impl KeyMacroStore {
                 text.push_str(&format!("マクロキーF{}:{value}\r\n", key + 1));
             }
         }
-        fs::write(path, encode_era_str(&text, false, lang))?;
+        fs::write(path, encode_config_str(&text, lang))?;
         Ok(())
     }
 
@@ -126,6 +129,7 @@ fn group_index(input: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encode_era_str;
 
     #[test]
     fn defaults_and_missing_file() {
@@ -142,6 +146,23 @@ mod tests {
         store.load_from_file(&path, UseLanguage::Japanese).unwrap();
         assert!(!store.is_changed());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn non_japanese_macro_file_round_trips_japanese_labels() {
+        let path = std::env::current_dir().unwrap().join(format!("macro-korean-{}.txt", std::process::id()));
+        let lang = UseLanguage::Korean;
+        let mut store = KeyMacroStore::new();
+        store.set_group_name(1, "ｸﾞﾙｰﾌﾟ");
+        store.set_macro(2, 1, "ﾃｽﾄ入力");
+        store.save_to_file(&path, lang).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let mut loaded = KeyMacroStore::new();
+        loaded.load_from_file(&path, lang).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(loaded.groups(), store.groups());
+        assert_eq!(loaded.macros_by_group(), store.macros_by_group());
     }
 
     #[test]

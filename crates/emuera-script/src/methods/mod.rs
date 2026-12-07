@@ -287,10 +287,15 @@ pub fn unique_restructure_builtin(
                 || matches!(args[1], Some(Expr::Int(_)));
             if arg0_const && arg1_const {
                 if let Some(Some(Expr::Str(name))) = args.first()
-                    // Private variables (incl. `REF` parameters, whose size comes from the
-                    // bound array) are resolved at run time; EE never folds a reference.
+                    // Private variables (incl. `REF` parameters) and local variables
+                    // (`LOCAL`/`LOCALS`/`ARG`/`ARGS`, whose size can be overridden per
+                    // function by `#LOCALSIZE`/`#LOCALSSIZE`) are resolved at run time.
                     && let Ok(Some(resolved)) = ctx.idents.resolve_variable(name, None, ctx.private_var_defs)
-                    && matches!(resolved, crate::ident::ResolvedVariable::UserPrivate(_))
+                    && matches!(
+                        resolved,
+                        crate::ident::ResolvedVariable::UserPrivate(_)
+                            | crate::ident::ResolvedVariable::Local(_)
+                    )
                 {
                     return Ok(false);
                 }
@@ -398,6 +403,54 @@ pub fn unique_restructure_builtin(
                 }
             }
             Ok(false)
+        }
+        BuiltinMethodId::SumArray
+        | BuiltinMethodId::MaxArray
+        | BuiltinMethodId::MinArray
+        | BuiltinMethodId::InRangeArray => {
+            if let Some(Some(arg0)) = args.first_mut() {
+                let taken = std::mem::replace(arg0, Expr::Null);
+                *arg0 = restructure_var_keeping_var(taken, ctx)?;
+            }
+            for arg in args.iter_mut().skip(1).flatten() {
+                let taken = std::mem::replace(arg, Expr::Null);
+                *arg = restructure(taken, ctx)?;
+            }
+            Ok(false)
+        }
+        BuiltinMethodId::Replace => {
+            if let Some(Some(mode_arg)) = args.get_mut(3) {
+                let taken = std::mem::replace(mode_arg, Expr::Null);
+                *mode_arg = restructure(taken, ctx)?;
+            }
+            let maybe_mode1 = match args.get(3).and_then(Option::as_ref) {
+                None => false,
+                Some(Expr::Int(m)) => *m == 1,
+                Some(_) => true,
+            };
+            let mut all_const = true;
+            for (i, arg) in args.iter_mut().enumerate() {
+                if i == 3 {
+                    if let Some(m) = arg.as_ref()
+                        && !m.is_const_literal()
+                    {
+                        all_const = false;
+                    }
+                    continue;
+                }
+                if let Some(inner) = arg.take() {
+                    let folded = if i == 2 && maybe_mode1 {
+                        restructure_var_keeping_var(inner, ctx)?
+                    } else {
+                        restructure(inner, ctx)?
+                    };
+                    if !folded.is_const_literal() {
+                        all_const = false;
+                    }
+                    *arg = Some(folded);
+                }
+            }
+            Ok(all_const && !maybe_mode1)
         }
         id if matches!(id, BuiltinMethodId::Match | BuiltinMethodId::CMatch | BuiltinMethodId::ArrayMSort | BuiltinMethodId::ArrayMSortEx)
             || ["XML_", "MAP_", "DT_"].iter().any(|prefix| id.canonical_name().starts_with(prefix)) => {

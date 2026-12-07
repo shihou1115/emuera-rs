@@ -141,6 +141,7 @@ pub(super) fn is_link_checked_code(code: FunctionCode) -> bool {
             | FunctionCode::TRYCCALL
             | FunctionCode::TRYCJUMP
             | FunctionCode::CALLF
+            | FunctionCode::TRYCALLF
             | FunctionCode::FUNC
     )
 }
@@ -207,6 +208,7 @@ fn check_label_args(
                 | FunctionCode::TRYCCALLFORM
                 | FunctionCode::TRYCJUMPFORM
                 | FunctionCode::CALLFORMF
+                | FunctionCode::TRYCALLFORMF
                 | FunctionCode::TRYCALLLIST
                 | FunctionCode::TRYJUMPLIST
         ) {

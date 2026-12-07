@@ -1,10 +1,11 @@
-use std::{collections::{HashMap, VecDeque}, sync::{Arc, Mutex}};
+use std::{collections::{HashMap, VecDeque}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}};
 use tokio::sync::{Notify, Semaphore, OwnedSemaphorePermit, watch};
 
 use crate::LlmError;
 
 #[derive(Clone, Debug)]
 pub struct CancelToken {
+    id: u64,
     tx: watch::Sender<CancelState>,
     rx: watch::Receiver<CancelState>,
 }
@@ -24,8 +25,14 @@ impl Default for CancelToken {
 
 impl CancelToken {
     pub fn new() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = watch::channel(CancelState::Pending);
-        Self { tx, rx }
+        Self { id, tx, rx }
+    }
+
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.id == other.id
     }
 
     pub fn cancel(&self) {
@@ -219,7 +226,37 @@ impl RequestRegistry {
         }
     }
 
+    /// Removes `id` unconditionally. Prefer [`Self::remove_token`] when a newer request may have
+    /// replaced an earlier one with the same `id`.
     pub fn remove(&self, id: &str) {
         self.entries.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+
+    /// Removes `id` only if the currently registered token matches `token`, preventing a finished
+    /// superseded request from removing a newer request's cancel token.
+    pub fn remove_token(&self, id: &str, token: &CancelToken) -> bool {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if entries.get(id).is_some_and(|current| current.is_same(token)) {
+            entries.remove(id);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    #[test]
+    fn superseded_request_cannot_remove_its_replacement() {
+        let registry = RequestRegistry::default();
+        let old = registry.register("job");
+        let new = registry.register("job");
+        assert!(!registry.remove_token("job", &old));
+        assert!(registry.cancel("job"));
+        assert!(registry.remove_token("job", &new.clone()));
+        assert!(!registry.cancel("job"));
     }
 }

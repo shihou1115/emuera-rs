@@ -1423,6 +1423,51 @@ test("script LLM wait chip streams live text and its cancel button discards stal
   assert.equal(ctrl.state.quit, false);
 });
 
+function failedCancelHarness() {
+  const pending_async = { request_id: 31, kind: "chat", stream: false };
+  const resolvers = [];
+  const invoke = mockInvoke({
+    resolve_async_llm: () => new Promise((resolve) => resolvers.push(resolve)),
+    cancel_async_llm: async () => { throw new Error("cancel IPC failed"); },
+    get_session_state: snapshot({ epoch: 3, pending_async, pending_input: req() }),
+  });
+  const ctrl = createSessionController({ invoke, timers: fakeTimers() });
+  ctrl.applySnapshot(snapshot({ epoch: 3, pending_async, pending_input: req() }));
+  return { ctrl, invoke, resolvers };
+}
+
+test("failed cancel restart waits for the in-flight resolver before resolving again", async () => {
+  const { ctrl, invoke, resolvers } = failedCancelHarness();
+  await flush();
+  assert.equal(resolvers.length, 1);
+  await ctrl.cancelAsync();
+  await flush();
+  // The restarted work must not race the old `resolve_async_llm` (it would see an empty outcome).
+  assert.equal(invoke.of("resolve_async_llm").length, 1);
+  assert.notEqual(ctrl.state.pending_async, null);
+  resolvers[0]({ ok: false, epoch: 3, cancelled: true });
+  await flush();
+  assert.equal(invoke.of("resolve_async_llm").length, 2);
+  resolvers[1]({ ok: true, epoch: 3, data: batch({ epoch: 4, pending_input: req() }) });
+  await flush();
+  assert.equal(ctrl.state.pending_async, null);
+  assert.equal(ctrl.state.epoch, 4);
+});
+
+test("failed cancel restart applies the old resolver's committed batch without resolving twice", async () => {
+  const { ctrl, invoke, resolvers } = failedCancelHarness();
+  await flush();
+  await ctrl.cancelAsync();
+  await flush();
+  assert.equal(invoke.of("resolve_async_llm").length, 1);
+  resolvers[0]({ ok: true, epoch: 3, data: batch({ epoch: 4, pending_input: req() }) });
+  await flush();
+  assert.equal(invoke.of("resolve_async_llm").length, 1);
+  assert.equal(ctrl.state.pending_async, null);
+  assert.equal(ctrl.state.epoch, 4);
+  assert.equal(ctrl.canInput, true);
+});
+
 test("positioned rows let clicks through to overflowing EM+EE <div> buttons", () => {
   // erablue_resort: <div> の高さが行高を超えて後続の空行に重なる。後続の .line.positioned が
   // div より上に積まれてもクリックを奪わないこと (行は素通し、中身の .btn/.seg のみヒット)。

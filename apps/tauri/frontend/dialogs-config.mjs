@@ -440,7 +440,8 @@ export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUp
   const model = createConfigModel(invoke);
   await model.load();
   const editor = await createEditorSettingsModel(invoke).load();
-  const m = openModal(doc, "コンフィグ", { wide: true });
+  let closed = false;
+  const m = openModal(doc, "コンフィグ", { wide: true, onClose: () => { closed = true; } });
   m.box.classList.add("config-modal");
   const inputs = new Map();
   const rows = new Map(); // key -> { row, reset, locked }
@@ -537,12 +538,26 @@ export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUp
   });
   m.body.append(el(doc, "div", { class: "cfg-toolbar" }, search), tabsUi.root, empty);
 
+  let saving = false;
+  let saveBtn;
+  let saveRebootBtn;
   const act = async (reboot) => {
+    if (saving || closed) return;
+    saving = true;
+    if (saveBtn) saveBtn.disabled = true;
+    if (saveRebootBtn) saveRebootBtn.disabled = true;
     try {
       const snap = await model.save(reboot);
+      if (closed) return;
       m.close();
       onSaved?.(snap, reboot);
-    } catch (e) { onError?.(e); }
+    } catch (e) {
+      if (!closed) onError?.(e);
+    } finally {
+      saving = false;
+      if (saveBtn) saveBtn.disabled = false;
+      if (saveRebootBtn) saveRebootBtn.disabled = false;
+    }
   };
   const resetAll = el(doc, "button", {
     type: "button", id: "cfg-reset-all", class: "ghost", text: "すべて既定値に戻す",
@@ -579,8 +594,8 @@ export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUp
     ...footLeft,
     el(doc, "span", { class: "spacer" }),
     el(doc, "button", { type: "button", id: "cfg-cancel", text: "キャンセル", onclick: m.close }),
-    el(doc, "button", { type: "button", id: "cfg-save", text: "保存 (適用のみ)", onclick: () => act(false) }),
-    el(doc, "button", { type: "button", id: "cfg-save-reboot", class: "primary", text: "保存して再起動", onclick: () => act(true) }),
+    (saveBtn = el(doc, "button", { type: "button", id: "cfg-save", text: "保存 (適用のみ)", onclick: () => act(false) })),
+    (saveRebootBtn = el(doc, "button", { type: "button", id: "cfg-save-reboot", class: "primary", text: "保存して再起動", onclick: () => act(true) })),
   );
   search.focus?.();
   return { model, modal: m, inputs, editor: editorUi };

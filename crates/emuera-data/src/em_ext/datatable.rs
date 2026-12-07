@@ -138,8 +138,14 @@ impl Default for EmDataTable {
 impl EmDataTable {
     /// Creates an empty named table with its built-in ID column.
     pub fn new(name: impl Into<String>) -> Self {
+        let name = name.into();
+        let name = if name.is_empty() {
+            "Table1".to_owned()
+        } else {
+            name
+        };
         Self {
-            name: name.into(),
+            name,
             columns: vec![DtColumnDef {
                 name: "id".to_owned(),
                 col_type: DtColumnType::Int64,
@@ -216,8 +222,16 @@ impl EmDataTable {
         allow_null: bool,
     ) -> Result<bool, DtError> {
         let name = name.into();
+        if name.is_empty() {
+            return Err(DtError::Constraint("column name cannot be empty".to_owned()));
+        }
         if self.column_index(&name).is_ok() {
             return Ok(false);
+        }
+        if !allow_null && !self.rows.is_empty() {
+            return Err(DtError::Constraint(format!(
+                "cannot add non-nullable column {name} to non-empty table"
+            )));
         }
         self.columns.push(DtColumnDef {
             name,
@@ -559,5 +573,87 @@ mod tests {
             Err(DtError::Constraint(_))
         ));
     }
-}
 
+    #[test]
+    fn column_constraints_and_empty_table_name() {
+        let mut table = EmDataTable::new("");
+        assert_eq!(table.name(), "Table1");
+        assert!(matches!(table.add_column("", DtColumnType::Str), Err(DtError::Constraint(_))));
+        assert!(table.add_column_with_nullable("Required", DtColumnType::Int32, false).unwrap());
+        table.set_column_default("Required", DtCell::Int(3)).unwrap();
+        let id = table.add_row(&[]).unwrap();
+        // A NOT NULL column cannot be back-filled with nulls into existing rows.
+        assert!(matches!(
+            table.add_column_with_nullable("Late", DtColumnType::Int32, false),
+            Err(DtError::Constraint(_))
+        ));
+        assert_eq!(table.columns().len(), 2);
+        assert!(table.add_column_with_nullable("LateNullable", DtColumnType::Int32, true).unwrap());
+
+        // An unnamed table still serializes and round-trips under the same (empty) save key.
+        let (schema, data) = table.to_xml_pair();
+        assert!(schema.contains("name=\"Table1\""));
+        let restored = EmDataTable::from_xml_pair("", &schema, &data).unwrap();
+        assert_eq!(restored.columns(), table.columns());
+        assert_eq!(restored.get_cell(id, "Required", true), Ok(&DtCell::Int(3)));
+    }
+
+    #[test]
+    fn xml_import_uses_column_defaults_for_missing_cells_and_explicit_nil_for_null() {
+        let schema = r#"
+            <xs:schema id="NewDataSet" xmlns="" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+              <xs:element name="NewDataSet" msdata:IsDataSet="true" msdata:MainDataTable="T">
+                <xs:complexType><xs:choice minOccurs="0" maxOccurs="unbounded">
+                  <xs:element name="T">
+                    <xs:complexType><xs:sequence>
+                      <xs:element name="ID" type="xs:long" />
+                      <xs:element name="Level" type="xs:int" default="5" minOccurs="0" />
+                    </xs:sequence></xs:complexType>
+                  </xs:element>
+                </xs:choice></xs:complexType>
+              </xs:element>
+            </xs:schema>"#;
+        let data = concat!(
+            "<NewDataSet xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">",
+            "<T><ID>1</ID></T>",
+            "<T><ID>2</ID><Level xsi:nil=\"true\" /></T>",
+            "<T><ID>3</ID><Level>9</Level></T>",
+            "</NewDataSet>"
+        );
+        let table = EmDataTable::from_xml_pair("T", schema, data).unwrap();
+        assert_eq!(table.columns().len(), 2, "upper-case ID is the built-in id column");
+        assert_eq!(table.get_cell(1, "Level", true), Ok(&DtCell::Int(5)));
+        assert_eq!(table.get_cell(2, "Level", true), Ok(&DtCell::Null));
+        assert_eq!(table.get_cell(3, "Level", true), Ok(&DtCell::Int(9)));
+    }
+
+    #[test]
+    fn legacy_empty_name_zero_row_xml_restores_columns() {
+        let schema = |column: &str| format!(r#"
+            <xs:schema id="NewDataSet" xmlns="" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+              <xs:element name="NewDataSet" msdata:IsDataSet="true" msdata:MainDataTable="" msdata:UseCurrentLocale="true">
+                <xs:complexType><xs:choice minOccurs="0" maxOccurs="unbounded">
+                  <xs:element name="">
+                    <xs:complexType><xs:sequence>
+                      <xs:element name="id" type="xs:long" />
+                      <xs:element name="{column}" type="xs:int" minOccurs="0" />
+                    </xs:sequence></xs:complexType>
+                  </xs:element>
+                </xs:choice></xs:complexType>
+              </xs:element>
+            </xs:schema>"#);
+        let table = EmDataTable::from_xml_pair("", &schema("Level"), "<DocumentElement/>").unwrap();
+        assert_eq!(table.columns().len(), 2);
+        assert_eq!(table.columns()[1].name, "Level");
+        assert_eq!(table.row_count(), 0);
+        // A named table never matches an empty-named schema element.
+        assert!(EmDataTable::from_xml_pair("Other", &schema("Level"), "<DocumentElement/>").is_err());
+        // Empty column names are still rejected.
+        assert!(matches!(
+            EmDataTable::from_xml_pair("", &schema(""), "<DocumentElement/>"),
+            Err(DtError::Xml(_))
+        ));
+    }
+}

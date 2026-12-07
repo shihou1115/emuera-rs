@@ -113,7 +113,9 @@ export function applyComfyField(target, key, raw) {
       return true;
     }
     case "cfg": {
-      const n = Number(String(raw).trim());
+      const s = String(raw ?? "").trim();
+      if (s === "") return false;
+      const n = Number(s);
       if (!Number.isFinite(n) || n < 0 || n > 30) return false;
       target.cfg = n;
       return true;
@@ -153,6 +155,10 @@ export function danbooruSection(doc, invoke, subscribe, onError, translateNames)
   useLlm.checked = !!translateNames;
   useLlm.disabled = !translateNames;
   let cancelled = false;
+  let disposed = false;
+  let running = false;
+  let activeUnsub = null;
+  let translateAbort = null;
   const start = el(doc, "button", { type: "button", id: "danbooru-prefetch-btn", text: "遊んでいるバリアントのキャラを一括取得" });
   const cancel = el(doc, "button", { type: "button", id: "danbooru-cancel-btn", text: "中止" });
   const progress = el(doc, "div", { id: "danbooru-progress", class: "danbooru-progress", role: "status" });
@@ -163,17 +169,19 @@ export function danbooruSection(doc, invoke, subscribe, onError, translateNames)
     return `${s.variant}: キャラ ${s.names} 人のうち 対応済み ${s.resolved} / 該当なし ${s.unresolved} / 未検索 ${Math.max(0, s.names - s.resolved - s.unresolved)}・英訳済み ${s.translated ?? 0}（辞書のキャラ ${s.cached_characters} 件）`;
   };
   const refresh = async () => {
+    if (disposed) return;
     try {
       const s = await invoke("danbooru_dict_summary", {});
+      if (disposed) return;
       summary.textContent = describe(s);
       start.disabled = !s?.loaded || !s.names || s.running;
       cancel.disabled = !s?.running;
     } catch (e) {
-      summary.textContent = String(e?.message ?? e);
+      if (!disposed) summary.textContent = String(e?.message ?? e);
     }
   };
   const show = (p) => {
-    if (!p) return;
+    if (!p || disposed) return;
     const counts = `対応 ${p.resolved} / 該当なし ${p.unresolved} / スキップ ${p.skipped}${p.errors ? ` / エラー ${p.errors}` : ""}`;
     if (p.finished) {
       const head = p.cancelled ? "中止しました" : p.errors && p.done < p.total ? "通信エラーが続いたため止めました" : "完了しました";
@@ -183,58 +191,84 @@ export function danbooruSection(doc, invoke, subscribe, onError, translateNames)
     }
   };
   // LLM translation in batches; stops on failure (the Danbooru search still runs with the Japanese names).
-  const translateAll = async () => {
+  const translateAll = async (signal) => {
     let done = 0;
+    let prevRemaining = Infinity;
     for (;;) {
-      if (cancelled) return "英訳を中止しました";
+      if (cancelled || disposed) return "英訳を中止しました";
       progress.textContent = `LLM で名前を英訳中…（${done} 人済み）`;
-      const result = await translateNames({ names: null, retranslate: false });
+      const result = await translateNames({ names: null, retranslate: false }, { signal });
+      if (cancelled || disposed) return "英訳を中止しました";
       if (!result?.ok) {
         return `英訳できませんでした（${result?.error ?? (result?.needs_confirmation || result?.blocked_remote ? "外部送信が許可されていません" : "不明なエラー")}）。日本語名だけで検索します`;
       }
-      done += result.data?.translated?.length ?? 0;
-      if (!result.data?.remaining) return "";
+      const batchCount = result.data?.translated?.length ?? 0;
+      const remaining = Number(result.data?.remaining ?? 0);
+      done += batchCount;
+      if (!remaining) return "";
+      if (batchCount === 0 && remaining >= prevRemaining) {
+        return "一部の名前を英訳できませんでした。日本語名とあわせて検索します";
+      }
+      prevRemaining = remaining;
     }
   };
   start.addEventListener("click", async () => {
+    if (running || disposed) return;
+    running = true;
     start.disabled = true;
     cancel.disabled = false;
     cancelled = false;
     progress.textContent = "開始しています…";
     let translateNote = "";
     if (useLlm.checked && translateNames) {
+      translateAbort = new AbortController();
       try {
-        translateNote = await translateAll();
+        translateNote = await translateAll(translateAbort.signal);
       } catch (e) {
         translateNote = `英訳できませんでした（${String(e?.message ?? e)}）。日本語名だけで検索します`;
+      } finally {
+        translateAbort = null;
       }
-      if (cancelled) {
-        progress.textContent = translateNote;
-        cancel.disabled = true;
-        await refresh();
+      if (cancelled || disposed) {
+        if (!disposed) {
+          progress.textContent = translateNote;
+          cancel.disabled = true;
+        }
+        running = false;
+        if (!disposed) await refresh();
         return;
       }
     }
-    const unsubscribe = subscribe?.(show);
+    activeUnsub = subscribe?.(show) ?? null;
     try {
-      show(await invoke("danbooru_prefetch_start", { retry_unresolved: retry.checked }));
-      if (translateNote) progress.textContent += ` — ${translateNote}`;
+      const res = await invoke("danbooru_prefetch_start", { retry_unresolved: retry.checked });
+      if (!disposed) {
+        show(res);
+        if (translateNote) progress.textContent += ` — ${translateNote}`;
+      }
     } catch (e) {
-      progress.textContent = String(e?.message ?? e);
-      onError?.(e);
+      if (!disposed) {
+        progress.textContent = String(e?.message ?? e);
+        onError?.(e);
+      }
     } finally {
-      unsubscribe?.();
-      cancel.disabled = true;
-      await refresh();
+      activeUnsub?.();
+      activeUnsub = null;
+      running = false;
+      if (!disposed) {
+        cancel.disabled = true;
+        await refresh();
+      }
     }
   });
   cancel.addEventListener("click", async () => {
     cancel.disabled = true;
     cancelled = true;
+    translateAbort?.abort();
     try { await invoke("danbooru_prefetch_cancel", {}); } catch (e) { onError?.(e); }
   });
   refresh();
-  return el(doc, "div", { class: "llm-danbooru" },
+  const root = el(doc, "div", { class: "llm-danbooru" },
     el(doc, "div", { class: "cfg-row" },
       el(doc, "div", { class: "cfg-text" },
         el(doc, "span", { class: "cfg-label", text: "Danbooru 外見辞書" }),
@@ -247,6 +281,16 @@ export function danbooruSection(doc, invoke, subscribe, onError, translateNames)
     el(doc, "div", { class: "row" }, start, cancel),
     progress,
   );
+  root.dispose = () => {
+    disposed = true;
+    cancelled = true;
+    translateAbort?.abort();
+    translateAbort = null;
+    activeUnsub?.();
+    activeUnsub = null;
+    if (running) invoke("danbooru_prefetch_cancel", {}).catch(() => {});
+  };
+  return root;
 }
 
 export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, onError, translateNames, setBusy }) {
@@ -448,7 +492,7 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
   const bindComfy = (input, key, read = () => input.value) => {
     const evt = input.type === "checkbox" || input.tagName === "SELECT" ? "change" : "input";
     input.addEventListener(evt, () => {
-      input.classList.toggle("invalid", !model.setComfyField(key, read()));
+      input.classList.toggle("invalid", Boolean(input.validity?.badInput) || !model.setComfyField(key, read()));
     });
   };
   bindComfy(comfyEnabledIn, "enabled", () => comfyEnabledIn.checked);
@@ -705,13 +749,15 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
       el(doc, "div", { class: "cfg-control" }, comfyWorkflowIn)),
     el(doc, "div", { class: "row" }, comfyTestBtn),
     comfyResultBox,
-    danbooruSection(doc, invoke, subscribeDanbooru, onError, translateNames),
   );
+  const danbooruEl = danbooruSection(doc, invoke, subscribeDanbooru, onError, translateNames);
+  element.appendChild(danbooruEl);
 
   return {
     element,
     sync: syncComfy,
     tracked: comfyTracked,
+    dispose: () => danbooruEl.dispose?.(),
     setBusy: (on) => {
       comfyFetchBtn.disabled = on;
       comfyTestBtn.disabled = on;

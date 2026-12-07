@@ -119,7 +119,9 @@ function entryFiles(doc, entry, onOpenLocation) {
  */
 export async function showPatchHistoryDialog({ doc, invoke, getEpoch, onReload, onOpenLocation, onClose, notify } = {}) {
   const model = createPatchHistoryModel({ invoke, getEpoch });
-  const m = openModal(doc, "パッチ適用履歴", { wide: true, onClose });
+  let closed = false;
+  let reloadSeq = 0;
+  const m = openModal(doc, "パッチ適用履歴", { wide: true, onClose: () => { closed = true; onClose?.(); } });
   m.box.classList.add("patch-history-modal");
   const status = el(doc, "p", { class: "patch-history-status", role: "status" });
   const toolbar = el(doc, "div", { class: "patch-history-toolbar" });
@@ -143,12 +145,14 @@ export async function showPatchHistoryDialog({ doc, invoke, getEpoch, onReload, 
   };
 
   const undo = async (entryId) => {
-    if (busy) return;
+    if (busy || closed) return;
     busy = true;
+    reloadSeq++;
     status.textContent = "元に戻しています…";
     status.classList.remove("error");
     try {
       const result = await model.undo(entryId);
+      if (closed) return;
       if (result) {
         render();
         status.textContent = "元に戻しました";
@@ -195,8 +199,11 @@ export async function showPatchHistoryDialog({ doc, invoke, getEpoch, onReload, 
   }
 
   async function reload() {
+    if (closed || busy) return model;
+    const seq = ++reloadSeq;
     status.textContent = "読み込み中…";
     await model.refresh();
+    if (closed || seq !== reloadSeq) return model;
     render();
     return model;
   }

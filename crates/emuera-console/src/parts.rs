@@ -142,20 +142,20 @@ pub struct ImagePart {
 
 impl ImagePart {
     fn alt(res: &str, resb: Option<&str>, rh: i32, rw: i32, ry: i32) -> String {
-        let mut s = format!("<img src='{res}");
+        let mut s = format!("<img src='{}'", crate::html::escape(res));
         if let Some(b) = resb {
-            s.push_str(&format!("' srcb='{b}"));
+            s.push_str(&format!(" srcb='{}'", crate::html::escape(b)));
         }
         if rh != 0 {
-            s.push_str(&format!("' height='{rh}"));
+            s.push_str(&format!(" height='{rh}'"));
         }
         if rw != 0 {
-            s.push_str(&format!("' width='{rw}"));
+            s.push_str(&format!(" width='{rw}'"));
         }
         if ry != 0 {
-            s.push_str(&format!("' ypos='{ry}"));
+            s.push_str(&format!(" ypos='{ry}'"));
         }
-        s.push_str("'>");
+        s.push('>');
         s
     }
 
@@ -343,7 +343,7 @@ impl ShapePart {
         let ty = shape_type.to_lowercase();
         let color_changed = color_changed || color != cfg.fore_color;
         let list: Vec<String> = params.iter().map(ToString::to_string).collect();
-        let mut alt = format!("<shape type='{ty}' param='{}'", list.join(", "));
+        let mut alt = format!("<shape type='{}' param='{}'", crate::html::escape(&ty), list.join(", "));
         if color_changed {
             alt.push_str(&format!(" color='{}'", color_to_html_string(color)));
         }
@@ -664,8 +664,10 @@ impl DisplayButton {
     }
 
     pub fn lock_point_x(&mut self, rel_px: i32, cfg: &ConsoleConfig) {
-        self.point_x = rel_px * cfg.font_size / 100;
-        self.x_subpixel = (rel_px as f32 * cfg.font_size as f32 / 100.0) - self.point_x as f32;
+        let px = (i64::from(rel_px) * i64::from(cfg.font_size) / 100)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        self.point_x = px;
+        self.x_subpixel = (f64::from(rel_px) * f64::from(cfg.font_size) / 100.0 - f64::from(px)) as f32;
         self.point_x_locked = true;
         self.relative_point_x = rel_px;
     }

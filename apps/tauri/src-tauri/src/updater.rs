@@ -411,16 +411,20 @@ pub fn validate_release_page_url(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("リリース URL が不正です。".to_owned());
     }
-    let expected_prefix = format!("{GITHUB_REPO_URL}/");
-    if !trimmed.starts_with(&expected_prefix) && trimmed != GITHUB_REPO_URL {
-        return Err("許可されていないリリース URL です。".to_owned());
-    }
     let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("リリース URL が不正です: {e}"))?;
     if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
         || !parsed
             .host_str()
             .is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
     {
+        return Err("許可されていないリリース URL です。".to_owned());
+    }
+    let normalized = parsed.as_str();
+    let expected_prefix = format!("{GITHUB_REPO_URL}/");
+    if !normalized.starts_with(&expected_prefix) && normalized != GITHUB_REPO_URL {
         return Err("許可されていないリリース URL です。".to_owned());
     }
     Ok(parsed.into())
@@ -429,9 +433,17 @@ pub fn validate_release_page_url(raw: &str) -> Result<String, String> {
 pub fn open_release_page_in_browser(url: &str) -> Result<(), String> {
     let validated = validate_release_page_url(url)?;
     #[cfg(target_os = "windows")]
-    let spawn_res = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", &validated])
-        .spawn();
+    let spawn_res = {
+        let system_root = std::env::var_os("SystemRoot")
+            .or_else(|| std::env::var_os("WINDIR"))
+            .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+        let rundll32 = PathBuf::from(system_root)
+            .join("System32")
+            .join("rundll32.exe");
+        std::process::Command::new(rundll32)
+            .args(["url.dll,FileProtocolHandler", &validated])
+            .spawn()
+    };
     #[cfg(target_os = "macos")]
     let spawn_res = std::process::Command::new("open").arg(&validated).spawn();
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
@@ -1245,6 +1257,14 @@ pub async fn apply_update_with(
 
     let zip_bytes =
         fs::read(&zip_path).map_err(|e| format!("一時アーカイブの読み込みに失敗しました: {e}"))?;
+    let reread_sha256 = format!("{:x}", Sha256::digest(&zip_bytes));
+    if reread_sha256 != verified.expected_sha256 {
+        state.store_verified(None);
+        return Err(format!(
+            "一時アーカイブの再検証で SHA-256 チェックサムが一致しません (期待: {}, 実際: {reread_sha256})。",
+            verified.expected_sha256
+        ));
+    }
     let planned = extract_release_zip(&zip_bytes)
         .and_then(|files| plan_replacements(exe_path, files))
         .inspect_err(|_| state.store_verified(None))?;
@@ -1588,6 +1608,12 @@ mod tests {
         assert!(validate_release_page_url("https://github.com/shihou1115/emuera-rs/releases/tag/v0.1.5").is_ok());
         assert!(validate_release_page_url("https://github.com/other/repo/releases").is_err());
         assert!(validate_release_page_url("https://github.com/shihou1115/emuera-rs/releases bad").is_err());
+        // Checked after URL normalization: dot segments, ports and userinfo cannot escape the repo.
+        assert!(validate_release_page_url("https://github.com/shihou1115/emuera-rs/../../evil/repo").is_err());
+        assert!(validate_release_page_url("https://github.com:8443/shihou1115/emuera-rs/releases").is_err());
+        assert!(validate_release_page_url("https://x:y@github.com/shihou1115/emuera-rs/releases").is_err());
+        assert!(validate_release_page_url("https://github.com/shihou1115/emuera-rs-evil/releases").is_err());
+        assert!(validate_release_page_url("https://github.com/shihou1115/emuera-rs").is_ok());
     }
 
     #[test]

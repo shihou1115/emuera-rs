@@ -766,6 +766,20 @@ fn count_recognized_keys(text: &str, allow_comma: bool) -> usize {
         .count()
 }
 
+/// Encodes a config-style text file (`emuera.config`, `debug.config`, `macro.txt`). Japanese keeps the
+/// Shift_JIS bytes Emuera writes; other languages use UTF-8 with a BOM so the Japanese keys survive a
+/// round trip instead of being replaced by `?` in EUC-KR/GBK/Big5 (the BOM is honoured by both loaders).
+pub(crate) fn encode_config_str(text: &str, lang: UseLanguage) -> Vec<u8> {
+    if lang == UseLanguage::Japanese {
+        encode_era_str(text, false, lang)
+    } else {
+        let mut bytes = Vec::with_capacity(3 + text.len());
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        bytes.extend_from_slice(text.as_bytes());
+        bytes
+    }
+}
+
 fn decode_config_bytes(bytes: &[u8], default_lang: UseLanguage, allow_comma: bool) -> String {
     if has_unicode_bom(bytes) {
         return decode_era_bytes(bytes, default_lang);
@@ -856,7 +870,7 @@ impl DebugConfig {
             out.push_str(&val);
             out.push_str("\r\n");
         }
-        std::fs::write(path, encode_era_str(&out, false, lang))?;
+        std::fs::write(path, encode_config_str(&out, lang))?;
         Ok(())
     }
 }
@@ -1394,7 +1408,7 @@ impl Config {
         } else {
             0
         };
-        self.drawable_width = self.window_x - self.drawing_param_shape_position_shift;
+        self.drawable_width = self.window_x.saturating_sub(self.drawing_param_shape_position_shift);
     }
 
     fn try_apply_main_value(
@@ -1667,7 +1681,7 @@ impl Config {
             out.push_str(&val);
             out.push_str("\r\n");
         }
-        std::fs::write(path, encode_era_str(&out, false, self.use_language))?;
+        std::fs::write(path, encode_config_str(&out, self.use_language))?;
         Ok(())
     }
 
@@ -1967,6 +1981,39 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("emuera_cfg_test_{name}_{nanos}"));
         std::fs::create_dir_all(dir.join("csv")).unwrap();
         dir
+    }
+
+    #[test]
+    fn non_japanese_config_saves_as_utf8_bom_and_round_trips_japanese_text() {
+        let dir = make_temp_dir("korean_save");
+        let path = dir.join("emuera.config");
+        let mut diag = DiagnosticSink::new(0, false);
+        for lang in [UseLanguage::Korean, UseLanguage::ChineseHans, UseLanguage::ChineseHant] {
+            let mut config = Config {
+                use_language: lang,
+                ..Config::default()
+            };
+            // Half-width katakana is unmappable in EUC-KR / GBK / Big5 and used to become `?`.
+            config.text_editor = "ﾒﾓ帳込み.exe".to_string();
+            config.save_to_file(&path).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "{lang:?}");
+            assert!(!bytes.contains(&b'?'), "{lang:?}");
+            let mut reloaded = Config {
+                use_language: lang,
+                ..Config::default()
+            };
+            reloaded.load_file(&path, false, false, &mut diag).unwrap();
+            assert_eq!(reloaded.text_editor, config.text_editor, "{lang:?}");
+            assert_eq!(reloaded.use_language, lang);
+        }
+        // Japanese keeps writing Shift_JIS without a BOM, as Emuera does.
+        Config::default().save_to_file(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert!(std::str::from_utf8(&bytes).is_err());
+        assert!(diag.warnings().is_empty(), "{:?}", diag.warnings());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

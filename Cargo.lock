@@ -813,7 +813,7 @@ checksum = "4ef6b89e5b37196644d8796de5268852ff179b44e96276cf4290264843743bb7"
 
 [[package]]
 name = "emuera-cli"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "emuera-content",
  "emuera-core",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "emuera-console"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "emuera-core",
  "serde",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "emuera-content"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "ab_glyph",
  "emuera-core",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "emuera-core"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "encoding_rs",
  "serde",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "emuera-data"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bitflags 2.13.2",
  "emuera-core",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "emuera-llm"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "reqwest",
  "serde",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "emuera-runtime"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "chrono",
  "emuera-console",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "emuera-script"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bitflags 2.13.2",
  "chrono",
@@ -921,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "emuera-tauri"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "crc32fast",
  "emuera-console",

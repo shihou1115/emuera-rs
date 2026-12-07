@@ -296,42 +296,63 @@ export function createComfyPanel({
     bar.className = "ai-image-danbooru-bar";
     bar.append(go, translate, none);
     panel.append(query, bar, note, results);
+    let searchSeq = 0;
+    let pickSeq = 0;
     const pick = (tag) => guarded(async () => {
+      const seq = ++pickSeq;
       status.textContent = tag ? "外見タグを取得中…" : "";
-      const picked = await invoke("danbooru_pick", { name: chara.name, tag });
-      onPick(picked);
-      status.textContent = tag
-        ? `Danbooru: ${picked.tag} を登録しました${picked.cached ? "（辞書から）" : ""}。保存しなくても次のプロンプトから使われます`
-        : "該当なしとして記録しました";
-      panel.hidden = true;
+      try {
+        const picked = await invoke("danbooru_pick", { name: chara.name, tag });
+        if (seq !== pickSeq) return;
+        onPick(picked);
+        status.textContent = tag
+          ? `Danbooru: ${picked.tag} を登録しました${picked.cached ? "（辞書から）" : ""}。保存しなくても次のプロンプトから使われます`
+          : "該当なしとして記録しました";
+        panel.hidden = true;
+      } catch (e) {
+        if (seq === pickSeq) status.textContent = `取得に失敗しました: ${e?.message ?? e}`;
+        throw e;
+      }
     });
     // Searches each query in turn and lists the character tags found, without duplicates.
-    const searchAll = async (queries) => {
+    const searchAll = async (queries, seq) => {
       results.replaceChildren(appendAiText(doc, doc.createElement("div"), "span", "検索中…"));
       const found = [];
       for (const q of queries) {
+        if (seq !== searchSeq) return null;
         for (const c of (await invoke("danbooru_search", { query: q })) ?? []) {
+          if (seq !== searchSeq) return null;
           if (!found.some((f) => f.tag === c.tag)) found.push(c);
         }
       }
       return found;
     };
     const run = (queries = [query.value]) => guarded(async () => {
-      const found = await searchAll(queries);
-      if (!found?.length) {
-        results.replaceChildren(appendAiText(doc, doc.createElement("div"), "span",
-          "キャラクタータグが見つかりません。読み方やローマ字（例: yakumo ran）でも試せます。"));
-        return;
+      const seq = ++searchSeq;
+      try {
+        const found = await searchAll(queries, seq);
+        if (seq !== searchSeq || found === null) return;
+        if (!found?.length) {
+          results.replaceChildren(appendAiText(doc, doc.createElement("div"), "span",
+            "キャラクタータグが見つかりません。読み方やローマ字（例: yakumo ran）でも試せます。"));
+          return;
+        }
+        results.replaceChildren(...found.slice(0, 12).map((c) => {
+          const button = doc.createElement("button");
+          button.type = "button";
+          button.className = "ai-image-danbooru-candidate";
+          const matched = c.matched_name ? ` ← ${c.matched_name}` : "";
+          button.textContent = `${c.label}（投稿 ${c.post_count} 件）${matched}`;
+          button.addEventListener("click", () => pick(c.tag));
+          return button;
+        }));
+      } catch (e) {
+        if (seq === searchSeq) {
+          results.replaceChildren(appendAiText(doc, doc.createElement("div"), "span",
+            `検索に失敗しました: ${e?.message ?? e}`));
+        }
+        throw e;
       }
-      results.replaceChildren(...found.slice(0, 12).map((c) => {
-        const button = doc.createElement("button");
-        button.type = "button";
-        button.className = "ai-image-danbooru-candidate";
-        const matched = c.matched_name ? ` ← ${c.matched_name}` : "";
-        button.textContent = `${c.label}（投稿 ${c.post_count} 件）${matched}`;
-        button.addEventListener("click", () => pick(c.tag));
-        return button;
-      }));
     });
     go.addEventListener("click", () => run());
     query.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); run(); } });
