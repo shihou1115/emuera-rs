@@ -8,14 +8,42 @@
 
 - **Windows（このリポジトリから起動する場合）**: リポジトリ直下の **`launch.bat`** をダブルクリックして起動します。初回実行時は自動でリリースビルド（`cargo build --release -p emuera-tauri`、Rust が必要）を作成してから GUI が開きます。ゲームフォルダ（`CSV/` と `ERB/` があるフォルダ）を `launch.bat` にドラッグ＆ドロップするか、`launch.bat <game_dir>` で直接開くこともできます。デバッグモード（`--debug`）で起動する場合は `launch-debug.bat` を使ってください。
 - **Windows（ビルド済みの配布版を使う場合）**: [GitHub Releases](https://github.com/shihou1115/emuera-rs/releases) から `emuera-rs-v*-windows-x64.zip` をダウンロードして展開し、`emuera-rs.exe` をダブルクリックしてゲームフォルダを選択します（WebView2 ランタイムが必要。Windows 10/11 では通常標準搭載）。
-- **Linux**: 必要なパッケージをインストールしたうえで `./launch.sh [game_dir]` を実行します（下の [Linux](#linux) を参照）。
+  - Windows 版の実行ファイルは **コード署名されていない** ため、初回起動時に Microsoft Defender SmartScreen の「Windows によって PC が保護されました」が表示されることがあります。ZIP をこのリポジトリの Releases ページから入手したことを確認し（SHA-256 は同ページの `SHA256SUMS.txt` に記載）、**「詳細情報」→「実行」** を選んでください。
+- **Linux（ビルド済みの配布版を使う場合）**: [GitHub Releases](https://github.com/shihou1115/emuera-rs/releases) から `emuera-rs-v*-linux-x64.tar.gz` をダウンロードして展開し、`./emuera-rs [game_dir]` を実行します（WebKitGTK 4.1 と GTK 3 が必要）。
+- **Linux（このリポジトリから起動する場合）**: 必要なパッケージをインストールしたうえで `./launch.sh [game_dir]` を実行します（下の [Linux](#linux) を参照）。
 - **同梱デモを遊ぶ**: v0.1.7 以降のリリース版には LLM 連携デモバリアント **「喫茶ひだまり」** が `examples/llm-demo/` として同梱されています。ランチャーの **「デモを遊ぶ（喫茶ひだまり）」** ボタンから開けます（このリポジトリから起動する場合は `examples/llm-demo` をゲームフォルダとして開きます）。LLM 未接続でも通常の会話・メニューが遊べます（場面挿絵 `[112]` は ComfyUI 無効時に設定案内と基本プロンプト例を表示）。詳しくは [`examples/llm-demo/README.md`](examples/llm-demo/README.md) を参照してください。
+
+## 主な機能
+
+v0.1.8 時点の機能です（v0.1.9 の追加分は明記しています）。
+
+- **ランチャー**: 最近遊んだゲームの一覧と、同梱デモをワンクリックで開くボタン。ゲームフォルダはウィンドウへのドラッグ＆ドロップでも開けます。
+- **診断**: 「警告・エラー」一覧はオフライン静的解析（LLM 不要）を行い、クイック修正の件数バッジ表示と「クイック修正ありのみ」の絞り込みができます。
+- **パッチ適用**: 差分をプレビューしてから `.erb` / `.erh` / `.csv` に適用し、元に戻したり適用履歴を確認したりできます。文字コードと改行コードは保持されます。
+- **外部エディタ連携**: `file:line` をクリックすると、プリセット（OS 既定 / VS Code / Cursor / サクラエディタ）または独自のコマンドテンプレートでエディタを開きます。v0.1.9 ではエディタの実行ファイルをファイル選択で指定できるようになります。
+- **差分 ERB ホットリロード**: 関数本体だけの変更なら、実行中の状態を保ったまま差し替えます。それ以外はゲームを再起動し、理由を表示します。
+- **ウィンドウ状態の保存**: 位置・サイズ・ズームを記憶し、接続中のモニター内へ収めて復元します。
+- **診断レポート**（v0.1.9 で追加予定）: 秘密情報や個人のパスを伏せた不具合報告用レポートを出力します。
+- **アップデート**: 手動の「更新を確認」と SHA-256 検証（[アップデート](#アップデート) を参照）。
+
+## アップデート
+
+更新の確認は「更新を確認」を押したときだけ行います（バックグラウンドでのダウンロードはしません）。
+
+- **Windows x64**: アプリがリリースの `.zip` をダウンロードし、SHA-256 を検証して自身を置き換えられます。
+- **Linux x64**（v0.1.9 以降）: 最新の `.tar.gz` とその SHA-256 を検出し、Releases ページへ案内します。ダウンロードと展開は手動です（ワンクリックの自己置換は Windows のみ）。
+- **v0.1.6 以前**: v0.1.7 で配布バイナリ名が変わったため、一度だけ手動で最新版をダウンロードしてください。
+
+## 互換性と安定性
+
+- 対応している Emuera / EM+EE の機能と既知の制限: [v0.2.0 互換性マトリクス](https://github.com/shihou1115/emuera-rs/blob/master/docs/EM_EE_COMPAT_PLAN.md#v020-stable-compatibility-matrix--known-limitations)
+- v0.2.0 Stable 公開前の確認項目: [安定版チェックリスト](https://github.com/shihou1115/emuera-rs/blob/master/docs/STABILITY_CHECKLIST_V0_2_0.md)
 
 ## アーキテクチャ概要
 
 元の C# WinForms 実装では `GlobalStatic` シングルトンへの強い依存や、スクリプト実行と Windows Forms UI の密結合がありました。`emuera-rs` ではヘッドレスエンジンを明確な責務を持つモジュラーなワークスペースクレートへ分離し、明示的な所有権・依存性注入・`serde` シリアライズ可能な状態／イベント型を採用することで、CLI による検証・テストと **Tauri 2**（WebView2/WebKitGTK HTML）デスクトップフロントエンドの両方を支える設計にしています。
 
-- C# から Rust へのモジュール対応表・VM 設計・段階的ロードマップは [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)（英語）を参照してください。
+- クレート構成・C# から Rust へのモジュール対応表・VM 設計・Tauri アプリの構成は [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)（英語）を参照してください。
 - LLM 接続設定・AI アシスト機能・デバッグ AI ツール・ERB `#LLM_ENABLE` スクリプト連携の詳細は [`docs/LLM_GUIDE.md`](docs/LLM_GUIDE.md) を参照してください。
 - 実験的な ComfyUI 画像生成連携（モデル系統別の自動プリセット・カスタムワークフロー・AI アシスト「挿絵」タブ・ERB `LLM_IMAGE`・一時画像保存）の How-To ガイドは [`docs/COMFYUI_GUIDE.md`](docs/COMFYUI_GUIDE.md) を参照してください。
 
@@ -29,7 +57,7 @@
 - `crates/emuera-runtime`: ステップ／イールド型 VM（`Process`、`SystemStateCode`）、命令・キャラ操作、デバッグコマンド、従来テキスト＆バイナリセーブ／ロード、非同期 ERB `LLM_*` 状態・記憶管理。
 - `crates/emuera-llm`: OpenAI 互換 HTTP LLM クライアント（チャット・ストリーミング・埋め込み・構造化出力）、送信ポリシー＆リクエストスケジューラ、ComfyUI ワークフロー／画像生成クライアント、Danbooru タグ／プロンプト補助。
 - `crates/emuera-cli`: ヘッドレス CLI ツール（`inspect`、`check`、`eval`、`run`、`ai-playtest`、`replay`、`bench`）。
-- `apps/tauri/src-tauri`（フロントエンド: `apps/tauri/frontend`）: Tauri 2 デスクトップ GUI（WebView2/WebKitGTK HTML コンソール、ネイティブメニュー、IPC セッション管理、AI アシスト／ComfyUI 連携、ストーリーしおり用サイドカー保存、Windows 自己アップデータ）。
+- `apps/tauri/src-tauri`（フロントエンド: `apps/tauri/frontend`）: Tauri 2 デスクトップ GUI（WebView2/WebKitGTK HTML コンソール、ネイティブメニュー、IPC セッション管理、AI アシスト／ComfyUI 連携、診断とパッチ適用、ストーリーしおり用サイドカー保存、更新確認と Windows 自己アップデータ）。
 
 ## 表示言語（インターフェース言語）
 
@@ -59,4 +87,4 @@ cargo test --workspace
 ./launch.sh --debug [game_dir]   # --debug 付きデバッグビルドを起動（launch-debug.bat 相当）
 ```
 
-Windows と同様、ゲームフォルダやファイル名は大文字・小文字を区別せず探索されます（`CSV/` と `csv/` など）。`GDRAWTEXT` で日本語を描画するには日本語フォント（例: `fonts-noto-cjk` や `fonts-ipafont`）をインストールしてください。なお、自己アップデート機能は Windows 専用のため、Linux ではソースコードから更新してください。
+Windows と同様、ゲームフォルダやファイル名は大文字・小文字を区別せず探索されます（`CSV/` と `csv/` など）。`GDRAWTEXT` で日本語を描画するには日本語フォント（例: `fonts-noto-cjk` や `fonts-ipafont`）をインストールしてください。アプリ内での自己置換は Windows 専用です。ビルド済み配布版は Releases から新しい `.tar.gz` をダウンロードし（[アップデート](#アップデート) を参照）、ソースから使う場合は pull して再ビルドしてください。
