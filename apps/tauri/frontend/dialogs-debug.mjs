@@ -108,10 +108,17 @@ export function createClipboardModel(invoke, writeClipboard) {
 
 export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard, uiLang, getEpoch }) {
   const model = createDebugModel(invoke);
+  let closed = false;
+  let summaryRead = 0;
+  const explainAborts = new Map();
   const m = openModal(doc, "デバッグウィンドウ", { wide: true, onClose: () => {
+    closed = true;
     watchAi.cancel();
     traceAi.cancel();
+    for (const abort of explainAborts.values()) abort.abort();
+    explainAborts.clear();
     traceRead++;
+    summaryRead++;
   } });
   const requestAi = invokeAi ?? (async (command, args) => {
     const result = await invoke(command, { ...args, request_id: nextRequestId(command), allow_remote: false });
@@ -229,29 +236,42 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard
   const summaryRows = el(doc, "ul", { class: "ai-details warning-summary", role: "status" });
   const summaryStatus = el(doc, "p", { class: "warning-summary-status", role: "status" });
   const explainGroup = (group, out) => guard(async () => {
+    if (closed) return;
+    explainAborts.get(out)?.abort();
+    const abort = new AbortController();
+    explainAborts.set(out, abort);
     out.replaceChildren(el(doc, "p", { text: "AI 解説を取得中…" }));
-    // The group's positions ("file:line") become the primary position and the related diagnostics.
-    const positions = (group.positions ?? []).map(parsePosition).filter(Boolean);
-    const related = positions.slice(1, MAX_RELATED + 1).map((position) => ({ message: group.sample, position }));
-    const result = await requestAi("explain_diagnostic", {
-      level: group.level, message: group.sample, position: positions[0] ?? null, ui_lang: language(),
-      ...(related.length ? { related } : {}),
-    });
-    if (!result?.ok) {
-      out.replaceChildren(el(doc, "p", { text: result?.error_detail ? uiMessageText(result.error_detail.message) : (result?.error ?? "AI 解説に失敗しました") }));
-      return;
+    try {
+      // The group's positions ("file:line") become the primary position and the related diagnostics.
+      const positions = (group.positions ?? []).map(parsePosition).filter(Boolean);
+      const related = positions.slice(1, MAX_RELATED + 1).map((position) => ({ message: group.sample, position }));
+      const result = await requestAi("explain_diagnostic", {
+        level: group.level, message: group.sample, position: positions[0] ?? null, ui_lang: language(),
+        ...(related.length ? { related } : {}),
+      }, { signal: abort.signal });
+      if (abort.signal.aborted || closed) return;
+      if (!result?.ok) {
+        out.replaceChildren(el(doc, "p", { text: result?.error_detail ? uiMessageText(result.error_detail.message) : (result?.error ?? "AI 解説に失敗しました") }));
+        return;
+      }
+      const { nodes, patch } = renderExplanation(doc, result.data, { preClass: "logbox" });
+      const copy = el(doc, "button", { type: "button", text: "パッチをコピー", disabled: !patch,
+        onclick: guard(async () => { await copyText(patch); summaryStatus.textContent = "パッチをコピーしました"; }) });
+      const apply = hasApplicableEdits(result.data) ? createPatchControls(doc, {
+        invoke, getEpoch: sessionEpoch, edits: explanationPatchEdits(result.data), origin: "llm_explanation",
+        label: group.sample, notify: (text) => { summaryStatus.textContent = text; },
+      }).root : null;
+      out.replaceChildren(...nodes, copy, ...(apply ? [apply] : []));
+    } finally {
+      if (explainAborts.get(out) === abort) explainAborts.delete(out);
     }
-    const { nodes, patch } = renderExplanation(doc, result.data, { preClass: "logbox" });
-    const copy = el(doc, "button", { type: "button", text: "パッチをコピー", disabled: !patch,
-      onclick: guard(async () => { await copyText(patch); summaryStatus.textContent = "パッチをコピーしました"; }) });
-    const apply = hasApplicableEdits(result.data) ? createPatchControls(doc, {
-      invoke, getEpoch: sessionEpoch, edits: explanationPatchEdits(result.data), origin: "llm_explanation",
-      label: group.sample, notify: (text) => { summaryStatus.textContent = text; },
-    }).root : null;
-    out.replaceChildren(...nodes, copy, ...(apply ? [apply] : []));
   });
   const readSummary = guard(async () => {
+    const read = ++summaryRead;
     const summary = await invoke("get_llm_warning_summary", {});
+    if (read !== summaryRead || closed) return;
+    for (const abort of explainAborts.values()) abort.abort();
+    explainAborts.clear();
     const groups = Array.isArray(summary?.groups) ? summary.groups : [];
     summaryStatus.textContent = groups.length ? `警告 ${summary.total ?? groups.length} 件（${groups.length} 種類）` : "";
     const badges = new Map();

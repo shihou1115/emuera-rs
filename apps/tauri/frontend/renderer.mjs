@@ -150,7 +150,10 @@ export function fontStyleCss(fontStyle = 0, fontName, fontSize) {
   if (fontStyle & FONT_UNDERLINE) deco.push("underline");
   if (fontStyle & FONT_STRIKEOUT) deco.push("line-through");
   if (deco.length) css["text-decoration"] = deco.join(" ");
-  if (fontName) css["font-family"] = `"${fontName}", var(--font-family)`;
+  if (fontName) {
+    const safeFont = String(fontName).replace(/["\\\r\n]/g, "");
+    if (safeFont) css["font-family"] = `"${safeFont}", var(--font-family)`;
+  }
   if (Number.isFinite(fontSize) && fontSize > 0) css["font-size"] = `${fontSize}px`;
   return css;
 }
@@ -729,8 +732,12 @@ export function createLineRenderer(container, baseCtx) {
     }
     c.n -= count;
   };
+  const destroyRow = (row) => {
+    releaseRow(row);
+    spriteCtx.untrackClientDiv?.(row);
+  };
   const reset = () => {
-    for (const row of rows) releaseRow(row);
+    for (const row of rows) destroyRow(row);
     chunkObserver?.disconnect();
     for (const c of chunks) chunkNodes.delete(c.el);
     container.replaceChildren();
@@ -739,7 +746,7 @@ export function createLineRenderer(container, baseCtx) {
     chunks = [];
   };
   const dropFront = (count) => {
-    for (let i = 0; i < count; i++) releaseRow(rows[i]);
+    for (let i = 0; i < count; i++) destroyRow(rows[i]);
     let k = 0;
     let removedChunks = 0;
     while (k < count) {
@@ -760,7 +767,7 @@ export function createLineRenderer(container, baseCtx) {
   const dropBack = (count) => {
     let k = rows.length;
     const stop = rows.length - count;
-    for (let i = stop; i < rows.length; i++) releaseRow(rows[i]);
+    for (let i = stop; i < rows.length; i++) destroyRow(rows[i]);
     while (k > stop && chunks.length) {
       const c = chunks[chunks.length - 1];
       if (c.n <= k - stop) { discard(c); k -= c.n; chunks.pop(); continue; }
@@ -804,7 +811,7 @@ export function createLineRenderer(container, baseCtx) {
     render(lines, ctxPatch = {}) {
       const ctx = { ...baseCtx, ...ctxPatch, deferLineSprites: Boolean(spriteObserver) };
       spriteCtx = ctx;
-      const key = [ctx.assetBaseUrl, ctx.assetVersion, ctx.lineHeight, ctx.focusColor].join("|");
+      const key = [ctx.assetBaseUrl, ctx.assetVersion, ctx.lineHeight, ctx.fontSize, ctx.focusColor].join("|");
       if (key !== lastCtxKey) {
         lastCtxKey = key;
         lastLines = null;

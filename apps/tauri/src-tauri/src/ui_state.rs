@@ -10,9 +10,10 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
+    thread::ThreadId,
     time::{Duration, Instant},
 };
 
@@ -240,6 +241,46 @@ pub fn store_ui_state(dir: &Path, state: &UiPersistedState) -> io::Result<()> {
 /// delayed `Resized` / `Moved` events cannot write back cleared config geometry.
 const TRACKING_POST_APPLY_GRACE: Duration = Duration::from_millis(250);
 
+#[derive(Default)]
+struct ReentrantLockState {
+    owner: Option<ThreadId>,
+    depth: usize,
+}
+
+#[derive(Default)]
+struct ReentrantLock {
+    state: Mutex<ReentrantLockState>,
+    cvar: Condvar,
+}
+
+struct ReentrantGuard<'a> {
+    lock: &'a ReentrantLock,
+}
+
+impl ReentrantLock {
+    fn lock(&self) -> ReentrantGuard<'_> {
+        let me = std::thread::current().id();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.owner.is_some() && state.owner != Some(me) {
+            state = self.cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state.owner = Some(me);
+        state.depth += 1;
+        ReentrantGuard { lock: self }
+    }
+}
+
+impl Drop for ReentrantGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.lock.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.depth = state.depth.saturating_sub(1);
+        if state.depth == 0 {
+            state.owner = None;
+            self.lock.cvar.notify_one();
+        }
+    }
+}
+
 /// In-memory UI state shared by the window-event hook and the two commands.
 #[derive(Default)]
 pub struct UiStateStore {
@@ -248,7 +289,7 @@ pub struct UiStateStore {
     /// False until the startup restore ran, so creation-time resize events cannot overwrite the file.
     tracking: AtomicBool,
     pause_count: AtomicUsize,
-    apply_lock: Mutex<()>,
+    apply_lock: ReentrantLock,
     suppress_until: Mutex<Option<Instant>>,
     dirty: AtomicBool,
 }
@@ -302,24 +343,23 @@ impl UiStateStore {
 
     fn with_tracking_paused_with_grace<R>(&self, grace: Duration, f: impl FnOnce() -> R) -> R {
         struct Guard<'a> {
-            _apply: Option<std::sync::MutexGuard<'a, ()>>,
             store: &'a UiStateStore,
             grace: Duration,
+            _apply: ReentrantGuard<'a>,
         }
         impl Drop for Guard<'_> {
             fn drop(&mut self) {
-                if !self.grace.is_zero()
-                    && let Ok(mut until) = self.store.suppress_until.lock()
-                {
+                if !self.grace.is_zero() {
+                    let mut until = self.store.suppress_until.lock().unwrap_or_else(|e| e.into_inner());
                     let target = Instant::now() + self.grace;
                     *until = Some(until.map_or(target, |prev| prev.max(target)));
                 }
                 self.store.pause_count.fetch_sub(1, Ordering::SeqCst);
             }
         }
-        let apply = self.apply_lock.lock().ok();
+        let apply = self.apply_lock.lock();
         self.pause_count.fetch_add(1, Ordering::SeqCst);
-        let _guard = Guard { _apply: apply, store: self, grace };
+        let _guard = Guard { store: self, grace, _apply: apply };
         f()
     }
 
@@ -377,10 +417,12 @@ impl UiStateStore {
 
     /// Writes the file when something changed since the last write.
     pub fn flush(&self) -> io::Result<()> {
+        let Some(dir) = self.dir.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+            return Ok(());
+        };
         if !self.dirty.swap(false, Ordering::SeqCst) {
             return Ok(());
         }
-        let Some(dir) = self.dir.lock().ok().and_then(|d| d.clone()) else { return Ok(()) };
         let state = self.snapshot();
         store_ui_state(&dir, &state).inspect_err(|_| self.dirty.store(true, Ordering::SeqCst))
     }

@@ -184,27 +184,27 @@ export function createSessionController({
     if (o?.asset_base_url) s.assetBaseUrl = o.asset_base_url;
   }
 
-  function setPendingAsync(update) {
+  function setPendingAsync(update, { forceRestart = false } = {}) {
     const pending = update.pending_async ?? null;
     const epoch = update.epoch ?? s.epoch;
     const changed = pending?.request_id !== s.pending_async?.request_id || epoch !== s.epoch;
     s.epoch = epoch;
     s.pending_async = pending;
-    if (!changed) return;
+    if (!changed && !forceRestart) return;
     const previous = asyncWork;
-    if (previous) {
+    if (previous && !forceRestart) {
       previous.abort.abort();
       previous.cancelled = invoke("cancel_llm_request", { request_id: "async-" + previous.id }).catch(() => {});
     }
     asyncWork = null;
-    s.asyncStreamText = "";
+    if (!forceRestart) s.asyncStreamText = "";
     if (!pending) return;
 
     const work = { id: pending.request_id, epoch, abort: new AbortController() };
     asyncWork = work;
     work.done = Promise.resolve().then(async () => {
       // A newer epoch can retain the same request. Let the previous resolver release its registration.
-      if (previous?.id === work.id) await Promise.all([previous.done, previous.cancelled]);
+      if (previous?.id === work.id && !forceRestart) await Promise.all([previous.done, previous.cancelled]);
       if (work.abort.signal.aborted) return;
       const result = await callWithRemoteConfirm(
         (args) => invoke("resolve_async_llm", args),
@@ -287,7 +287,12 @@ export function createSessionController({
           if (work) work.cancelling = false;
           // The server may have committed a result just before this cancellation arrived.
           await ctrl.init();
-          if (asyncWork === work) fail(error);
+          if (asyncWork === work) {
+            if (s.pending_async) {
+              setPendingAsync({ pending_async: s.pending_async, epoch: s.epoch }, { forceRestart: true });
+            }
+            fail(error);
+          }
         }
       }
       return null;
@@ -367,15 +372,46 @@ export function createSessionController({
       const args = { game_dir: gameDir };
       if (saveDir) args.save_dir = saveDir;
       if (debugMode != null) args.debug_mode = !!debugMode;
-      return ctrl.applySnapshot(await invoke("load_game", args));
+      return exclusive(async () => {
+        s.busy = true;
+        clearContinue();
+        try {
+          return ctrl.applySnapshot(await invoke("load_game", args));
+        } finally {
+          s.busy = false;
+          emit();
+        }
+      });
     },
     async pickAndLoad() {
       const dir = await invoke("pick_game_dir", {});
       if (!dir) return null;
       return ctrl.loadGame(dir);
     },
-    async gotoTitle() { return ctrl.applySnapshot(await invoke("goto_title", {})); },
-    async rebootGame() { return ctrl.applySnapshot(await invoke("reboot_game", {})); },
+    async gotoTitle() {
+      return exclusive(async () => {
+        s.busy = true;
+        clearContinue();
+        try {
+          return ctrl.applySnapshot(await invoke("goto_title", {}));
+        } finally {
+          s.busy = false;
+          emit();
+        }
+      });
+    },
+    async rebootGame() {
+      return exclusive(async () => {
+        s.busy = true;
+        clearContinue();
+        try {
+          return ctrl.applySnapshot(await invoke("reboot_game", {}));
+        } finally {
+          s.busy = false;
+          emit();
+        }
+      });
+    },
     /** `mode`: "differential" (default) or "full". Resolves to `{ snapshot, report, message }`. */
     async reloadErb(mode) {
       // Serialised with stepping: the epoch does not change, so a late batch would be applied twice.
@@ -414,7 +450,7 @@ export function createSessionController({
       return step("submit_text_input", args);
     },
     async submitPrimitive({ kind, keyOrButton, modifiers, x, y }) {
-      if (!s.pending || s.pending.input_type !== "PrimitiveMouseKey") return null;
+      if (!s.pending || s.pending_async || s.pending.input_type !== "PrimitiveMouseKey") return null;
       const args = { kind, key_or_button: keyOrButton };
       if (modifiers != null) args.modifiers = modifiers;
       if (x != null) args.x = x;
@@ -460,7 +496,7 @@ export function createSessionController({
       const res = { snapToBottom: false, action: "none" };
       if (!s.snapshot?.use_mouse || s.busy) return res;
       const p = s.pending;
-      if (p?.input_type === "PrimitiveMouseKey") {
+      if (p?.input_type === "PrimitiveMouseKey" && !s.pending_async) {
         res.action = "primitive";
         ctrl.submitPrimitive({
           kind: PRIMITIVE_KIND_MOUSE,
@@ -471,7 +507,7 @@ export function createSessionController({
         return res;
       }
       if (isBacklog && (ev.button === 0 || ev.button === 2)) res.snapToBottom = true;
-      if (onButton) return res;
+      if (onButton || s.pending_async) return res;
       if (p && (p.input_type === "EnterKey" || p.input_type === "AnyKey")) {
         if (isBacklog) return res;
         if (ev.button === 0 || ev.button === 2) {
@@ -490,7 +526,7 @@ export function createSessionController({
     /** Mouse wheel while `INPUTMOUSEKEY` is pending. */
     onConsoleWheel(ev) {
       const p = s.pending;
-      if (!s.snapshot?.use_mouse || s.busy || p?.input_type !== "PrimitiveMouseKey") return false;
+      if (!s.snapshot?.use_mouse || s.busy || s.pending_async || p?.input_type !== "PrimitiveMouseKey") return false;
       const delta = ev.deltaY < 0 ? 120 : -120;
       ctrl.submitPrimitive({
         kind: PRIMITIVE_KIND_WHEEL,
@@ -502,7 +538,7 @@ export function createSessionController({
     },
     /** keydown while INPUTMOUSEKEY is pending (`kind=3`, `vk`, WinForms modifier bitmask). */
     onPrimitiveKey(ev) {
-      if (s.pending?.input_type !== "PrimitiveMouseKey") return false;
+      if (s.pending_async || s.pending?.input_type !== "PrimitiveMouseKey") return false;
       const vk = ev.keyCode ?? ev.vk ?? 0;
       ctrl.submitPrimitive({
         kind: PRIMITIVE_KIND_KEY,
@@ -528,7 +564,7 @@ export function createSessionController({
       }
       hostPatch = { ...(hostPatch ?? {}), ...patch };
       const flush = async () => {
-        hostTimer = null;
+        if (hostTimer != null) { timers.clearTimeout(hostTimer); hostTimer = null; }
         const p = hostPatch; hostPatch = null;
         lastHostFlush = timers.now();
         if (!p) return null;

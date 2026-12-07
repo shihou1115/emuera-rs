@@ -188,6 +188,9 @@ fn file_diff(path: &str, lines: &[&str], edits: &[&VerifiedEdit]) -> String {
             }
         };
         for edit in &edits[i..=j] {
+            if edit.line_start == 0 || edit.line_start > edit.line_end || edit.line_end > lines.len() {
+                continue;
+            }
             context_to(&mut line, edit.line_start, &mut body, &mut old_len, &mut new_len);
             for removed in &lines[edit.line_start - 1..edit.line_end] {
                 body.push_str(&format!("-{removed}\n"));
@@ -225,7 +228,11 @@ fn diff_cached<F: Fn(&str) -> Option<(String, String)>>(verified: &[VerifiedEdit
         // Overlapping edits cannot both apply: keep the first.
         let mut kept: Vec<&VerifiedEdit> = Vec::new();
         for edit in edits {
-            if edit.line_end > lines.len() || kept.last().is_some_and(|last| edit.line_start <= last.line_end) {
+            if edit.line_start == 0
+                || edit.line_start > edit.line_end
+                || edit.line_end > lines.len()
+                || kept.last().is_some_and(|last| edit.line_start <= last.line_end)
+            {
                 continue;
             }
             kept.push(edit);

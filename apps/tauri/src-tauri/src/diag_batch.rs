@@ -215,5 +215,5 @@ pub fn analyze_batch_with_budget(
 pub async fn analyze_diagnostics_batch(
     host: State<'_, SessionHost>, request: DiagnosticBatchRequest,
 ) -> Result<DiagnosticBatchResult, IpcError> {
-    host.call(move |session| Ok(analyze_batch(session, &request))).map_err(IpcError::from)?
+    host.call_await(move |session| Ok(analyze_batch(session, &request))).await.map_err(IpcError::from)?
 }

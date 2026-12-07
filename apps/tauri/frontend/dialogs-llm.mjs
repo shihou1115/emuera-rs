@@ -311,7 +311,8 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
     return approved && m.overlay.isConnected && before === JSON.stringify(model.config);
   });
   await model.load();
-  const m = openModal(doc, "LLM 接続設定（OpenAI 互換）", { wide: true });
+  let comfy;
+  const m = openModal(doc, "LLM 接続設定（OpenAI 互換）", { wide: true, onClose: () => { comfy?.dispose?.(); } });
 
   const cfg = () => model.config;
   const enabledIn = el(doc, "input", { type: "checkbox", id: "llm-enabled" });
@@ -401,7 +402,6 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
   };
   const tracked = [enabledIn, baseUrlIn, apiKeyIn, modelIn, effortSel, tempIn, maxTokIn, timeoutIn, sysPromptIn];
 
-  let comfy;
   const setBusy = (on) => {
     fetchBtn.disabled = on;
     testBtn.disabled = on;
@@ -435,7 +435,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
   const bind = (input, key, read = () => input.value) => {
     const evt = input.type === "checkbox" || input.tagName === "SELECT" ? "change" : "input";
     input.addEventListener(evt, () => {
-      input.classList.toggle("invalid", !model.set(key, read()));
+      input.classList.toggle("invalid", Boolean(input.validity?.badInput) || !model.set(key, read()));
     });
   };
   bind(enabledIn, "enabled", () => enabledIn.checked);
