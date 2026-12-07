@@ -374,7 +374,7 @@ fn unreadable_source_is_an_internal_failure() {
     {
         use std::os::unix::fs::PermissionsExt;
         let path = game.0.join("erb/other.erb");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::read(&path).is_ok() {
             return; // running as root
         }
