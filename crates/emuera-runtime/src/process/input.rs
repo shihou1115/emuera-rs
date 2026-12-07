@@ -51,18 +51,15 @@ pub(super) fn exec_input(
     pos: PositionRef<'_>,
 ) -> Result<StepResult, EmueraError> {
     use FunctionCode as C;
-    if input_skip_check(env)? {
-        return shift(env);
-    }
     if code == C::INPUTANY {
+        if input_skip_check(env)? {
+            return shift(env);
+        }
         let req = env.new_request(InputType::AnyValue);
         return env.request_script_input(req, PendingScriptInput::InputAny);
     }
     let button = matches!(code, C::BINPUT | C::BINPUTS | C::ONEBINPUT | C::ONEBINPUTS);
     if let InstructionArg::Input(inp) = arg {
-        if button && let ExecConsole::Runtime(console) = &mut env.console {
-            console.flush_pending_line();
-        }
         let mouse = input_flag(env, pos, inp.mouse.as_ref())?;
         let skip = input_flag(env, pos, inp.can_skip.as_ref())? && env.console.messkip();
         let one = matches!(code, C::ONEINPUT | C::ONEINPUTS | C::ONEBINPUT | C::ONEBINPUTS);
@@ -75,6 +72,18 @@ pub(super) fn exec_input(
                 Ok(Value::Int(if one && value > 9 { first_digit(value) } else { value }))
             }
         }).transpose()?;
+        if env.state.skip_print() {
+            if let Some(value) = default {
+                store_input_default(env.vars, 0, value);
+                return shift(env);
+            }
+            if input_skip_check(env)? {
+                return shift(env);
+            }
+        }
+        if button && let ExecConsole::Runtime(console) = &mut env.console {
+            console.flush_pending_line();
+        }
         let no_buttons = button && !skip && match &env.console {
             ExecConsole::Runtime(console) => !console.has_active_button(!inp.is_str),
             ExecConsole::Query(_) => true,
@@ -138,6 +147,10 @@ pub(super) fn exec_input(
                 if one {
                     def = def.chars().take(1).collect();
                 }
+                if env.state.skip_print() {
+                    store_input_default(env.vars, 0, Value::Str(def));
+                    return shift(env);
+                }
                 if skip {
                     store_input_default(env.vars, usize::from(mouse), Value::Str(def));
                     return shift(env);
@@ -165,6 +178,10 @@ pub(super) fn exec_input(
                     if def >= 10 {
                         def = first_digit(def);
                     }
+                }
+                if env.state.skip_print() {
+                    store_input_default(env.vars, 0, Value::Int(def));
+                    return shift(env);
                 }
                 if skip {
                     store_input_default(env.vars, usize::from(mouse), Value::Int(def));
@@ -253,7 +270,12 @@ pub(super) fn apply_script_input(
                     )));
                 }
             };
-            if one && !(0..=9).contains(&value) {
+            // `AllowLongInputByMouse`: ONEINPUT keeps a multi-character value only when it came
+            // from a clicked button (C# `PressEnterKey(changedByMouse)`), and only when enabled.
+            let long_by_mouse = env.config.allow_long_input_by_mouse
+                && (matches!(kind, PendingScriptInput::BInputInt { .. })
+                    || matches!(&env.console, ExecConsole::Runtime(c) if c.matches_active_int_button(value)));
+            if one && !timed_out && !long_by_mouse && !(0..=9).contains(&value) {
                 value = first_digit(value);
             }
             env.console.emit_set_is_timeout(timed_out);
@@ -274,7 +296,10 @@ pub(super) fn apply_script_input(
                 (_, InputResponse::Int(v)) => v.to_string(),
                 (_, _) => String::new(),
             };
-            if one {
+            let long_by_mouse = env.config.allow_long_input_by_mouse
+                && (matches!(kind, PendingScriptInput::BInputStr { .. })
+                    || matches!(&env.console, ExecConsole::Runtime(c) if c.matches_active_str_button(&value)));
+            if one && !timed_out && !long_by_mouse {
                 value = value.chars().take(1).collect();
             }
             env.console.emit_set_is_timeout(timed_out);

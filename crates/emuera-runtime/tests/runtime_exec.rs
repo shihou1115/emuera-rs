@@ -2362,3 +2362,57 @@ RETURN
     quit(&mut process);
     assert_eq!(flags(&process, 6), [1, 1, 1, 1, 1, 1]);
 }
+
+#[test]
+fn nextcom_runs_once_and_is_cleared() {
+    // EXEC-01: after NEXTCOM dispatches a command, NEXTCOM must become -1; leaving it at 0
+    // re-dispatched @COM0 forever (EVENTCOMEND restarts at the post-EVENTTRAIN step).
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@EVENTFIRST
+ADDCHARA 0
+BEGIN TRAIN
+@EVENTTRAIN
+NEXTCOM = 0
+@COM_ABLE0
+RETURN 1
+@SHOW_STATUS
+@SHOW_USERCOM
+@COM0
+FLAG:0 += 1
+SIF FLAG:0 > 3
+    QUIT
+RETURN 1
+@SOURCE_CHECK
+@EVENTCOMEND
+"#,
+        "",
+        false,
+    );
+    // Title menu: start a new game.
+    wait(&mut process, InputResponse::Int(0));
+    assert!(matches!(run(&mut process), RunOutcome::WaitInput(_)));
+    assert_eq!(flags(&process, 1), [1]);
+    assert_eq!(process.game().var_data.nextcom(), -1);
+}
+
+#[test]
+fn skipdisp_input_with_default_uses_default() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+SKIPDISP 1
+INPUT 7
+FLAG:0 = RESULT
+INPUTS "abc"
+SIF RESULTS == "abc"
+    FLAG:1 = 1
+SKIPDISP 0
+QUIT
+"#,
+        "",
+        false,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 2), [7, 1]);
+}

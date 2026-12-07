@@ -317,21 +317,27 @@ pub(super) struct BinReader<'a> {
 }
 
 impl<'a> BinReader<'a> {
-    /// `EraBinaryDataReader.CreateReader`: `None` when the data is not a 1808 binary file.
-    pub(super) fn create(buf: &'a [u8]) -> Option<Self> {
+    /// `EraBinaryDataReader.CreateReader`: `Ok(None)` when the data does not start with the
+    /// binary magic header, or `Err` when the binary header itself is malformed or unsupported.
+    pub(super) fn create(buf: &'a [u8]) -> Result<Option<Self>, EmueraError> {
+        if !buf.starts_with(&BD_HEADER.to_le_bytes()) {
+            return Ok(None);
+        }
         if buf.len() < 16 {
-            return None;
+            return Err(file_err(MSG_BROKEN));
         }
-        let mut r = Self { buf, pos: 0 };
-        let header = r.u64().ok()?;
-        if header != BD_HEADER {
-            return None;
+        let mut r = Self { buf, pos: 8 };
+        let version = r.u32().map_err(|_| file_err(MSG_BROKEN))?;
+        if version != BD_VERSION_1808 {
+            return Err(file_err(MSG_BROKEN));
         }
-        let version = r.u32().ok()?;
-        let count = r.u32().ok()?;
-        let skip = usize::try_from(count).ok()?.checked_mul(4)?;
-        r.take(skip).ok()?;
-        (version == BD_VERSION_1808).then_some(r)
+        let count = r.u32().map_err(|_| file_err(MSG_BROKEN))?;
+        let skip = usize::try_from(count)
+            .ok()
+            .and_then(|c| c.checked_mul(4))
+            .ok_or_else(|| file_err(MSG_BROKEN))?;
+        r.take(skip).map_err(|_| file_err(MSG_BROKEN))?;
+        Ok(Some(r))
     }
 
     pub(super) fn remaining(&self) -> usize {
@@ -351,10 +357,6 @@ impl<'a> BinReader<'a> {
 
     pub(super) fn u32(&mut self) -> Result<u32, EmueraError> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4 bytes")))
-    }
-
-    pub(super) fn u64(&mut self) -> Result<u64, EmueraError> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("8 bytes")))
     }
 
     pub(super) fn i16(&mut self) -> Result<i16, EmueraError> {

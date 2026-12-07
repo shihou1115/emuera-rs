@@ -171,7 +171,9 @@ pub(super) fn exec_ref(
         .current_frame_mut()
         .ok_or_else(|| EmueraError::exe("実行中の関数が存在しません"))?;
     frame.ref_binds.insert(key, target);
-    env.vars.set_result(i64::from(ok));
+    if matches!(r.src, RefSource::Name(_)) {
+        env.vars.set_result(i64::from(ok));
+    }
     shift(env)
 }
 

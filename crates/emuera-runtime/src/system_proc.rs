@@ -113,6 +113,7 @@ pub(crate) fn run_system_step(proc: &mut Process) -> Result<StepResult, EmueraEr
         S::Normal => {
             if proc.state.is_begun() {
                 proc.state.begin();
+                sync_skip(proc);
                 Ok(StepResult::Continue)
             } else {
                 Err(EmueraError::code("予期しないスクリプト終端です"))
@@ -248,6 +249,10 @@ fn delete_all_prev_state(proc: &mut Process) {
     }
 }
 
+fn sync_skip(proc: &mut Process) {
+    proc.console.set_is_skip(proc.state.skip_print());
+}
+
 /// `ClearCommands`: ends `CALLTRAIN` mode; `true` when `@CALLTRAINEND` was entered.
 fn clear_commands(proc: &mut Process) -> Result<bool, EmueraError> {
     proc.state.calltrain_active = false;
@@ -255,6 +260,7 @@ fn clear_commands(proc: &mut Process) -> Result<bool, EmueraError> {
     proc.state.calltrain_index = 0;
     proc.state.calltrain_commands.clear();
     proc.state.skip_disp = true;
+    sync_skip(proc);
     call(proc, "CALLTRAINEND", false)
 }
 
@@ -269,6 +275,7 @@ fn leave_calltrain(proc: &mut Process) -> Result<bool, EmueraError> {
 fn apply_pending_begin(proc: &mut Process) -> Step {
     if proc.state.is_begun() {
         proc.state.begin();
+        sync_skip(proc);
     }
     Ok(StepResult::Continue)
 }
@@ -282,6 +289,8 @@ fn begin_title(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
+    proc.state.noskip_depth = 0;
+    sync_skip(proc);
     proc.console.reset_style();
     delete_all_prev_state(proc);
     if proc.game.diag.analysis_mode {
@@ -370,6 +379,8 @@ fn begin_first(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
+    proc.state.noskip_depth = 0;
+    sync_skip(proc);
     call_forced(proc, "EVENTFIRST", true)?;
     Ok(StepResult::Continue)
 }
@@ -416,6 +427,8 @@ fn calltrain_command(proc: &Process, idx: usize) -> i64 {
 }
 
 fn begin_train(proc: &mut Process) -> Step {
+    proc.state.noskip_depth = 0;
+    sync_skip(proc);
     let g = &mut proc.game;
     g.var_data.update_in_begin_train(&g.replace);
     set_state(proc, SystemStateCode::TrainCallEventTrain);
@@ -430,11 +443,12 @@ fn end_call_event_train(proc: &mut Process) -> Step {
     if next >= 0 {
         set_state(proc, SystemStateCode::TrainCallEventCom);
         proc.game.var_data.set_selectcom(next);
-        proc.game.var_data.set_nextcom(0);
+        proc.game.var_data.set_nextcom(-1);
         return call_event_com(proc);
     }
     if proc.state.calltrain_active {
         proc.state.skip_disp = true;
+        sync_skip(proc);
     }
     set_state(proc, SystemStateCode::TrainCallShowStatus);
     call_forced(proc, "SHOW_STATUS", false)?;
@@ -520,6 +534,7 @@ fn end_call_com_able_xx(proc: &mut Process) -> Step {
 
 fn end_call_show_usercom(proc: &mut Process) -> Step {
     proc.state.skip_disp = false;
+    sync_skip(proc);
     proc.game.var_data.update_after_show_usercom();
     if proc.state.calltrain_active {
         let count = proc.state.calltrain_count.max(0) as usize;
@@ -627,6 +642,7 @@ fn end_call_event_com_end(proc: &mut Process) -> Step {
         proc.state.calltrain_count = 0;
         proc.state.calltrain_index = 0;
         proc.state.calltrain_commands.clear();
+        sync_skip(proc);
         if call(proc, "CALLTRAINEND", false)? {
             return Ok(StepResult::Continue);
         }
@@ -650,6 +666,8 @@ fn begin_after_train(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
+    proc.state.noskip_depth = 0;
+    sync_skip(proc);
     set_state(proc, SystemStateCode::Normal);
     call_forced(proc, "EVENTEND", true)?;
     Ok(StepResult::Continue)
@@ -660,6 +678,8 @@ fn begin_ablup(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
+    proc.state.noskip_depth = 0;
+    sync_skip(proc);
     set_state(proc, SystemStateCode::AblupCallShowJuel);
     call_forced(proc, "SHOW_JUEL", false)?;
     Ok(StepResult::Continue)
@@ -705,6 +725,8 @@ fn begin_turnend(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
+    proc.state.noskip_depth = 0;
+    sync_skip(proc);
     call_forced(proc, "EVENTTURNEND", true)?;
     set_state(proc, SystemStateCode::Normal);
     Ok(StepResult::Continue)
@@ -719,6 +741,8 @@ fn begin_shop(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
+    proc.state.noskip_depth = 0;
+    sync_skip(proc);
     set_state(proc, SystemStateCode::ShopCallEventShop);
     if !call(proc, "EVENTSHOP", true)? {
         return end_call_event_shop(proc);
@@ -784,6 +808,7 @@ fn end_auto_save_call_save_info(proc: &mut Process) -> Step {
 fn end_auto_save(proc: &mut Process) -> Step {
     if proc.state.is_begun() {
         proc.state.begin();
+        sync_skip(proc);
         return Ok(StepResult::Continue);
     }
     set_state(proc, SystemStateCode::ShopCallShowShop);
@@ -833,6 +858,13 @@ fn end_call_event_buy(proc: &mut Process) -> Step {
 // ---------------------------------------------------------------------------------------------
 
 fn begin_data_loaded(proc: &mut Process) -> Step {
+    proc.state.skip_disp = false;
+    proc.state.noskip_depth = 0;
+    proc.state.calltrain_active = false;
+    proc.state.calltrain_count = 0;
+    proc.state.calltrain_index = 0;
+    proc.state.calltrain_commands.clear();
+    sync_skip(proc);
     set_state(proc, SystemStateCode::LoadDataCallSystemLoad);
     if !call(proc, "SYSTEM_LOADEND", false)? {
         return end_system_load(proc);

@@ -9,7 +9,10 @@ pub(super) fn binary_reader<'a>(
     decompressed: &'a mut Vec<u8>,
 ) -> Result<Option<BinReader<'a>>, EmueraError> {
     if !bytes.starts_with(&BD_HEADER_ZIP.to_le_bytes()) {
-        return Ok(BinReader::create(bytes));
+        return BinReader::create(bytes);
+    }
+    if bytes.len() < 16 {
+        return Err(file_err(MSG_BROKEN));
     }
     let mut header = BinReader { buf: bytes, pos: 8 };
     if header.u32()? != BD_VERSION_1808 || header.u32()? != 0 {
@@ -146,7 +149,7 @@ pub(super) fn encode_normal_text(vars: &VariableData, text: &str, config: &Confi
     let mut w = TextWriter::new();
     w.int(gb.unique_code);
     w.int(gb.version);
-    w.line(text);
+    w.string_value(text);
     w.int(vars.characters.len() as i64);
     for ch in &vars.characters {
         text_write_chara_legacy(&mut w, ch);
@@ -219,7 +222,7 @@ pub(super) fn decode_normal_binary(
         load_chara_binary(r, idents, &mut ch)?;
         vars.characters.push(ch);
     }
-    while load_variable_binary(r, idents, vars)? {}
+    while load_variable_binary(r, idents, vars, false)? {}
     read_em_section(r, &constant.var_ext, &mut vars.em_ext, false)
 }
 
@@ -234,6 +237,7 @@ pub(super) fn decode_normal_text(
     check_header_game(&vars.game_base, unique, version)?;
     let text = r.read_string()?;
     reset_for_load(vars, constant, replace, version, text);
+    vars.em_ext.prepare_for_load_save(&constant.var_ext);
     let n = usize::try_from(r.read_i64()?).map_err(|_| file_err("数値として認識できません"))?;
     if n > r.lines.len().saturating_sub(r.pos) {
         return Err(eof_err());

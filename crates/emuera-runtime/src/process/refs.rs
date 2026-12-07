@@ -132,26 +132,30 @@ pub(super) fn set_private_impl(
 }
 
 /// Resolves `var` to the storage it designates in the current frame.
+/// When `allow_const` is `false` (for `REF` bindings and `REF` parameters), read-only
+/// targets (`#DIM CONST`, global constants, built-in constants/calc vars) are rejected.
 pub(super) fn resolve_ref_core(
     state: &ProcessState,
     program: &Program,
     idents: &IdentifierDictionary,
+    vars: &VariableData,
     var: &VariableRef,
+    evaluated_chara: Option<usize>,
+    allow_const: bool,
 ) -> Result<ResolvedRefTarget, EmueraError> {
-    let const_chara = || -> Option<usize> {
-        if !var.is_chara {
-            return None;
-        }
-        match var.args.first() {
-            Some(Expr::Int(c)) if *c >= 0 && !var.is_no_arg => Some(*c as usize),
-            _ => None,
-        }
-    };
     Ok(match &var.target {
-        VarTarget::Builtin(code) => ResolvedRefTarget::Builtin {
-            code: *code,
-            chara: if code.is_chara() { const_chara() } else { None },
-        },
+        VarTarget::Builtin(code) => {
+            if !allow_const && (code.is_const() || code.is_calc() || code.is_unchangeable()) {
+                return Err(EmueraError::code(format!(
+                    "読み取り専用の変数{}は参照型変数に指定できません",
+                    code.canonical_name()
+                )));
+            }
+            ResolvedRefTarget::Builtin {
+                code: *code,
+                chara: if code.is_chara() { evaluated_chara } else { None },
+            }
+        }
         VarTarget::Local { code, sub_key, .. } => {
             let key = match sub_key {
                 Some(k) if !k.is_empty() => k.to_string(),
@@ -167,14 +171,45 @@ pub(super) fn resolve_ref_core(
             };
             ResolvedRefTarget::Local { code: *code, key }
         }
-        VarTarget::UserGlobal { name, .. } => ResolvedRefTarget::UserGlobal { name: name.to_string() },
-        VarTarget::UserChara { name, slot } => ResolvedRefTarget::UserChara {
-            name: name.to_string(),
-            slot: *slot as usize,
-            chara: const_chara().unwrap_or(usize::MAX),
-        },
+        VarTarget::UserGlobal { name, .. } => {
+            if !allow_const
+                && (var.is_const
+                    || vars
+                        .user_def_defs
+                        .iter()
+                        .any(|d| d.name.as_str() == name.as_ref() && d.is_const))
+            {
+                return Err(EmueraError::code(format!(
+                    "定数{name}は参照型変数に指定できません"
+                )));
+            }
+            ResolvedRefTarget::UserGlobal { name: name.to_string() }
+        }
+        VarTarget::UserChara { name, slot } => {
+            if !allow_const
+                && (var.is_const
+                    || vars
+                        .user_def_chara_defs
+                        .get(*slot as usize)
+                        .is_some_and(|d| d.is_const))
+            {
+                return Err(EmueraError::code(format!(
+                    "定数{name}は参照型変数に指定できません"
+                )));
+            }
+            ResolvedRefTarget::UserChara {
+                name: name.to_string(),
+                slot: *slot as usize,
+                chara: evaluated_chara.unwrap_or(usize::MAX),
+            }
+        }
         VarTarget::UserPrivate { name, slot } => {
             let (frame, label_id, _, key, def) = private_ctx(state, program, idents, name, *slot)?;
+            if !allow_const && def.is_const {
+                return Err(EmueraError::code(format!(
+                    "定数{name}は参照型変数に指定できません"
+                )));
+            }
             if def.is_ref {
                 bound_ref(frame, program.get_label(label_id), idents, key)
                     .cloned()
@@ -461,7 +496,7 @@ pub(super) fn ref_set(
             let code = *code;
             let name = code.canonical_name();
             let s = code.slot_index();
-            if code.is_const() || code.is_calc() {
+            if code.is_const() || code.is_calc() || code.is_unchangeable() {
                 return Err(EmueraError::code(format!(
                     "読み取り専用の変数{name}に代入しようとしました"
                 )));
@@ -570,6 +605,11 @@ pub(super) fn ref_set(
             Ok(())
         }
         ResolvedRefTarget::UserGlobal { name } => {
+            if vars.user_def_defs.iter().any(|d| &d.name == name && d.is_const) {
+                return Err(EmueraError::code(format!(
+                    "読み取り専用の変数{name}に代入しようとしました"
+                )));
+            }
             let storage = vars
                 .user_def_storage
                 .get_mut(name)
@@ -611,6 +651,11 @@ pub(super) fn ref_set(
             Ok(())
         }
         ResolvedRefTarget::UserChara { name, slot, chara } => {
+            if vars.user_def_chara_defs.get(*slot).is_some_and(|d| d.is_const) {
+                return Err(EmueraError::code(format!(
+                    "読み取り専用の変数{name}に代入しようとしました"
+                )));
+            }
             let dims = vars
                 .user_def_chara_defs
                 .get(*slot)
@@ -648,6 +693,11 @@ pub(super) fn ref_set(
             let (index, _, def) = program.get_label(*label).private_vars().get_full(name).ok_or_else(|| {
                 EmueraError::code(format!("プライベート変数{name}の定義が見つかりません"))
             })?;
+            if def.is_const {
+                return Err(EmueraError::code(format!(
+                    "読み取り専用の変数{name}に代入しようとしました"
+                )));
+            }
             state
                 .static_privates
                 .get_or_insert_with(*label, index, || slot_from_def(def))

@@ -191,6 +191,7 @@ pub(super) fn load_variable_binary(
     r: &mut BinReader<'_>,
     idents: &IdentifierDictionary,
     vars: &mut VariableData,
+    global: bool,
 ) -> Result<bool, EmueraError> {
     let (key, ty) = r.variable_code()?;
     if ty == T_EOF {
@@ -207,12 +208,19 @@ pub(super) fn load_variable_binary(
                 && !code.is_const()
                 && !code.is_local()
                 && !code.is_calc()
-                && code.is_savedata() =>
+                && code.is_savedata()
+                && code.is_global() == global =>
         {
             let target = builtin_target(vars, code);
             r.read_value(ty, target)?;
         }
-        Some(ResolvedVariable::UserGlobal(def)) if !def.is_const && def.is_savedata => {
+        Some(ResolvedVariable::UserGlobal(def))
+            if !def.is_const
+                && !def.is_ref
+                && !def.chara_data
+                && def.is_savedata
+                && def.is_global == global =>
+        {
             let target = vars.user_def_storage.get_mut(&def.name).map(storage_target);
             r.read_value(ty, target)?;
         }

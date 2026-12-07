@@ -20,7 +20,7 @@ pub fn save_to(
         encode_normal_text(vars, message, config)
     };
     ensure_dir(&resolve_sav_dir(base_dir, config))?;
-    std::fs::write(path, bytes)?;
+    atomic_write(&path, &bytes)?;
     Ok(())
 }
 
@@ -100,7 +100,7 @@ pub fn save_global(
     };
     let write = || -> Result<(), EmueraError> {
         ensure_dir(&resolve_sav_dir(base_dir, config))?;
-        std::fs::write(global_path(base_dir, config), bytes)?;
+        atomic_write(&global_path(base_dir, config), &bytes)?;
         Ok(())
     };
     write().map_err(|_| EmueraError::code("グローバルデータの保存中にエラーが発生しました"))
@@ -137,7 +137,7 @@ pub fn load_global(
             }
             r.string()?;
             staging.em_ext.clear_global_before_load(&constant.var_ext);
-            while load_variable_binary(&mut r, idents, &mut staging)? {}
+            while load_variable_binary(&mut r, idents, &mut staging, true)? {}
             read_em_section(&mut r, &constant.var_ext, &mut staging.em_ext, true)?;
         } else {
             let mut r = TextReader::new(&bytes, config);
@@ -191,7 +191,8 @@ pub fn save_chara(
     w.u8(T_EOF);
     ensure_dir(&resolve_dat_dir(base_dir))
         .map_err(|_| EmueraError::code("datフォルダーの作成に失敗しました"))?;
-    std::fs::write(path, w.finish(config)?)?;
+    let bytes = w.finish(config)?;
+    atomic_write(&path, &bytes)?;
     Ok(())
 }
 

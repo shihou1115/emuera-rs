@@ -161,6 +161,48 @@ fn ensure_dir(dir: &Path) -> Result<(), EmueraError> {
     Ok(())
 }
 
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), EmueraError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("save");
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    // `rename` replaces an existing destination on every platform (Windows: `MoveFileExW` with
+    // `MOVEFILE_REPLACE_EXISTING`). On Windows it can transiently fail with a sharing violation
+    // while an antivirus/indexer briefly holds the old `.sav`, so retry a few times first.
+    let mut attempt = 0;
+    loop {
+        match std::fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < 4 && err.kind() == std::io::ErrorKind::PermissionDenied => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(err.into());
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // binary format constants
 // ---------------------------------------------------------------------------------------------
@@ -222,6 +264,23 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file_and_leaves_no_temp() {
+        let dir = TempDir::new("atomic");
+        let path = dir.0.join("save00.sav");
+        atomic_write(&path, b"first").unwrap();
+        // Replacing an existing destination must work on Windows (MoveFileEx REPLACE_EXISTING).
+        atomic_write(&path, b"second, longer").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second, longer");
+        let names: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["save00.sav"]);
+        // A missing parent directory is an error and must not leave anything behind.
+        assert!(atomic_write(&dir.0.join("missing").join("x.sav"), b"x").is_err());
     }
 
     #[test]
@@ -665,7 +724,7 @@ mod tests {
         w.string(&"A".repeat(64));
         assert_eq!(w.buf, golden);
 
-        let mut r = BinReader::create(&golden).unwrap();
+        let mut r = BinReader::create(&golden).unwrap().unwrap();
         assert_eq!(r.file_type().unwrap(), EraSaveFileType::Chara);
         assert_eq!(r.string().unwrap(), "あA");
         for v in values {
@@ -702,7 +761,7 @@ mod tests {
         w.with_key("MONEY", &SaveVal::I1(&[42]));
         w.u8(T_EOF);
         let mut r = BinReader { buf: &w.buf, pos: 0 };
-        while load_variable_binary(&mut r, &world.idents, &mut world.vars).unwrap() {}
+        while load_variable_binary(&mut r, &world.idents, &mut world.vars, false).unwrap() {}
         assert_eq!(world.vars.money(), 42);
 
         // A huge saved shape may still contain a value in the target's overlap.
@@ -884,7 +943,7 @@ mod tests {
             *cells.last_mut().unwrap() = Some("日本語♥".to_owned());
         }
         let bytes = encode_normal_binary(&source.vars, "", &source.config, &source.constant).unwrap();
-        let mut r = BinReader::create(&bytes).unwrap();
+        let mut r = BinReader::create(&bytes).unwrap().unwrap();
         decode_normal_binary(&mut r, &target.replace, &target.constant, &target.idents, &mut target.vars)
             .unwrap();
         for name in ["STR2", "STR3"] {

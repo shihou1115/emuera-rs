@@ -350,9 +350,9 @@ fn divide_index(
     let mut point_x = button.point_x;
     let mut seen_fitting_part = false;
     for part in &button.parts {
-        if point_x + part.width() <= limit {
+        if point_x.saturating_add(part.width()) <= limit {
             index += part.str_len();
-            point_x += part.width();
+            point_x = point_x.saturating_add(part.width());
             seen_fitting_part = true;
             continue;
         }
@@ -365,7 +365,7 @@ fn divide_index(
                     text.style.effective_font_name(cfg),
                     text.style.effective_font_size(cfg),
                     text.style.font_style,
-                ) > limit - part.point_x() {
+                ) > limit.saturating_sub(part.point_x()) {
                     break;
                 }
                 index += 1;

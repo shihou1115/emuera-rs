@@ -31,7 +31,7 @@ impl Operand {
         let mut var = var.clone();
         var.args = indices.iter().copied().map(Expr::Int).collect();
         var.is_no_arg = false;
-        let resolved = env.resolve_var_ref_target(&var)?;
+        let resolved = env.resolve_operand_ref_target(&var)?;
         let mut private = None;
         var.target = match resolved {
             ResolvedRefTarget::Builtin { code, chara } => {
