@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -186,10 +186,61 @@ pub struct AppearanceBook {
     pub characters: BTreeMap<String, String>,
 }
 
+fn is_safe_variant_segment(variant: &str) -> bool {
+    if variant.is_empty()
+        || variant == "."
+        || variant == ".."
+        || variant.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+    {
+        return false;
+    }
+    let mut components = Path::new(variant).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+fn sanitize_variant_segment(variant: &str) -> String {
+    let trimmed = variant.trim();
+    if is_safe_variant_segment(trimmed) {
+        return trimmed.to_owned();
+    }
+    let sanitized: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let sanitized = sanitized.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if is_safe_variant_segment(sanitized) {
+        sanitized.to_owned()
+    } else {
+        "default".to_owned()
+    }
+}
+
 impl AppearanceBook {
-    /// `<dir>/<variant>.json`; `variant` must already be a safe path segment.
+    /// `<dir>/<variant>.json`; sanitizes `variant` into a single safe path segment so it cannot
+    /// escape `dir`.
     pub fn file_path(dir: &Path, variant: &str) -> PathBuf {
-        dir.join(format!("{variant}.json"))
+        let safe = sanitize_variant_segment(variant);
+        dir.join(format!("{safe}.json"))
+    }
+
+    /// Strict variant of [`Self::file_path`] that rejects unsafe or traversal `variant` names.
+    pub fn try_file_path(dir: &Path, variant: &str) -> io::Result<PathBuf> {
+        let trimmed = variant.trim();
+        if !is_safe_variant_segment(trimmed) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid appearance book variant name",
+            ));
+        }
+        Ok(dir.join(format!("{trimmed}.json")))
     }
 
     /// A missing file is an empty book; a broken one is an error so it is not silently replaced.
@@ -202,13 +253,11 @@ impl AppearanceBook {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)
+        crate::config::atomic_write_bytes(path, text.as_bytes())
     }
 
     pub fn get(&self, name: &str) -> Option<&str> {
@@ -308,5 +357,17 @@ mod tests {
         std::fs::write(&path, "{broken").unwrap();
         assert!(AppearanceBook::load(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn appearance_book_paths_cannot_leave_their_folder() {
+        let dir = Path::new("books");
+        for bad in ["..", "../x", r"a\b", "C:x", ""] {
+            let path = AppearanceBook::file_path(dir, bad);
+            assert_eq!(path.parent(), Some(dir), "{bad:?} -> {path:?}");
+            assert!(AppearanceBook::try_file_path(dir, bad).is_err(), "{bad:?}");
+        }
+        // Dots inside a name are harmless; existing books keep their file name.
+        assert_eq!(AppearanceBook::file_path(dir, "era..v2"), dir.join("era..v2.json"));
     }
 }

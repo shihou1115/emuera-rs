@@ -363,3 +363,37 @@ fn whole_file_assets_match_rendered_pixels_and_crops_use_png() {
         assert_eq!(read_png(crop.0).dimensions(), (1, 1));
     }
 }
+
+#[test]
+fn resource_image_paths_stay_inside_resources_and_keep_declared_rects() {
+    let dir = TestDir::new();
+    let sub = dir.0.join("resources").join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    RgbaImage::new(2, 2).save(dir.0.join("resources").join("Shared.png")).unwrap();
+    RgbaImage::new(2, 2).save(dir.0.join("outside.png")).unwrap();
+    let absolute = dir.0.join("outside.png");
+    fs::write(sub.join("sprites.csv"), format!(concat!(
+        "up,..\\shared.png\n",
+        "wide, ../Shared.png ,1,0,5,2\n",
+        "escape,../../outside.png\n",
+        "sneaky,../sub/../../outside.png\n",
+        "absolute,{}\n",
+    ), absolute.display())).unwrap();
+    let mut store = ContentStore::default();
+    let mut diag = DiagnosticSink::default();
+    store.load_contents(&dir.0, &Config::default(), &mut diag).unwrap();
+    // `..` that stays under resources/ works; a partly outside rectangle is not clipped (C#).
+    assert_eq!(store.sprite_size("up"), Some((2, 2)));
+    assert_eq!(store.sprite_size("wide"), Some((5, 2)));
+    for name in ["escape", "sneaky", "absolute"] {
+        assert_eq!(store.sprite_size(name), None, "{name}");
+    }
+    assert_eq!(diag.warnings().len(), 3, "{:?}", diag.warnings());
+}
+
+#[test]
+fn oversized_sprites_are_not_rendered() {
+    let mut store = ContentStore::default();
+    store.insert_sprite("huge", Sprite::SpriteAnime(SpriteAnime::new(i32::MAX, i32::MAX)));
+    assert_eq!(store.render_sprite_png("huge", 0), None);
+}

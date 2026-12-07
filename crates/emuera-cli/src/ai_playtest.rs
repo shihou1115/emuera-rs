@@ -48,33 +48,46 @@ struct Options {
 }
 
 impl Options {
-    fn parse(args: &[String], replay: bool) -> Result<Self> {
+    fn parse(args: &[String], replay: bool) -> Result<Option<Self>> {
         let mut options = Self::default();
+        let mut game: Option<PathBuf> = None;
+        let mut trace: Option<PathBuf> = None;
         let mut args = args.iter().map(String::as_str);
-        options.game = args.next().filter(|s| !s.starts_with("--")).ok_or("Missing game_dir")?.into();
-        if replay {
-            options.trace = Some(args.next().filter(|s| !s.starts_with("--")).ok_or("Missing trace.json")?.into());
-        }
-        while let Some(flag) = args.next() {
-            let mut value = || args.next().ok_or_else(|| format!("Missing value for {flag}"));
-            match flag {
-                "--save-dir" => options.save = Some(value()?.into()),
-                "--report" => options.report = Some(value()?.into()),
-                "--max-steps" => options.max_steps = Some(value()?.parse()?),
-                "--debug" => options.debug = true,
-                "--json" => options.json = true,
-                "--goal" if !replay => options.goal = Some(value()?.into()),
-                "--seed" if !replay => options.seed = Some(value()?.parse()?),
-                "--max-turns" if !replay => options.max_turns = Some(value()?.parse()?),
-                "--llm-config" if !replay => options.config = Some(value()?.into()),
-                "--record" if !replay => options.record = Some(value()?.into()),
-                "--mock-script" if !replay => options.mock = Some(value()?.into()),
-                "--offline" if !replay => options.offline = true,
-                "--allow-remote" if !replay => options.allow_remote = true,
-                _ => return Err(format!("Unknown option {flag}").into()),
+        while let Some(arg) = args.next() {
+            if matches!(arg, "-h" | "--help") {
+                return Ok(None);
+            }
+            if arg.starts_with('-') {
+                let mut value = || args.next().ok_or_else(|| format!("Missing value for {arg}"));
+                match arg {
+                    "--save-dir" => options.save = Some(value()?.into()),
+                    "--report" => options.report = Some(value()?.into()),
+                    "--max-steps" => options.max_steps = Some(value()?.parse()?),
+                    "--debug" => options.debug = true,
+                    "--json" => options.json = true,
+                    "--goal" if !replay => options.goal = Some(value()?.into()),
+                    "--seed" if !replay => options.seed = Some(value()?.parse()?),
+                    "--max-turns" if !replay => options.max_turns = Some(value()?.parse()?),
+                    "--llm-config" if !replay => options.config = Some(value()?.into()),
+                    "--record" if !replay => options.record = Some(value()?.into()),
+                    "--mock-script" if !replay => options.mock = Some(value()?.into()),
+                    "--offline" if !replay => options.offline = true,
+                    "--allow-remote" if !replay => options.allow_remote = true,
+                    _ => return Err(format!("Unknown option {arg}").into()),
+                }
+            } else if game.is_none() {
+                game = Some(arg.into());
+            } else if replay && trace.is_none() {
+                trace = Some(arg.into());
+            } else {
+                return Err(format!("Unexpected argument {arg}").into());
             }
         }
-        Ok(options)
+        options.game = game.ok_or("Missing game_dir")?;
+        if replay {
+            options.trace = Some(trace.ok_or("Missing trace.json")?);
+        }
+        Ok(Some(options))
     }
 }
 
@@ -773,13 +786,19 @@ fn run(options: Options) -> Result<bool> {
 }
 
 pub(super) fn command(args: &[String], replay: bool) -> ExitCode {
-    if args.first().is_some_and(|arg| matches!(arg.as_str(), "--help" | "-h")) {
-        usage();
-        return ExitCode::SUCCESS;
-    }
-    match Options::parse(args, replay).and_then(run) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+    match Options::parse(args, replay) {
+        Ok(None) => {
+            usage();
+            ExitCode::SUCCESS
+        }
+        Ok(Some(options)) => match run(options) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(error) => {
+                eprintln!("Error: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Err(error) => {
             eprintln!("Error: {error}");
             ExitCode::FAILURE
@@ -817,5 +836,17 @@ mod tests {
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         let round_tripped = ResponseSnapshot::from(async_resp);
         assert_eq!(decode_base64(round_tripped.image_base64.as_deref().unwrap()).unwrap(), bytes);
+    }
+
+    #[test]
+    fn options_accept_flags_before_positional_arguments() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let options = Options::parse(&args(&["--json", "game", "--max-steps", "3", "t.json"]), true).unwrap().unwrap();
+        assert_eq!(options.game, PathBuf::from("game"));
+        assert_eq!(options.trace, Some(PathBuf::from("t.json")));
+        assert!(options.json);
+        assert!(Options::parse(&args(&["game", "--help"]), false).unwrap().is_none());
+        assert!(Options::parse(&args(&["game", "extra"]), false).is_err());
+        assert!(Options::parse(&args(&["game"]), true).is_err());
     }
 }
