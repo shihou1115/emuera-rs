@@ -95,11 +95,6 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                     }
                 }
 
-                if code == FunctionCode::SIF {
-                    pending_sif = Some(idx);
-                    continue;
-                }
-
                 // Restrict lines inside PRINTDATA / STRDATA / DATALIST / TRY*LIST
                 if let Some(top) = stack.last() {
                     if top.code.is_data_container()
@@ -147,6 +142,11 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                         }
                         continue;
                     }
+                }
+
+                if code == FunctionCode::SIF {
+                    pending_sif = Some(idx);
+                    continue;
                 }
 
                 if code.is_block_opener() {
@@ -628,7 +628,9 @@ pub(super) fn set_jump_to_label(
             | FunctionCode::TRYJUMP
             | FunctionCode::TRYCCALL
             | FunctionCode::TRYCJUMP
-            | FunctionCode::CALLF => {
+            | FunctionCode::CALLF
+            | FunctionCode::TRYCALLF => {
+                let is_callf = matches!(code, FunctionCode::CALLF | FunctionCode::TRYCALLF);
                 if let InstructionArg::Call(call_arg) = &arg
                     && !call_arg.is_form
                     && let Expr::Str(target_name) = &call_arg.name
@@ -638,9 +640,10 @@ pub(super) fn set_jump_to_label(
                     if let Some(target_id) = program.non_event_labels.get(&key).copied() {
                         let target_fn = &program.labels[target_id.0];
                         let is_target_method = target_fn.method_return_type.is_some();
-                        if code == FunctionCode::CALLF && !is_target_method {
+                        if is_callf && !is_target_method {
                             let msg = format!(
-                                "CALLFの対象@{target_name}が#FUNCTION/#FUNCTIONS関数ではありません"
+                                "{}の対象@{target_name}が#FUNCTION/#FUNCTIONS関数ではありません",
+                                code.canonical_name()
                             );
                             diag.warn(&msg, Some(pos), WarningLevel::Error);
                             if let Some(node) =
@@ -650,7 +653,7 @@ pub(super) fn set_jump_to_label(
                             }
                             continue;
                         }
-                        if code != FunctionCode::CALLF && is_target_method {
+                        if !is_callf && is_target_method {
                             let msg = format!(
                                 "関数@{target_name}は#FUNCTION指定されているためCALLでは呼び出せません"
                             );
@@ -673,7 +676,7 @@ pub(super) fn set_jump_to_label(
                                             node.arg.get_mut()
                                         {
                                             call_mut.converted = Some(converted);
-                                            if code != FunctionCode::CALLF {
+                                            if !is_callf {
                                                 call_mut.args = Box::new([]);
                                             }
                                         }
@@ -694,7 +697,7 @@ pub(super) fn set_jump_to_label(
                         {
                             node.set_jump_to_label(Some(target_id));
                         }
-                    } else if code != FunctionCode::CALLF
+                    } else if !is_callf
                         && config.compati_call_event
                         && program.event_labels.contains_key(&key)
                     {

@@ -202,6 +202,10 @@ pub(super) fn set_labels_arg(
             } else {
                 TermEndWith::COMMA_ASSIGNMENT
             };
+            let has_explicit_subscript = matches!(
+                wc.collection.get(wc.pointer + 1).map(|e| &e.word),
+                Some(emuera_core::Word::Symbol(':'))
+            );
             let var_expr = {
                 let mut pctx = ParseContext {
                     config,
@@ -282,6 +286,18 @@ pub(super) fn set_labels_arg(
                 break;
             }
 
+            if var.is_ref && has_explicit_subscript {
+                let msg = format!(
+                    "関数@{}の参照型引数{}に添え字は指定できません",
+                    fl.name,
+                    var.name()
+                );
+                diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
+                fl.mark_error(msg);
+                failed = true;
+                break;
+            }
+
             // Formal variable indices must be constant
             if !var.is_ref
                 && var
@@ -306,9 +322,17 @@ pub(super) fn set_labels_arg(
                     code: VariableCode::ARG,
                     ..
                 } => {
-                    if let [Expr::Int(i)] = var.args.as_ref()
-                        && *i >= 0
-                    {
+                    if let [Expr::Int(i)] = var.args.as_ref() {
+                        if !(0..1_000_000).contains(i) {
+                            let msg = format!(
+                                "関数@{}のARG添え字({})が許容範囲(0〜999999)外です",
+                                fl.name, i
+                            );
+                            diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
+                            fl.mark_error(msg);
+                            failed = true;
+                            break;
+                        }
                         max_arg_len = max_arg_len.max(*i as usize + 1);
                     }
                 }
@@ -316,9 +340,17 @@ pub(super) fn set_labels_arg(
                     code: VariableCode::ARGS,
                     ..
                 } => {
-                    if let [Expr::Int(i)] = var.args.as_ref()
-                        && *i >= 0
-                    {
+                    if let [Expr::Int(i)] = var.args.as_ref() {
+                        if !(0..1_000_000).contains(i) {
+                            let msg = format!(
+                                "関数@{}のARGS添え字({})が許容範囲(0〜999999)外です",
+                                fl.name, i
+                            );
+                            diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
+                            fl.mark_error(msg);
+                            failed = true;
+                            break;
+                        }
                         max_args_len = max_args_len.max(*i as usize + 1);
                     }
                 }

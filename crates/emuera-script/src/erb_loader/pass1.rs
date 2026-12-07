@@ -623,17 +623,98 @@ struct VariDecl {
     assign: Option<String>,
 }
 
+/// Cuts a trailing `;` comment that is outside a `"..."` literal.
+fn strip_vari_comment(s: &str) -> &str {
+    let mut in_double = false;
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' if in_double => {
+                chars.next();
+            }
+            '"' => in_double = !in_double,
+            ';' if !in_double => return &s[..i],
+            _ => {}
+        }
+    }
+    s
+}
+
+fn split_vari_assignment(s: &str) -> (&str, &str) {
+    let mut in_double = false;
+    let mut depth: usize = 0;
+    let mut prev: Option<char> = None;
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if in_double {
+            if c == '\\' {
+                chars.next();
+            } else if c == '"' {
+                in_double = false;
+            }
+            prev = Some(c);
+            continue;
+        }
+        match c {
+            '"' => in_double = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 => {
+                let next_is_eq = matches!(chars.peek(), Some((_, '=')));
+                let prev_is_op = matches!(
+                    prev,
+                    Some('=' | '!' | '<' | '>' | '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^')
+                );
+                if !next_is_eq && !prev_is_op {
+                    return (&s[..i], &s[i + 1..]);
+                }
+            }
+            _ => {}
+        }
+        prev = Some(c);
+    }
+    (s, "")
+}
+
+fn split_vari_commas(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut in_double = false;
+    let mut depth: usize = 0;
+    let mut start = 0;
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if in_double {
+            if c == '\\' {
+                chars.next();
+            } else if c == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_double = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
 /// `VARI X = 式` / `VARI X, 3` / `VARI X, 3, 5` / `VARS X = "文字列"` を解釈する。
 /// - 配列サイズは指定した値そのまま (`VARI GID, 3` は GID:0〜2)。
 /// - `VARI` の初期値は実行のたびに評価される整数式。省略時は 0。
 /// - `VARS` の初期値は最初と最後の `"` に挟まれた文字列をそのまま使う。省略時は空文字列。
 fn parse_vari(is_str: bool, raw_arg: &str) -> VariDecl {
-    let stmt = raw_arg.split(';').next().unwrap_or_default();
-    let (left, right) = match stmt.split_once('=') {
-        Some((l, r)) => (l, r),
-        None => (stmt, ""),
-    };
-    let mut parts = left.split(',');
+    let stmt = strip_vari_comment(raw_arg);
+    let (left, right) = split_vari_assignment(stmt);
+    let raw_parts = split_vari_commas(left);
+    let mut parts = raw_parts.into_iter();
     let name = parts.next().unwrap_or_default().trim().to_string();
     let lengths: Vec<&str> = parts.map(str::trim).collect();
     let kw = if is_str { "DIMS" } else { "DIM" };
@@ -668,5 +749,33 @@ pub(super) fn warn_erd_identifier_duplicate(
             Some(pos.clone()),
             WarningLevel::Warn,
         );
+    }
+}
+
+#[cfg(test)]
+mod vari_tests {
+    use super::parse_vari;
+
+    #[test]
+    fn vars_initializer_keeps_semicolon_and_comma_inside_quotes() {
+        let d = parse_vari(true, r#"AUDIT_S = "a;b,c" ; trailing comment"#);
+        assert_eq!(d.name, "AUDIT_S");
+        assert_eq!(d.dim, "DIMS DYNAMIC AUDIT_S");
+        assert_eq!(d.assign.as_deref(), Some(r#"AUDIT_S '= "a;b,c""#));
+    }
+
+    #[test]
+    fn vari_array_lengths_ignore_commas_in_parentheses() {
+        let d = parse_vari(false, "AUDIT_I, MAX(2, 3)");
+        assert_eq!(d.dim, "DIM DYNAMIC AUDIT_I, MAX(2, 3)");
+        assert!(d.assign.is_none());
+    }
+
+    #[test]
+    fn vari_initializer_splits_on_first_plain_assignment_only() {
+        let d = parse_vari(false, "AUDIT_I = A == 1 ; note");
+        assert_eq!(d.assign.as_deref(), Some("AUDIT_I = A == 1"));
+        let d = parse_vari(false, "AUDIT_I");
+        assert_eq!(d.assign.as_deref(), Some("AUDIT_I = 0"));
     }
 }

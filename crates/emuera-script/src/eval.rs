@@ -468,12 +468,7 @@ pub fn eval_case_match(
         (Value::Str(s), CaseExpr::To { left, right }) => {
             let l = comparison_str(left, ctx)?;
             let r = comparison_str(right, ctx)?;
-            if ctx.config.ignore_case {
-                Ok(l.to_ascii_uppercase() <= s.to_ascii_uppercase()
-                    && s.to_ascii_uppercase() <= r.to_ascii_uppercase())
-            } else {
-                Ok(l.as_ref() <= s.as_str() && s.as_str() <= r.as_ref())
-            }
+            Ok(l.as_ref() <= s.as_str() && s.as_str() <= r.as_ref())
         }
         (Value::Str(s), CaseExpr::Is { op, rhs }) => {
             let cmp = make_binary_expr(*op, Expr::Str(s.as_str().into()), rhs.clone())?;

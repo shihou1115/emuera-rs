@@ -3,7 +3,7 @@ mod control_flow;
 mod pass1;
 mod pass2;
 mod pass3;
-mod preprocess;
+pub(crate) mod preprocess;
 
 use crate::program::Program;
 use emuera_core::{Config, DiagnosticSink, EmueraError, EraStreamReader, RenameMap, ReplaceConfig, UseLanguage, decode_era_bytes};

@@ -184,20 +184,7 @@ pub fn var_lengths(var: &VariableRef, ctx: &EvalContext<'_>) -> Result<VarLength
     match &var.target {
         VarTarget::Builtin(code) => builtin_var_lengths(*code, ctx),
         VarTarget::Local { code, sub_key, slot } => {
-            if let Ok(key) = resolve_local_key(*code, sub_key.as_deref(), *slot, ctx) {
-                if code.is_int() {
-                    if let Some(v) = ctx.vars.local_ints.row(key.0, key.1, key.2) {
-                        return Ok(VarLengths::from_1(v.len()));
-                    }
-                } else if let Some(v) = ctx.vars.local_strs.row(key.0, key.1, key.2) {
-                    return Ok(VarLengths::from_1(v.len()));
-                }
-            }
-            if code.is_int() {
-                Ok(VarLengths::from_1(ctx.constant.variable_int_array_length[code.slot_index()]))
-            } else {
-                Ok(VarLengths::from_1(ctx.constant.variable_str_array_length[code.slot_index()]))
-            }
+            Ok(local_var_lengths(*code, sub_key.as_deref(), *slot, ctx))
         }
         VarTarget::UserGlobal { name, slot } => {
             let def = ctx
@@ -228,6 +215,28 @@ pub fn var_lengths(var: &VariableRef, ctx: &EvalContext<'_>) -> Result<VarLength
                 })
             }
         }
+    }
+}
+
+pub fn local_var_lengths(
+    code: VariableCode,
+    sub_key: Option<&str>,
+    slot: u32,
+    ctx: &EvalContext<'_>,
+) -> VarLengths {
+    if let Ok(key) = resolve_local_key(code, sub_key, slot, ctx) {
+        if code.is_int() {
+            if let Some(v) = ctx.vars.local_ints.row(key.0, key.1, key.2) {
+                return VarLengths::from_1(v.len());
+            }
+        } else if let Some(v) = ctx.vars.local_strs.row(key.0, key.1, key.2) {
+            return VarLengths::from_1(v.len());
+        }
+    }
+    if code.is_int() {
+        VarLengths::from_1(ctx.constant.variable_int_array_length[code.slot_index()])
+    } else {
+        VarLengths::from_1(ctx.constant.variable_str_array_length[code.slot_index()])
     }
 }
 
@@ -1186,26 +1195,26 @@ fn set_builtin_str(
 
 pub fn get_palam_lv(pl: i64, max_lv: i64, ctx: &EvalContext<'_>) -> i64 {
     let palamlv = ctx.vars.int_1d(VariableCode::PALAMLV);
-    let limit = max_lv.max(0) as usize;
-    for i in 0..limit {
-        let border = palamlv.get(i + 1).copied().unwrap_or(0);
-        if pl < border {
+    let max_possible = palamlv.len().saturating_sub(1) as i64;
+    let clamped = max_lv.clamp(0, max_possible);
+    for i in 0..(clamped as usize) {
+        if pl < palamlv[i + 1] {
             return i as i64;
         }
     }
-    max_lv
+    clamped
 }
 
 pub fn get_exp_lv(pl: i64, max_lv: i64, ctx: &EvalContext<'_>) -> i64 {
     let explv = ctx.vars.int_1d(VariableCode::EXPLV);
-    let limit = max_lv.max(0) as usize;
-    for i in 0..limit {
-        let border = explv.get(i + 1).copied().unwrap_or(0);
-        if pl < border {
+    let max_possible = explv.len().saturating_sub(1) as i64;
+    let clamped = max_lv.clamp(0, max_possible);
+    for i in 0..(clamped as usize) {
+        if pl < explv[i + 1] {
             return i as i64;
         }
     }
-    max_lv
+    clamped
 }
 
 pub fn get_chara(no: i64, ctx: &EvalContext<'_>) -> i64 {
@@ -1445,6 +1454,9 @@ pub fn max_min_array(
     is_max: bool,
     ctx: &mut EvalContext<'_>,
 ) -> Result<i64, EmueraError> {
+    if start >= end {
+        return Ok(0);
+    }
     let mut first_idx = fixed_prefix.to_vec();
     first_idx.push(start);
     let mut best = get_var_int_at(var, &first_idx, ctx)?;
@@ -1467,6 +1479,9 @@ pub fn max_min_carray(
     is_max: bool,
     ctx: &mut EvalContext<'_>,
 ) -> Result<i64, EmueraError> {
+    if start >= end {
+        return Ok(0);
+    }
     let mut first_idx = vec![start];
     first_idx.extend_from_slice(elem_indices);
     let mut best = get_var_int_at(var, &first_idx, ctx)?;
@@ -1738,6 +1753,11 @@ pub fn get_joined_str(
 /// Private mod v9: 64-bit safe multi-array lockstep sort.
 pub fn array_msort(vars: &[&VariableRef], ctx: &mut EvalContext<'_>) -> Result<i64, EmueraError> {
     let key_var = vars[0];
+    if key_var.is_chara || key_var.dimensions != 1 {
+        return Err(EmueraError::code(
+            "ARRAYMSORT関数の1番目の引数にソートできない変数が指定されました",
+        ));
+    }
     let key_len = var_lengths(key_var, ctx)?[0];
     let perm: Vec<usize> = match key_var.value_type {
         crate::value::ValueType::Int => {
@@ -1757,7 +1777,7 @@ pub fn array_msort(vars: &[&VariableRef], ctx: &mut EvalContext<'_>) -> Result<i
             for i in 0..key_len {
                 let s = get_var_str_at(key_var, &[i as i64], ctx)?;
                 if s.is_empty() {
-                    return Ok(0);
+                    break;
                 }
                 items.push((s, i));
             }

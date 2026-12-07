@@ -89,9 +89,19 @@ pub fn check_args(id: M, name: &str, args: &[Option<Expr>]) -> Result<(), Emuera
                 3 => optional_arg(name, args, 2, Int),
                 4 => match (&args[2], &args[3]) {
                     (Some(Expr::Var(g)), Some(Expr::Var(m)))
-                        if g.value_type == Int && m.value_type == Str && !g.is_const && !m.is_const => Ok(()),
+                        if g.value_type == Int
+                            && !g.is_const
+                            && !g.is_calc
+                            && m.value_type == Str
+                            && !m.is_const
+                            && !m.is_calc
+                            && !m.is_chara
+                            && m.dimensions == 1 =>
+                    {
+                        Ok(())
+                    }
                     _ => Err(EmueraError::code(format!(
-                        "{name}関数の3番目と4番目の引数には整数型変数と文字列型配列変数を指定してください"
+                        "{name}関数の3番目と4番目の引数には書き込み可能な整数型変数と文字列型1次元配列変数を指定してください"
                     ))),
                 },
                 _ => Ok(()),
@@ -351,13 +361,31 @@ fn var_set_ex(
                 .collect();
         }
     }
-    let chara: Vec<i64> = explicit.iter().take(chara_prefix).copied().collect();
-    for prefix in prefix_sets {
-        for i in start..end {
-            let idx: Vec<i64> = chara.iter().chain(prefix.iter()).copied().chain(std::iter::once(i)).collect();
-            match value {
-                Value::Int(n) => set_var_int_at(var, &idx, *n, ctx)?,
-                Value::Str(s) => set_var_str_at(var, &idx, s.clone(), ctx)?,
+    // An omitted character index means TARGET (the usual Emuera default); the
+    // "set all dimensions" flag only widens the element dimensions, not the character.
+    let chara_list: Vec<Vec<i64>> = if var.is_chara {
+        if explicit.is_empty() {
+            let target = ctx
+                .vars
+                .int_1d(emuera_data::VariableCode::TARGET)
+                .first()
+                .copied()
+                .unwrap_or(0);
+            vec![vec![target]]
+        } else {
+            vec![vec![explicit[0]]]
+        }
+    } else {
+        vec![Vec::new()]
+    };
+    for chara in &chara_list {
+        for prefix in &prefix_sets {
+            for i in start..end {
+                let idx: Vec<i64> = chara.iter().chain(prefix.iter()).copied().chain(std::iter::once(i)).collect();
+                match value {
+                    Value::Int(n) => set_var_int_at(var, &idx, *n, ctx)?,
+                    Value::Str(s) => set_var_str_at(var, &idx, s.clone(), ctx)?,
+                }
             }
         }
     }
@@ -442,7 +470,9 @@ pub fn eval(id: M, args: &[Option<Expr>], ctx: &mut EvalContext<'_>) -> Result<V
         M::SetVar => {
             let name = str_arg(args, 0, ctx)?;
             let var = require_var(&name, ctx)?;
-            if var.is_const || var.is_calc {
+            if var.is_const
+                || (var.is_calc && var.var_code() != Some(emuera_data::VariableCode::WINDOW_TITLE))
+            {
                 return Err(EmueraError::code(format!("\"{name}\"が変数ではありません")));
             }
             let value = eval_expr(args[1].as_ref().expect("checked"), ctx)?;
@@ -498,16 +528,9 @@ pub fn eval(id: M, args: &[Option<Expr>], ctx: &mut EvalContext<'_>) -> Result<V
                         unreachable!("checked")
                     };
                     set_var_int(gvar, groups as i64, ctx)?;
-                    let base = if mvar.is_no_arg { crate::VarIndices::Inline { data: [0; 4], len: 0 } } else { eval_var_indices(mvar, ctx)? };
                     let len = var_lengths(mvar, ctx)?.last().copied().unwrap_or(0);
                     for (i, s) in flat().into_iter().enumerate().take(len) {
-                        let mut idx = base.to_vec();
-                        if let Some(last) = idx.last_mut() {
-                            *last = i as i64;
-                        } else {
-                            idx.push(i as i64);
-                        }
-                        set_var_str_at(mvar, &idx, s, ctx)?;
+                        set_var_str_at(mvar, &[i as i64], s, ctx)?;
                     }
                 }
                 _ => {}

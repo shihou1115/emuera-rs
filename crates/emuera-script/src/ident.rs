@@ -334,6 +334,9 @@ const BUILTIN_INSTRUCTIONS: &[&str] = &[
     "PRINTCPERLINE",
     "SAVENOS",
     "ENCODETOUNI",
+    "ARRAYSORTLOCALE",
+    "MATCHALL",
+    "DT_COLUMN_OPTIONS",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -642,3 +642,82 @@ fn em_ee_erb_continuations_use_configured_separator() {
         assert!(matches!(arg, Some(InstructionArg::RawStr(text)) if text.as_ref() == expected), "{arg:?}");
     }
 }
+
+// ---- Audit areas 03/04 regression tests ----
+
+#[test]
+fn audit_loader_arg_limits_ref_subscripts_and_trycallf() {
+    let mut h = Harness::new();
+    let src = r#"
+@SYSTEM_TITLE
+    TRYCALLF NOT_A_METHOD
+    TRYCALLF NO_SUCH_FUNCTION
+    RETURN
+@BIG_ARG(ARG:1000000)
+    RETURN
+@NOT_A_METHOD
+    RETURN
+"#;
+    let _ = h.load_sources(&[("AUDIT.ERB", src)], reduce_all());
+    let diags = h.diag.drain();
+    assert!(diags.iter().any(|w| w.message.contains("ARG添え字(1000000)")), "{diags:?}");
+    assert!(
+        diags.iter().any(|w| w.message.contains("TRYCALLFの対象@NOT_A_METHOD")),
+        "{diags:?}"
+    );
+    // A missing target of a TRY* call is not reported.
+    assert!(!diags.iter().any(|w| w.message.contains("NO_SUCH_FUNCTION")), "{diags:?}");
+}
+
+#[test]
+fn audit_loader_vars_initializer_keeps_semicolons_and_commas_in_strings() {
+    let mut h = Harness::new();
+    h.config.use_scoped_variable_instruction = true;
+    h.idents = IdentifierDictionary::new(&h.config, &h.constant);
+    let src = r#"
+@SYSTEM_TITLE
+    VARS AUDIT_S = "a;b,c" ; trailing comment
+    VARI AUDIT_I, 3 = 1 + (2 * 3)
+    PRINTSL AUDIT_S
+    RETURN
+"#;
+    let _ = h.load_sources(&[("AUDIT.ERB", src)], reduce_all());
+    let diags = h.diag.drain();
+    assert!(diags.iter().all(|w| w.level < WarningLevel::Error), "{diags:?}");
+}
+
+#[test]
+fn audit_loader_sif_inside_printdata_is_rejected_and_nested_if_in_skip() {
+    let mut h = Harness::new();
+    let src = r#"
+@SYSTEM_TITLE
+    PRINTDATA
+        SIF 1
+        DATA x
+    ENDDATA
+[SKIPSTART]
+[IF_NDEBUG]
+    THIS LINE MUST STAY SKIPPED
+[ENDIF]
+[SKIPEND]
+    RETURN
+"#;
+    let _ = h.load_sources(&[("AUDIT.ERB", src)], reduce_all());
+    let diags = h.diag.drain();
+    assert!(diags.iter().any(|w| w.message.contains("PRINTDATAとENDDATAの間")), "{diags:?}");
+    assert!(!diags.iter().any(|w| w.message.contains("THIS")), "{diags:?}");
+}
+
+#[test]
+fn audit_string_compound_mult_assignment() {
+    let mut h = Harness::new();
+    let src = r#"
+@SYSTEM_TITLE
+    LOCALS = "ab"
+    LOCALS *= 3
+    RETURN
+"#;
+    let _ = h.load_sources(&[("AUDIT.ERB", src)], reduce_all());
+    let diags = h.diag.drain();
+    assert!(diags.iter().all(|w| w.level < WarningLevel::Error), "{diags:?}");
+}

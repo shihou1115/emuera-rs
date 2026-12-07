@@ -705,6 +705,8 @@ impl FunctionCode {
                 | Self::TRYCALLLIST
                 | Self::TRYJUMPLIST
                 | Self::TRYGOTOLIST
+                | Self::TRYCALLF
+                | Self::TRYCALLFORMF
         )
     }
 
@@ -741,6 +743,7 @@ impl FunctionCode {
                 | Self::TRYCCALL
                 | Self::TRYCJUMP
                 | Self::CALLF
+                | Self::TRYCALLF
                 | Self::FUNC
         )
     }
