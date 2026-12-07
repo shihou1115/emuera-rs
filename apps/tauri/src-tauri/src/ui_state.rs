@@ -11,8 +11,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -235,6 +236,10 @@ pub fn store_ui_state(dir: &Path, state: &UiPersistedState) -> io::Result<()> {
 // ------------------------------------------------------------------------------------------------
 // Managed state + window hooks
 
+/// How long OS window-event recording stays suppressed after a programmatic frame update, so
+/// delayed `Resized` / `Moved` events cannot write back cleared config geometry.
+const TRACKING_POST_APPLY_GRACE: Duration = Duration::from_millis(250);
+
 /// In-memory UI state shared by the window-event hook and the two commands.
 #[derive(Default)]
 pub struct UiStateStore {
@@ -242,6 +247,9 @@ pub struct UiStateStore {
     state: Mutex<UiPersistedState>,
     /// False until the startup restore ran, so creation-time resize events cannot overwrite the file.
     tracking: AtomicBool,
+    pause_count: AtomicUsize,
+    apply_lock: Mutex<()>,
+    suppress_until: Mutex<Option<Instant>>,
     dirty: AtomicBool,
 }
 
@@ -285,25 +293,51 @@ impl UiStateStore {
         let _ = self.flush();
     }
 
-    /// Runs `f` with event tracking off (so a programmatic resize/move is not recorded as the
-    /// player's choice), then restores the previous tracking flag, even when `f` panics.
+    /// Runs `f` serially with event tracking paused (reference-counted so nested calls never leave
+    /// tracking stuck off, and panic-safe), followed by a brief suppression window so late OS
+    /// `Resized` / `Moved` notifications triggered by `f` do not resurrect cleared geometry.
     pub fn with_tracking_paused<R>(&self, f: impl FnOnce() -> R) -> R {
-        struct Restore<'a> {
-            flag: &'a AtomicBool,
-            previous: bool,
+        self.with_tracking_paused_with_grace(TRACKING_POST_APPLY_GRACE, f)
+    }
+
+    fn with_tracking_paused_with_grace<R>(&self, grace: Duration, f: impl FnOnce() -> R) -> R {
+        struct Guard<'a> {
+            _apply: Option<std::sync::MutexGuard<'a, ()>>,
+            store: &'a UiStateStore,
+            grace: Duration,
         }
-        impl Drop for Restore<'_> {
+        impl Drop for Guard<'_> {
             fn drop(&mut self) {
-                self.flag.store(self.previous, Ordering::SeqCst);
+                if !self.grace.is_zero()
+                    && let Ok(mut until) = self.store.suppress_until.lock()
+                {
+                    let target = Instant::now() + self.grace;
+                    *until = Some(until.map_or(target, |prev| prev.max(target)));
+                }
+                self.store.pause_count.fetch_sub(1, Ordering::SeqCst);
             }
         }
-        let _restore = Restore { flag: &self.tracking, previous: self.tracking.swap(false, Ordering::SeqCst) };
+        let apply = self.apply_lock.lock().ok();
+        self.pause_count.fetch_add(1, Ordering::SeqCst);
+        let _guard = Guard { _apply: apply, store: self, grace };
         f()
     }
 
-    /// Whether window events are being recorded.
+    fn is_suppressed(&self) -> bool {
+        let Ok(mut until) = self.suppress_until.lock() else { return false };
+        match *until {
+            Some(deadline) if Instant::now() < deadline => true,
+            Some(_) => {
+                *until = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Whether window events are actively being recorded.
     pub fn is_tracking(&self) -> bool {
-        self.tracking.load(Ordering::SeqCst)
+        self.tracking.load(Ordering::SeqCst) && self.pause_count.load(Ordering::SeqCst) == 0
     }
 
     /// Merges a frontend update and writes the file immediately.
@@ -320,7 +354,7 @@ impl UiStateStore {
 
     /// Records the normal (restored) geometry, or only the maximized flag while maximized.
     pub fn record(&self, position: Option<(i32, i32)>, size: Option<(u32, u32)>, maximized: bool, minimized: bool) {
-        if !self.tracking.load(Ordering::SeqCst) || minimized {
+        if !self.is_tracking() || self.is_suppressed() || minimized {
             return;
         }
         let Ok(mut state) = self.state.lock() else { return };
@@ -552,5 +586,27 @@ mod tests {
         }));
         assert!(result.is_err());
         assert!(store.is_tracking());
+        // Post-apply grace blocks late OS resize events right after with_tracking_paused.
+        store.record(Some((12, 12)), Some((1000, 800)), false, false);
+        assert!(!store.has_saved_geometry());
+    }
+
+    #[test]
+    fn concurrent_tracking_pauses_restore_tracking_after_last_release() {
+        let store = std::sync::Arc::new(UiStateStore::default());
+        store.start_tracking();
+        let s1 = std::sync::Arc::clone(&store);
+        let s2 = std::sync::Arc::clone(&store);
+        let t1 = std::thread::spawn(move || s1.with_tracking_paused_with_grace(Duration::ZERO, || {
+            assert!(!s1.is_tracking());
+        }));
+        let t2 = std::thread::spawn(move || s2.with_tracking_paused_with_grace(Duration::ZERO, || {
+            assert!(!s2.is_tracking());
+        }));
+        t1.join().unwrap();
+        t2.join().unwrap();
+        assert!(store.is_tracking());
+        store.record(Some((20, 30)), Some((900, 700)), false, false);
+        assert!(store.has_saved_geometry());
     }
 }

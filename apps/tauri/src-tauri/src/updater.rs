@@ -337,21 +337,37 @@ pub fn extract_expected_sha256_for_asset(
         }
     }
     let ours = asset_name.map(asset_kind_tags).unwrap_or_default();
+    let mut explicit_matches: Vec<String> = Vec::new();
+    let mut generic_matches: Vec<String> = Vec::new();
     for line in release_body.lines() {
         let lower = line.to_ascii_lowercase();
         if !lower.contains("sha-256") && !lower.contains("sha256") {
             continue;
         }
-        if !ours.is_empty() {
-            let mentions = |tag: &&str| lower.contains(*tag);
-            let names_other = ASSET_KIND_TAGS.iter().filter(|t| !ours.contains(t)).any(mentions);
-            if names_other && !ours.iter().any(mentions) {
-                continue;
+        let mentions = |tag: &&str| lower.contains(*tag);
+        let mentions_any_tag = ASSET_KIND_TAGS.iter().any(mentions);
+        let mentions_ours = !ours.is_empty() && ours.iter().any(mentions);
+        let mentions_other = !ours.is_empty()
+            && ASSET_KIND_TAGS.iter().filter(|t| !ours.contains(t)).any(mentions);
+        if mentions_other && !mentions_ours {
+            continue;
+        }
+        for token in sha256_tokens(line) {
+            let hex = token.to_ascii_lowercase();
+            if mentions_ours {
+                if !explicit_matches.contains(&hex) {
+                    explicit_matches.push(hex);
+                }
+            } else if (ours.is_empty() || !mentions_any_tag) && !generic_matches.contains(&hex) {
+                generic_matches.push(hex);
             }
         }
-        if let Some(token) = sha256_tokens(line).next() {
-            return Some(token.to_ascii_lowercase());
-        }
+    }
+    if explicit_matches.len() == 1 {
+        return explicit_matches.into_iter().next();
+    }
+    if explicit_matches.is_empty() && generic_matches.len() == 1 {
+        return generic_matches.into_iter().next();
     }
     None
 }
@@ -1451,6 +1467,10 @@ mod tests {
         // A single untagged checksum still applies (older single-asset notes).
         let plain = format!("SHA-256: {LINUX_HEX}");
         assert_eq!(extract_expected_sha256_for_asset(None, &plain, Some(linux)).as_deref(), Some(LINUX_HEX));
+        // Multiple unmarked checksums under section headings are ambiguous and must yield None.
+        let ambiguous = format!("### Windows\nSHA-256: {WIN_HEX}\n\n### Linux\nSHA-256: {LINUX_HEX}");
+        assert_eq!(extract_expected_sha256_for_asset(None, &ambiguous, Some(linux)), None);
+        assert_eq!(extract_expected_sha256_for_asset(None, &ambiguous, Some(win)), None);
         // The asset digest always wins.
         assert_eq!(
             extract_expected_sha256_for_asset(Some(&format!("sha256:{LINUX_HEX}")), &sums, Some(win)).as_deref(),

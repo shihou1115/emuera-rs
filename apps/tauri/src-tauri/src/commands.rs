@@ -51,6 +51,28 @@ const SESSION_STACK_SIZE: usize = 256 * 1024 * 1024;
 
 type Job = Box<dyn FnOnce(&mut Option<AppSession>) + Send>;
 
+fn collect_llm_config_secrets(llm_cfg: &LlmConfig) -> Vec<String> {
+    let mut secrets = Vec::new();
+    if !llm_cfg.api_key.trim().is_empty() {
+        secrets.push(llm_cfg.api_key.clone());
+    }
+    if !llm_cfg.comfyui.api_key.trim().is_empty() {
+        secrets.push(llm_cfg.comfyui.api_key.clone());
+    }
+    for profile in llm_cfg.profiles.values() {
+        if let Some(key) = profile.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            secrets.push(key.to_owned());
+        }
+    }
+    secrets
+}
+
+fn collect_llm_config_secrets_from_dir(app_data_dir: &std::path::Path) -> Vec<String> {
+    let cfg = emuera_llm::load_config(&app_data_dir.join(emuera_llm::LLM_CONFIG_FILE_NAME))
+        .unwrap_or_default();
+    collect_llm_config_secrets(&cfg)
+}
+
 pub struct SessionHost {
     jobs: mpsc::Sender<Job>,
     startup_debug: bool,
@@ -89,8 +111,12 @@ impl SessionHost {
             let startup_game = args.game_dir.as_ref().map(|p| p.to_string_lossy().into_owned());
             if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.load_startup_game(args))) {
                 if let Some(dir) = thread_data_dir.as_deref() {
-                    let msg = crate::diag_report::extract_panic_message(payload.as_ref());
-                    let secrets: Vec<&str> = startup_game.as_deref().into_iter().collect();
+                    let msg = crate::diag_report::extract_panic_message_raw(payload.as_ref());
+                    let mut secret_strings = collect_llm_config_secrets_from_dir(dir);
+                    if let Some(game) = startup_game {
+                        secret_strings.push(game);
+                    }
+                    let secrets: Vec<&str> = secret_strings.iter().map(String::as_str).collect();
                     let _ = crate::diag_report::write_crash_log(dir, "session_startup", &msg, &secrets);
                 }
                 session = session.recover_from_panic("セッション初期化中にパニックが発生しました。");
@@ -130,9 +156,12 @@ impl SessionHost {
                 Err(payload) => {
                     if let Some(dir) = crash_dir.as_deref() {
                         let summary = session.diagnostic_summary();
-                        let game_dir = summary.game_dir_secret.as_ref().map(|p| p.to_string_lossy().into_owned());
-                        let secrets: Vec<&str> = game_dir.as_deref().into_iter().collect();
-                        let msg = crate::diag_report::extract_panic_message(payload.as_ref());
+                        let mut secret_strings = collect_llm_config_secrets_from_dir(dir);
+                        if let Some(game_dir) = summary.game_dir_secret.as_ref() {
+                            secret_strings.push(game_dir.to_string_lossy().into_owned());
+                        }
+                        let secrets: Vec<&str> = secret_strings.iter().map(String::as_str).collect();
+                        let msg = crate::diag_report::extract_panic_message_raw(payload.as_ref());
                         let _ = crate::diag_report::write_crash_log(dir, "session_job", &msg, &secrets);
                     }
                     // Replace potentially torn state with a clean recoverable session.
@@ -203,28 +232,35 @@ fn apply_window_geometry(window: &Window, ui_store: &crate::ui_state::UiStateSto
 
 /// Moves the window to the configured `SetWindowPos` spot, kept inside the monitor work areas.
 fn set_config_window_position(window: &Window, geom: &WindowGeometry) {
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let (frame_w, frame_h) = window.outer_size().ok().zip(window.inner_size().ok())
-        .map(|(outer, inner)| (
-            f64::from(outer.width.saturating_sub(inner.width)) / scale,
-            f64::from(outer.height.saturating_sub(inner.height)) / scale,
-        ))
-        .unwrap_or_default();
-    let monitors = crate::ui_state::window_monitor_rects(window);
-    match crate::ui_state::clamp_config_window_position(
-        geom.window_pos_x, geom.window_pos_y,
-        f64::from(geom.inner_width) + frame_w, f64::from(geom.inner_height) + frame_h,
-        scale, &monitors,
-    ) {
-        Some((x, y)) => {
-            let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    let apply_clamped = |scale: f64| {
+        let (frame_w, frame_h) = window.outer_size().ok().zip(window.inner_size().ok())
+            .map(|(outer, inner)| (
+                f64::from(outer.width.saturating_sub(inner.width)) / scale,
+                f64::from(outer.height.saturating_sub(inner.height)) / scale,
+            ))
+            .unwrap_or_default();
+        let monitors = crate::ui_state::window_monitor_rects(window);
+        match crate::ui_state::clamp_config_window_position(
+            geom.window_pos_x, geom.window_pos_y,
+            f64::from(geom.inner_width) + frame_w, f64::from(geom.inner_height) + frame_h,
+            scale, &monitors,
+        ) {
+            Some((x, y)) => {
+                let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+            }
+            None => {
+                let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+                    f64::from(geom.window_pos_x),
+                    f64::from(geom.window_pos_y),
+                )));
+            }
         }
-        None => {
-            let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
-                f64::from(geom.window_pos_x),
-                f64::from(geom.window_pos_y),
-            )));
-        }
+    };
+    let initial_scale = window.scale_factor().unwrap_or(1.0);
+    apply_clamped(initial_scale);
+    let post_scale = window.scale_factor().unwrap_or(initial_scale);
+    if (post_scale - initial_scale).abs() > 0.001 {
+        apply_clamped(post_scale);
     }
 }
 
@@ -492,20 +528,9 @@ pub async fn export_diagnostic_report(app: AppHandle, host: State<'_, SessionHos
         .ok()
         .and_then(|path| emuera_llm::load_config(&path).ok())
         .unwrap_or_default();
-    let mut secret_strings = Vec::new();
+    let mut secret_strings = collect_llm_config_secrets(&llm_cfg);
     if let Some(dir) = summary.game_dir_secret.as_ref() {
         secret_strings.push(dir.to_string_lossy().into_owned());
-    }
-    if !llm_cfg.api_key.trim().is_empty() {
-        secret_strings.push(llm_cfg.api_key.clone());
-    }
-    if !llm_cfg.comfyui.api_key.trim().is_empty() {
-        secret_strings.push(llm_cfg.comfyui.api_key.clone());
-    }
-    for profile in llm_cfg.profiles.values() {
-        if let Some(key) = profile.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-            secret_strings.push(key.to_owned());
-        }
     }
     let secret_refs: Vec<&str> = secret_strings.iter().map(String::as_str).collect();
     let excerpt = app

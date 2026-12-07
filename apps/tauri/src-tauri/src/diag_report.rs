@@ -33,26 +33,32 @@ pub const REDACTED: &str = "<REDACTED>";
 pub const USER_HOME: &str = "<USER_HOME>";
 /// Crash logs kept in `<app_data_dir>/logs/` after a write.
 pub const MAX_CRASH_LOGS: usize = 20;
-/// Longest panic message kept by [`extract_panic_message`] (in chars).
+/// Longest panic message kept after redaction (in chars).
 pub const MAX_PANIC_MESSAGE_CHARS: usize = 4000;
+/// Longest warning / error line kept in [`build_diagnostic_report`] after redaction (in chars).
+pub const DIAG_REPORT_LINE_MAX_CHARS: usize = 300;
 /// Shortest run after `sk-` treated as an API key.
 const MIN_SK_KEY_CHARS: usize = 8;
 
 // ------------------------------------------------------------------------------------------------
 // Panic payloads
 
-/// The message of a `catch_unwind` / panic-hook payload: `&'static str` and `String` payloads
-/// are returned as-is (truncated to [`MAX_PANIC_MESSAGE_CHARS`]), anything else as
-/// `"panic (non-string payload)"`.
-pub fn extract_panic_message(payload: &(dyn Any + Send)) -> String {
-    let message = if let Some(s) = payload.downcast_ref::<&'static str>() {
-        s
+/// The raw, untruncated message of a `catch_unwind` / panic-hook payload (`&'static str` and
+/// `String` payloads as-is, anything else as `"panic (non-string payload)"`). Prefer redacting
+/// this before truncating so a secret spanning [`MAX_PANIC_MESSAGE_CHARS`] is never left partial.
+pub fn extract_panic_message_raw(payload: &(dyn Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&'static str>() {
+        (*s).to_owned()
     } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.as_str()
+        s.clone()
     } else {
-        return "panic (non-string payload)".to_owned();
-    };
-    truncate_chars(message, MAX_PANIC_MESSAGE_CHARS)
+        "panic (non-string payload)".to_owned()
+    }
+}
+
+/// The message of a `catch_unwind` / panic-hook payload truncated to [`MAX_PANIC_MESSAGE_CHARS`].
+pub fn extract_panic_message(payload: &(dyn Any + Send)) -> String {
+    truncate_chars(&extract_panic_message_raw(payload), MAX_PANIC_MESSAGE_CHARS)
 }
 
 /// `text` cut to at most `max` chars, with `…` appended when something was cut.
@@ -66,15 +72,70 @@ fn truncate_chars(text: &str, max: usize) -> String {
 // ------------------------------------------------------------------------------------------------
 // Redaction
 
+fn current_user_home_dir() -> Option<String> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn redact_home_prefix(text: &str, home: &str) -> String {
+    let trimmed = home.trim().trim_end_matches(['\\', '/']);
+    if trimmed.is_empty() {
+        return text.to_owned();
+    }
+    let mut variants = Vec::new();
+    for v in [trimmed.to_owned(), trimmed.replace('\\', "/"), trimmed.replace('/', "\\")] {
+        if !v.is_empty() && !variants.contains(&v) {
+            variants.push(v);
+        }
+    }
+    let mut out = text.to_owned();
+    for variant in variants {
+        let needle = variant.as_bytes();
+        let bytes = out.as_bytes();
+        let mut next = String::with_capacity(out.len());
+        let mut copied = 0;
+        let mut i = 0;
+        while i + needle.len() <= bytes.len() {
+            let start_ok = out.is_char_boundary(i) && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric());
+            let end = i + needle.len();
+            let end_ok = out.is_char_boundary(end) && bytes.get(end).copied().is_none_or(ends_user_name);
+            let matched = start_ok && end_ok && if cfg!(windows) {
+                bytes[i..end].eq_ignore_ascii_case(needle)
+            } else {
+                &bytes[i..end] == needle
+            };
+            if matched {
+                next.push_str(&out[copied..i]);
+                next.push_str(USER_HOME);
+                copied = end;
+                i = end;
+            } else {
+                i += 1;
+            }
+        }
+        next.push_str(&out[copied..]);
+        out = next;
+    }
+    out
+}
+
 /// Removes secrets from diagnostic text:
 ///
-/// 1. every non-empty entry of `secrets` (also with `\` and `/` swapped, so a game directory is
+/// 1. the current OS user home directory (`USERPROFILE` / `HOME`, including names with spaces)
+///    becomes `<USER_HOME>`;
+/// 2. every non-empty entry of `secrets` (also with `\` and `/` swapped, so a game directory is
 ///    caught in either spelling) becomes `<REDACTED>`;
-/// 2. `Bearer <token>` keeps the word and replaces the token, `sk-…` keys become `<REDACTED>`;
-/// 3. `X:\Users\<name>` (any drive, case-insensitive, either separator), `/Users/<name>` and
-///    `/home/<name>` become `<USER_HOME>`.
+/// 3. `Bearer <token>` keeps the word and replaces the token, `sk-…` keys become `<REDACTED>`;
+/// 4. generic `X:\Users\<name>` (any drive, case-insensitive, either separator), `/Users/<name>`
+///    and `/home/<name>` patterns become `<USER_HOME>`.
 pub fn redact_diagnostic_text(text: &str, secrets: &[&str]) -> String {
-    let mut out = redact_secrets(text, secrets);
+    let mut out = match current_user_home_dir() {
+        Some(home) => redact_home_prefix(text, &home),
+        None => text.to_owned(),
+    };
+    out = redact_secrets(&out, secrets);
     out = redact_bearer(&out);
     out = redact_sk_keys(&out);
     redact_user_home(&out)
@@ -306,7 +367,8 @@ pub fn write_crash_log(app_data_dir: &Path, context: &str, panic_msg: &str, secr
     let _ = writeln!(text, "os: {} / {}", std::env::consts::OS, std::env::consts::ARCH);
     let _ = writeln!(text, "timestamp: {} ({secs})", format_utc(secs));
     let _ = writeln!(text, "context: {}", redact_diagnostic_text(context, secrets));
-    let _ = writeln!(text, "panic: {}", redact_diagnostic_text(&truncate_chars(panic_msg, MAX_PANIC_MESSAGE_CHARS), secrets));
+    let redacted_panic = redact_diagnostic_text(panic_msg, secrets);
+    let _ = writeln!(text, "panic: {}", truncate_chars(&redacted_panic, MAX_PANIC_MESSAGE_CHARS));
 
     let mut seq = 0u32;
     let path = loop {
@@ -396,10 +458,15 @@ pub fn build_diagnostic_report(input: &DiagnosticReportInput<'_>) -> String {
     if !input.recent_warnings.is_empty() {
         let _ = writeln!(text, "recent warnings:");
         for warning in input.recent_warnings {
-            let _ = writeln!(text, "  - {}", one_line(warning));
+            let redacted = redact_diagnostic_text(&one_line(warning), input.secrets);
+            let _ = writeln!(text, "  - {}", truncate_chars(&redacted, DIAG_REPORT_LINE_MAX_CHARS));
         }
     }
-    let _ = writeln!(text, "last error: {}", input.last_error.map_or_else(|| "none".to_owned(), one_line));
+    let formatted_error = input.last_error.map_or_else(
+        || "none".to_owned(),
+        |err| truncate_chars(&redact_diagnostic_text(&one_line(err), input.secrets), DIAG_REPORT_LINE_MAX_CHARS),
+    );
+    let _ = writeln!(text, "last error: {formatted_error}");
     let endpoint = input.llm_endpoint_host.and_then(sanitize_endpoint_host);
     match (input.llm_enabled, endpoint) {
         (false, _) => { let _ = writeln!(text, "llm: disabled"); }
@@ -600,5 +667,42 @@ mod tests {
         let summary = crate::session::AppSession::new().diagnostic_summary();
         let report = build_diagnostic_report(&DiagnosticReportInput::from_summary(&summary, &[]));
         assert!(report.contains("game loaded: no") && report.contains("llm: disabled") && report.contains("latest crash log: none"), "{report}");
+    }
+
+    #[test]
+    fn redacts_secrets_straddling_truncation_and_home_with_spaces() {
+        let dir = TempDir::new("truncate-redact");
+        let long_prefix = "a".repeat(MAX_PANIC_MESSAGE_CHARS - 4);
+        let spanning_secret = "SECRET-TOKEN-SPANNING-BOUNDARY";
+        let panic_raw = format!("{long_prefix}{spanning_secret} tail");
+        let path = write_crash_log(&dir.0, "panic-test", &panic_raw, &[spanning_secret]).unwrap();
+        let written = fs::read_to_string(path).unwrap();
+        assert!(!written.contains("SECRET-TOKEN") && !written.contains("SPANNING"), "{written}");
+
+        let warn_prefix = "w".repeat(DIAG_REPORT_LINE_MAX_CHARS - 3);
+        let warn_secret = "KEY-ACROSS-REPORT-300-BOUNDARY";
+        let warnings = vec![format!("{warn_prefix}{warn_secret}")];
+        let err_msg = format!("{warn_prefix}{warn_secret}");
+        let input = DiagnosticReportInput {
+            version: "0.1.9",
+            os: "windows",
+            arch: "x86_64",
+            loaded: true,
+            title: "Test",
+            epoch: 1,
+            warning_count: 1,
+            recent_warnings: &warnings,
+            last_error: Some(&err_msg),
+            llm_enabled: false,
+            llm_endpoint_host: None,
+            latest_crash_excerpt: None,
+            secrets: &[warn_secret],
+        };
+        let report = build_diagnostic_report(&input);
+        assert!(!report.contains("KEY-ACROSS") && !report.contains("BOUNDARY"), "{report}");
+
+        let spaced_home = redact_home_prefix(r"failed at C:\Users\Jane Doe\MyEra\save00.sav", r"C:\Users\Jane Doe");
+        assert_eq!(spaced_home, r"failed at <USER_HOME>\MyEra\save00.sav");
+        assert_eq!(redact_home_prefix("/home/Jane Doe/era/a.erb", "/home/Jane Doe"), "<USER_HOME>/era/a.erb");
     }
 }

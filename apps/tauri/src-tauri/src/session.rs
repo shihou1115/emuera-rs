@@ -1853,8 +1853,9 @@ impl AppSession {
 
 /// Most recent warnings included in [`DiagnosticSessionSummary::recent_warnings`].
 pub const DIAG_SUMMARY_RECENT_WARNINGS: usize = 5;
-/// Character cap per formatted warning / error in the summary.
-const DIAG_SUMMARY_MAX_CHARS: usize = 300;
+/// Generous pre-redaction ceiling per formatted warning / error; [`crate::diag_report::build_diagnostic_report`]
+/// applies redaction first and then truncates lines to [`crate::diag_report::DIAG_REPORT_LINE_MAX_CHARS`].
+const DIAG_SUMMARY_RAW_MAX_CHARS: usize = 16_384;
 
 /// Session state for the redacted diagnostic report (`crate::diag_report`).
 ///
@@ -1893,9 +1894,9 @@ impl AppSession {
             epoch: self.session_epoch,
             warning_count: self.warnings.len(),
             recent_warnings: self.warnings[start..].iter()
-                .map(|w| truncate_chars(&w.to_string().replace(['\r', '\n'], " "), DIAG_SUMMARY_MAX_CHARS))
+                .map(|w| truncate_chars(&w.to_string().replace(['\r', '\n'], " "), DIAG_SUMMARY_RAW_MAX_CHARS))
                 .collect(),
-            last_error: self.error.as_deref().map(|e| truncate_chars(e, DIAG_SUMMARY_MAX_CHARS)),
+            last_error: self.error.as_deref().map(|e| truncate_chars(e, DIAG_SUMMARY_RAW_MAX_CHARS)),
             game_dir_secret: self.game_dir.clone(),
         }
     }
@@ -1927,7 +1928,7 @@ mod diagnostic_summary_tests {
         assert_eq!(summary.recent_warnings.len(), DIAG_SUMMARY_RECENT_WARNINGS);
         assert!(summary.recent_warnings[0].contains("w3 next"), "{:?}", summary.recent_warnings);
         assert!(summary.recent_warnings[4].contains("w7"));
-        assert_eq!(summary.last_error.as_ref().unwrap().chars().count(), DIAG_SUMMARY_MAX_CHARS + 1);
+        assert_eq!(summary.last_error.as_ref().unwrap().len(), 1000);
         let json = serde_json::to_string(&summary).unwrap();
         assert!(!json.contains("secret-game-dir") && !json.contains("game_dir"), "{json}");
     }
