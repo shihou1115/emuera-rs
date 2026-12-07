@@ -478,6 +478,7 @@ impl AppSession {
                 self.source_fingerprint = game.source_fingerprint(game.diag.warnings().to_vec()).ok();
                 self.warnings.extend(game.diag.drain());
                 let mut console = HeadlessConsole::new();
+                console.set_record_output_events(false);
                 self.tooltip = Some(console.tooltip().clone());
                 if let Err(error) = self.macros.load_from_file(&macro_path, game.config.use_language) {
                     self.warnings.push(Warning { message: error.to_string(), position: None, level: emuera_core::WarningLevel::Warn });

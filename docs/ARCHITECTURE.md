@@ -92,7 +92,7 @@ A session *epoch* guards late results: replies produced for an earlier game sess
 | `ui_state.rs` | Window geometry and zoom persistence (`ui_state.json`), clamped to connected monitors. |
 | `sidecar.rs` | Story bookmarks under `<app_data>/ai_sidecars/`, outside the game folder. |
 | `recent.rs` | Recent-games list and game-folder resolution for drag & drop. |
-| `diag_report.rs` | **Planned for v0.1.9**: redacted crash logs and diagnostic report export. |
+| `diag_report.rs` | Redacted crash logs (`<app_data>/logs/crash-*.log`) and clipboard diagnostic report export. |
 
 ### 5.3 `emuera://` asset protocol
 

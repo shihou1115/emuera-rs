@@ -784,6 +784,19 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       onSaved: (snap, reboot) => { if (reboot) sound.stopAll(); return ctrl.applySnapshot(snap); },
       onError: (e) => toast(String(e)),
       onOpenUpdate: () => actions.update(),
+      onCopyDiagReport: async () => {
+        try {
+          const text = await invoke("export_diagnostic_report", {});
+          if (win.navigator?.clipboard?.writeText) {
+            await win.navigator.clipboard.writeText(text);
+            toast("診断レポートをクリップボードにコピーしました", 4000);
+          } else {
+            toast("クリップボードへのコピーに失敗しました", 5000);
+          }
+        } catch (e) {
+          toast(String(e), 8000);
+        }
+      },
     })),
     update: () => showUpdateDialog({
       doc,

@@ -23,7 +23,7 @@ As of v0.1.8, with v0.1.9 additions marked:
 - **External editor**: click a `file:line` to open it in your editor, using a preset (OS default / VS Code / Cursor / Sakura Editor) or your own command template. v0.1.9 adds a file picker for choosing the editor executable.
 - **Differential ERB hot reload**: when only function bodies changed, they are swapped in and the running game state is kept; otherwise the app restarts the game and says why.
 - **Window state**: window position, size and zoom are remembered and clamped back onto a connected monitor.
-- **Diagnostic report** (planned for v0.1.9): export a report with secrets and personal paths redacted, to attach to a bug report.
+- **Diagnostic report** (from v0.1.9): export a report with secrets and personal paths redacted to attach to a bug report (button in *Settings → Configuration*).
 - **Updates**: a manual *Check for Updates* with SHA-256 verification (see [Updating](#updating)).
 
 ## Updating

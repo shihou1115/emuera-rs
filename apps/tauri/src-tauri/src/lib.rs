@@ -414,7 +414,12 @@ pub fn run() {
             app.state::<ai::AiHub>().set_appearance_dir(
                 handle.path().app_data_dir().ok().map(|dir| dir.join("comfy_appearance")),
             );
-            app.manage(SessionHost::new_with_ai(args, ai_cfg.enabled, ai_cfg.comfyui.enabled));
+            app.manage(SessionHost::new_with_ai_and_data_dir(
+                args,
+                ai_cfg.enabled,
+                ai_cfg.comfyui.enabled,
+                handle.path().app_data_dir().ok(),
+            ));
             if let Some(window) = app.get_webview_window("main") {
                 let (menu, debug_item) = build_menu(&handle, "ja")?;
                 window.set_menu(menu)?;
@@ -514,6 +519,7 @@ pub fn run() {
             save_config,
             set_macro,
             output_log,
+            export_diagnostic_report,
             get_debug_state,
             run_debug_command,
             load_watch_list,

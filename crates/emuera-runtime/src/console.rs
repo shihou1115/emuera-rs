@@ -516,6 +516,7 @@ pub struct HeadlessConsole {
     /// Line currently being built.
     pub current_line: String,
     pub events: Vec<OutputEvent>,
+    record_output_events: bool,
     frontend_events: Vec<FrontendEvent>,
     has_pending_line_event: bool,
     hovered_button: String,
@@ -557,6 +558,7 @@ impl Default for HeadlessConsole {
             debug_log: String::new(),
             current_line: String::new(),
             events: Vec::new(),
+            record_output_events: true,
             frontend_events: Vec::new(),
             has_pending_line_event: false,
             hovered_button: String::new(),
@@ -592,6 +594,16 @@ impl HeadlessConsole {
     pub fn with_echo(mut self, echo: bool) -> Self {
         self.echo_stdout = echo;
         self
+    }
+
+    /// Controls whether legacy CLI [`OutputEvent`]s are accumulated in [`Self::events`].
+    /// Tauri sessions consume [`Self::take_frontend_events`] instead and disable this to avoid
+    /// unbounded growth across long play sessions.
+    pub fn set_record_output_events(&mut self, enabled: bool) {
+        self.record_output_events = enabled;
+        if !enabled {
+            self.events.clear();
+        }
     }
 
     pub fn virtual_console(&self) -> &VirtualConsole {
@@ -668,8 +680,16 @@ impl HeadlessConsole {
         self.inner.displayed_plain_lines()
     }
 
+    fn push_output_event(&mut self, event: OutputEvent) {
+        if self.record_output_events {
+            self.events.push(event);
+        }
+    }
+
     fn record_print(&mut self, text: &str) {
-        self.events.push(OutputEvent::Print(text.to_string()));
+        if self.record_output_events {
+            self.events.push(OutputEvent::Print(text.to_string()));
+        }
         if self.echo_stdout {
             print!("{text}");
         }
@@ -701,10 +721,12 @@ impl HeadlessConsole {
     }
 
     fn record_button(&mut self, text: &str, value: ButtonValue) {
-        self.events.push(OutputEvent::Button {
-            text: text.to_string(),
-            value,
-        });
+        if self.record_output_events {
+            self.events.push(OutputEvent::Button {
+                text: text.to_string(),
+                value,
+            });
+        }
         if self.echo_stdout {
             print!("{text}");
         }
@@ -716,7 +738,7 @@ impl HeadlessConsole {
 
     fn record_new_line(&mut self) {
         self.print_c_col = 0;
-        self.events.push(OutputEvent::NewLine);
+        self.push_output_event(OutputEvent::NewLine);
         if self.echo_stdout {
             println!();
         }
@@ -726,7 +748,7 @@ impl HeadlessConsole {
         if self.echo_stdout {
             print!("{bar}");
         }
-        self.events.push(OutputEvent::DrawLine(bar));
+        self.push_output_event(OutputEvent::DrawLine(bar));
         self.sync_output();
     }
 
@@ -960,7 +982,9 @@ impl ConsoleQuery for HeadlessConsole {
         self.inner.set_title(title);
         self.sync_frontend_events();
         self.window_title = Some(title.to_string());
-        self.events.push(OutputEvent::SetTitle(title.to_string()));
+        if self.record_output_events {
+            self.events.push(OutputEvent::SetTitle(title.to_string()));
+        }
     }
 
     fn draw_line_str(&self) -> Option<&str> {
@@ -1389,7 +1413,9 @@ impl RuntimeConsole for HeadlessConsole {
     fn print_html_with_sprites(&mut self, html: &str, no_newline: bool, sprites: Option<&dyn SpriteLookup>) -> Result<(), EmueraError> {
         self.sync_style();
         self.inner.print_html_with_sprites(html, no_newline, sprites)?;
-        self.events.push(OutputEvent::Html(html.to_string()));
+        if self.record_output_events {
+            self.events.push(OutputEvent::Html(html.to_string()));
+        }
         if self.echo_stdout && !html.is_empty() {
             print!("{html}");
         }
@@ -1407,24 +1433,30 @@ impl RuntimeConsole for HeadlessConsole {
     fn print_img_with_sprites(&mut self, name: &str, sprites: Option<&dyn SpriteLookup>) {
         self.sync_style();
         self.inner.print_img_with_sprites(name, sprites);
-        self.events.push(OutputEvent::Image(name.to_string()));
+        if self.record_output_events {
+            self.events.push(OutputEvent::Image(name.to_string()));
+        }
         self.sync_output();
     }
 
     fn print_shape(&mut self, kind: &str, params: &[i32]) {
         self.sync_style();
         self.inner.print_shape(kind, params);
-        self.events.push(OutputEvent::Shape {
-            kind: kind.to_string(),
-            params: params.to_vec(),
-        });
+        if self.record_output_events {
+            self.events.push(OutputEvent::Shape {
+                kind: kind.to_string(),
+                params: params.to_vec(),
+            });
+        }
         self.sync_output();
     }
 
     fn print_temporary_line(&mut self, text: &str) {
         self.sync_style();
         self.inner.print_temporary_line(text);
-        self.events.push(OutputEvent::TemporaryLine(text.to_string()));
+        if self.record_output_events {
+            self.events.push(OutputEvent::TemporaryLine(text.to_string()));
+        }
         self.sync_output();
     }
 
@@ -1501,25 +1533,27 @@ impl RuntimeConsole for HeadlessConsole {
             self.has_pending_line_event = false;
             self.frontend_events.push(FrontendEvent::PendingLine(None));
         }
-        self.events.push(OutputEvent::ClearDisplay);
+        self.push_output_event(OutputEvent::ClearDisplay);
     }
 
     fn clear_lines(&mut self, count: usize) {
         self.inner.delete_line(count);
         self.sync_output();
-        self.events.push(OutputEvent::ClearLines(count));
+        self.push_output_event(OutputEvent::ClearLines(count));
     }
 
     fn clear_text_box(&mut self) {
         self.inner.clear_text_box();
-        self.events.push(OutputEvent::ClearTextBox);
+        self.push_output_event(OutputEvent::ClearTextBox);
     }
 
     fn debug_print(&mut self, text: &str) {
         self.inner.debug_print(text);
         self.sync_frontend_events();
         self.debug_lines = self.inner.debug_lines().to_vec();
-        self.events.push(OutputEvent::Debug(text.to_string()));
+        if self.record_output_events {
+            self.events.push(OutputEvent::Debug(text.to_string()));
+        }
     }
 
     fn debug_new_line(&mut self) {
@@ -1532,7 +1566,7 @@ impl RuntimeConsole for HeadlessConsole {
         self.inner.debug_clear();
         self.sync_frontend_events();
         self.debug_lines.clear();
-        self.events.push(OutputEvent::DebugClear);
+        self.push_output_event(OutputEvent::DebugClear);
     }
 
     fn style(&self) -> &ConsoleStyleState {
@@ -1670,5 +1704,22 @@ mod tests {
         assert!(r.accepts(&InputResponse::Int(3)));
         assert!(!r.accepts(&InputResponse::Str("x".into())));
         assert!(!r.accepts(&InputResponse::Timeout));
+    }
+
+    #[test]
+    fn disabling_output_events_keeps_events_empty_while_emitting_frontend_events() {
+        let mut c = HeadlessConsole::new();
+        c.print("before");
+        c.new_line();
+        assert!(!c.events.is_empty());
+
+        c.set_record_output_events(false);
+        assert!(c.events.is_empty());
+        c.print("after");
+        c.new_line();
+        c.set_window_title("Title");
+        assert!(c.events.is_empty());
+        let frontend = c.take_frontend_events();
+        assert!(!frontend.is_empty());
     }
 }

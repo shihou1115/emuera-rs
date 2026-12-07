@@ -991,4 +991,7 @@ export const EN = {
   "新しいバージョン v{0} が利用可能です。リリースページからダウンロードしてください。": "Version v{0} is available. Download it from the release page.",
   "Linux 版はアプリ内の自動置換アップデートに対応していません。リリースページから .tar.gz をダウンロードし、SHA-256 チェックサムを確認してから展開・置き換えてください。": "The Linux build cannot replace itself in the app. Download the .tar.gz from the release page, check its SHA-256 checksum, then extract it over your installation.",
   "このリリースに Linux x64 用 .tar.gz アセットが含まれていません。リリースページを確認してください。": "This release has no Linux x64 .tar.gz. Check the release page.",
+  "診断レポートをコピー": "Copy diagnostic report",
+  "診断レポートをクリップボードにコピーしました": "Diagnostic report copied to clipboard",
+  "クリップボードへのコピーに失敗しました": "Failed to copy to clipboard",
 };

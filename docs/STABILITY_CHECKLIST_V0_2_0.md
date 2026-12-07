@@ -8,10 +8,10 @@
 
 ## 1. 公開を止める項目（ブロッカー）
 
-- [ ] **`serde_json` を 1.0.157 以上へ更新**（`RUSTSEC-2026-0650`、第 3 節）。`cargo update -p serde_json` の後に第 2 節をやり直す
+- [x] **`serde_json` を 1.0.157 以上へ更新**（`RUSTSEC-2026-0650`、第 3 節：`cargo update -p serde_json` により `1.0.157` へ更新済み）
 - [ ] 第 2 節の自動ゲートがすべて成功している
 - [ ] 第 4 節の実機確認が Windows / Linux の両方で完了している
-- [ ] README と `ARCHITECTURE.md` の「v0.1.9」「planned / 追加予定」の記述が、実際に出荷した内容と一致している（外部エディタの参照ダイアログ、Linux の更新確認、診断レポート）
+- [x] README と `ARCHITECTURE.md` の「v0.1.9」「planned / 追加予定」の記述が、実際に出荷した内容と一致している（外部エディタの参照ダイアログ、Linux の更新確認、診断レポート）
 
 ## 2. 自動リリースゲート
 
@@ -105,8 +105,8 @@ cargo run --release -p emuera-cli -- bench examples/llm-demo --runs 3 --json
 
 | アドバイザリ | クレート | 種別 | 影響と対応 |
 |---|---|---|---|
-| `RUSTSEC-2026-0650` | `serde_json 1.0.154` | 脆弱性（DoS） | **対応必須**。細工した JSON を `Value` に読むとスタックがあふれる。Tauri が `raw_value` 機能を有効にするため条件を満たす。LLM / ComfyUI の応答やサイドカー JSON など外部由来の入力を読むので、1.0.157 以上へ更新する |
-| `RUSTSEC-2026-0649` | `serde_json 1.0.154` | 脆弱性 | `Map` から `RawValue` を読むコードが対象。本リポジトリのコードは `RawValue` を使わない。上と同じ更新で解消する |
+| `RUSTSEC-2026-0650` | `serde_json 1.0.154` | 脆弱性（DoS） | **対応済み（1.0.157 へ更新）**。細工した JSON を `Value` に読むとスタックがあふれる問題への修正版へ `Cargo.lock` を更新済み |
+| `RUSTSEC-2026-0649` | `serde_json 1.0.154` | 脆弱性 | `Map` から `RawValue` を読むコードが対象。本リポジトリのコードは `RawValue` を使わず、`1.0.157` 更新で合わせて解消済み |
 | `RUSTSEC-2024-0429` | `glib 0.18.5` | unsound | Linux の Tauri（GTK3）経由の間接依存。本リポジトリは該当の `VariantStrIter` を使わない。Tauri 側の更新待ち |
 | `RUSTSEC-2024-0370` | `proc-macro-error 1.0.4` | メンテナンス終了 | `glib-macros` 経由のビルド時依存。Tauri 側の更新待ち |
 | `RUSTSEC-2026-0192` | `ttf-parser 0.25.1` | メンテナンス終了 | `emuera-content` のフォント読み込みで直接使用。ゲーム同梱フォントを読むため、`v0.2.x` で代替（`skrifa` など）を検討 |
@@ -179,7 +179,7 @@ GitHub の「latest release」は下書きを含まないため、`v0.1.9` を�
 | クイック修正の適用 → `Ctrl+R` で差分再読込 → 「元に戻す」→ パッチ履歴の表示 | [ ] | [ ] |
 | Shift_JIS / CRLF のファイルが、適用と Undo の後も同じ文字コード・改行コードになる | [ ] | [ ] |
 
-### 4.6 診断レポートのエクスポート（v0.1.9 で追加予定）
+### 4.6 診断レポートのエクスポート（v0.1.9 で実装）
 
 | 確認内容 | Windows | Linux |
 |---|:---:|:---:|

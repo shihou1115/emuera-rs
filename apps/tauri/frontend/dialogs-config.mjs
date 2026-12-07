@@ -436,7 +436,7 @@ export function editorSettingsSection(doc, editor, invoke) {
   return { root, input, status, model: editor, browse };
 }
 
-export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUpdate }) {
+export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUpdate, onCopyDiagReport }) {
   const model = createConfigModel(invoke);
   await model.load();
   const editor = await createEditorSettingsModel(invoke).load();
@@ -564,6 +564,15 @@ export async function showConfigDialog({ doc, invoke, onSaved, onError, onOpenUp
       class: "ghost",
       text: "アップデートを確認…",
       onclick: () => onOpenUpdate(),
+    }));
+  }
+  if (onCopyDiagReport) {
+    footLeft.push(el(doc, "button", {
+      type: "button",
+      id: "cfg-copy-diag-report",
+      class: "ghost",
+      text: "診断レポートをコピー",
+      onclick: () => onCopyDiagReport(),
     }));
   }
   m.foot.append(

@@ -55,6 +55,7 @@ pub struct SessionHost {
     jobs: mpsc::Sender<Job>,
     startup_debug: bool,
     applied_window_seq: AtomicU64,
+    app_data_dir: Option<PathBuf>,
 }
 
 impl SessionHost {
@@ -67,7 +68,17 @@ impl SessionHost {
     }
 
     pub(crate) fn new_with_ai(args: StartupArgs, llm_enabled: bool, comfyui_enabled: bool) -> Self {
+        Self::new_with_ai_and_data_dir(args, llm_enabled, comfyui_enabled, None)
+    }
+
+    pub(crate) fn new_with_ai_and_data_dir(
+        args: StartupArgs,
+        llm_enabled: bool,
+        comfyui_enabled: bool,
+        app_data_dir: Option<PathBuf>,
+    ) -> Self {
         let startup_debug = args.debug_mode;
+        let thread_data_dir = app_data_dir.clone();
         let (jobs, queue) = mpsc::channel::<Job>();
         // Keep the runtime and its console on one thread. IPC and asset rendering share this queue.
         // 数千行を行連結した1つの式 (SinEraTenseiP の ERH など) は式木が深く、既定の 2MB では溢れる。
@@ -75,7 +86,13 @@ impl SessionHost {
             let mut session = AppSession::from_startup_with_ai(StartupArgs {
                 game_dir: None, ..args.clone()
             }, llm_enabled, comfyui_enabled);
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.load_startup_game(args))).is_err() {
+            let startup_game = args.game_dir.as_ref().map(|p| p.to_string_lossy().into_owned());
+            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.load_startup_game(args))) {
+                if let Some(dir) = thread_data_dir.as_deref() {
+                    let msg = crate::diag_report::extract_panic_message(payload.as_ref());
+                    let secrets: Vec<&str> = startup_game.as_deref().into_iter().collect();
+                    let _ = crate::diag_report::write_crash_log(dir, "session_startup", &msg, &secrets);
+                }
                 session = session.recover_from_panic("セッション初期化中にパニックが発生しました。");
             }
             let mut slot = Some(session);
@@ -83,7 +100,7 @@ impl SessionHost {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut slot)));
             }
         }).expect("failed to spawn session thread");
-        Self { jobs, startup_debug, applied_window_seq: AtomicU64::new(0) }
+        Self { jobs, startup_debug, applied_window_seq: AtomicU64::new(0), app_data_dir }
     }
 
     pub fn call<T: Send + 'static>(
@@ -104,12 +121,20 @@ impl SessionHost {
     ) {
         let cb = std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
         let cb_worker = std::sync::Arc::clone(&cb);
+        let crash_dir = self.app_data_dir.clone();
         let res = self.jobs.send(Box::new(move |slot| {
             let session = slot.get_or_insert_with(AppSession::new);
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(session)));
             let result = match panicked {
                 Ok(r) => r,
-                Err(_) => {
+                Err(payload) => {
+                    if let Some(dir) = crash_dir.as_deref() {
+                        let summary = session.diagnostic_summary();
+                        let game_dir = summary.game_dir_secret.as_ref().map(|p| p.to_string_lossy().into_owned());
+                        let secrets: Vec<&str> = game_dir.as_deref().into_iter().collect();
+                        let msg = crate::diag_report::extract_panic_message(payload.as_ref());
+                        let _ = crate::diag_report::write_crash_log(dir, "session_job", &msg, &secrets);
+                    }
                     // Replace potentially torn state with a clean recoverable session.
                     *slot = Some(session.recover_from_panic("処理中に内部エラー(panic)が発生しました。再起動してください。"));
                     Err("処理中に内部エラー(panic)が発生しました。".into())
@@ -458,6 +483,41 @@ pub async fn set_macro(host: State<'_, SessionHost>, group: usize, fkey: usize, 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn output_log(host: State<'_, SessionHost>, hide_info: Option<bool>) -> SessionResult<SavedLog> {
     host.call(move |s| s.output_log(hide_info.unwrap_or_default()))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn export_diagnostic_report(app: AppHandle, host: State<'_, SessionHost>) -> SessionResult<String> {
+    let summary = host.call(|s| Ok(s.diagnostic_summary()))?;
+    let llm_cfg = llm_config_file(&app)
+        .ok()
+        .and_then(|path| emuera_llm::load_config(&path).ok())
+        .unwrap_or_default();
+    let mut secret_strings = Vec::new();
+    if let Some(dir) = summary.game_dir_secret.as_ref() {
+        secret_strings.push(dir.to_string_lossy().into_owned());
+    }
+    if !llm_cfg.api_key.trim().is_empty() {
+        secret_strings.push(llm_cfg.api_key.clone());
+    }
+    if !llm_cfg.comfyui.api_key.trim().is_empty() {
+        secret_strings.push(llm_cfg.comfyui.api_key.clone());
+    }
+    for profile in llm_cfg.profiles.values() {
+        if let Some(key) = profile.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            secret_strings.push(key.to_owned());
+        }
+    }
+    let secret_refs: Vec<&str> = secret_strings.iter().map(String::as_str).collect();
+    let excerpt = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .and_then(|dir| crate::diag_report::latest_crash_log_excerpt(&dir, 4000));
+    let mut input = crate::diag_report::DiagnosticReportInput::from_summary(&summary, &secret_refs);
+    input.llm_enabled = llm_cfg.enabled;
+    input.llm_endpoint_host = (!llm_cfg.base_url.trim().is_empty()).then_some(llm_cfg.base_url.as_str());
+    input.latest_crash_excerpt = excerpt.as_deref();
+    Ok(crate::diag_report::build_diagnostic_report(&input))
 }
 
 #[tauri::command(rename_all = "snake_case")]

@@ -544,3 +544,22 @@ test("editorSettingsSection works without invoke (model picker) and hides Browse
   const viaModel = await createEditorSettingsModel(async (cmd) => (cmd === "pick_editor_executable" ? "/bin/ed" : { command_template: "" })).load();
   assert.equal(await viaModel.pickExecutable(), "/bin/ed");
 });
+
+test("config dialog renders Copy diagnostic report button only when onCopyDiagReport is given", async () => {
+  const doc1 = testDocument();
+  await showConfigDialog({ doc: doc1, invoke: async (cmd, args) => CONFIG_HANDLERS[cmd]?.(args) });
+  assert.equal(doc1.getElementById("cfg-copy-diag-report"), undefined);
+
+  let copied = 0;
+  const doc2 = testDocument();
+  await showConfigDialog({
+    doc: doc2,
+    invoke: async (cmd, args) => CONFIG_HANDLERS[cmd]?.(args),
+    onCopyDiagReport: () => { copied++; },
+  });
+  const btn = doc2.getElementById("cfg-copy-diag-report");
+  assert.ok(btn, "#cfg-copy-diag-report");
+  assert.equal(btn.textContent, "診断レポートをコピー");
+  await btn.click();
+  assert.equal(copied, 1);
+});
