@@ -292,6 +292,8 @@ def main():
                         help="seconds between screen-state checks (default: 0.2)")
     parser.add_argument("--heap-minutes", type=positive, default=None,
                         help="Windows: every N minutes, force GC and record heap and DOM counters over DevTools")
+    parser.add_argument("--saves-from", type=Path, default=None,
+                        help="copy the save files of an earlier run (its saves directory) before starting")
     args = parser.parse_args()
     try:
         app, source = args.app.resolve(strict=True), args.game.resolve(strict=True)
@@ -302,6 +304,9 @@ def main():
             raise ValueError("--minutes is too large")
         if args.stall <= args.pace:
             raise ValueError("--stall must be greater than --pace")
+        seed = sorted(args.saves_from.resolve(strict=True).glob("*.sav")) if args.saves_from else []
+        if args.saves_from and not seed:
+            raise ValueError("--saves-from has no .sav files")
         plan = scenario(args.scenario)
         driver = Driver(args.endpoint)
         out.mkdir(parents=True, exist_ok=False)
@@ -329,6 +334,10 @@ def main():
             copy_game(source, out / "game")
             saves = out / "saves"
             saves.mkdir()
+            for path in seed:
+                shutil.copy2(path, saves)
+            if seed:
+                summary["seeded_saves"] = [path.name for path in seed]
             driver.start(binary, out / "game", saves)
             sampler = MemorySampler(binary)
             heap = None
