@@ -1,0 +1,12 @@
+{
+  "name": "喫茶ひだまり・閉店と翌日の開店",
+  "counter": "(?:喫茶ひだまり\\s*｜\\s*)?(\\d+)日目(?:\\s+喫茶ひだまり|\\s*｜\\s*相手)",
+  "startup": [
+    {"label": "ニューゲーム", "wait": "IntButton", "expect": "最初からはじめる", "input": "0"},
+    {"label": "開店時の案内", "wait": ["EnterKey", "AnyKey"], "expect": "顔ぶれカード", "input": ""}
+  ],
+  "cycle": [
+    {"label": "閉店を選ぶ", "wait": ["IntValue", "IntButton"], "expect": "店を出る", "input": "108"},
+    {"label": "日記を閉じる", "wait": ["EnterKey", "AnyKey"], "expect": "全員の体力・気力が回復しました", "input": ""}
+  ]
+}
