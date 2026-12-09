@@ -110,14 +110,23 @@ class Driver:
             time.sleep(0.1)
         raise DriverError("Timed out waiting for WebView2's private debugging port")
 
-    def start(self, app, game_dir, save_dir):
+    def start(self, app, game_dir, save_dir, work_dir=None):
+        """Launch the GUI on `game_dir`, or on its launcher when `game_dir` is None.
+
+        Without a game and save directory, `work_dir` holds the isolated Windows profile.
+        """
         if self.session_id is not None or self.app_process is not None:
             raise DriverError("A WebDriver session is already open")
         app = Path(app).resolve()
-        args = [str(Path(game_dir).resolve()), "--save-dir", str(Path(save_dir).resolve())]
+        args = []
+        if game_dir is not None:
+            args.append(str(Path(game_dir).resolve()))
+        if save_dir is not None:
+            args += ["--save-dir", str(Path(save_dir).resolve())]
+        work = Path(work_dir).resolve() if work_dir is not None else Path(save_dir).resolve().parent
         try:
             if sys.platform == "win32":
-                caps = self._launch_windows(app, args, Path(save_dir).resolve().parent)
+                caps = self._launch_windows(app, args, work)
             else:
                 caps = {"browserName": "wry", "tauri:options": {"application": str(app), "args": args}}
             self._open_session(caps)

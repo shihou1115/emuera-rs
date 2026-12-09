@@ -67,6 +67,15 @@
     return {revision, matched, counter};
   }
   if (command.op === "tail") return (text + "\n" + island).slice(-1000);
+  if (command.op === "diagnostics") {
+    // One entry per row of the warnings panel (same-cause rows are grouped there).
+    return Array.from(document.querySelectorAll("#diag-list > li.diag-item"), (item) => ({
+      level: item.className.replace(/.*\blvl-(\w+).*/, "$1"),
+      position: item.querySelector(".diag-pos")?.textContent ?? "",
+      message: (item.querySelector(".diag-msg")?.textContent ?? "").slice(0, 300),
+      related: item.querySelectorAll(".diag-related li").length,
+    }));
+  }
 
   if (command.op !== "submit" || !loaded || dialog || !input || input.disabled ||
       command.revision !== revision || command.wait !== wait || state.submitted === revision ||

@@ -162,8 +162,8 @@ cargo audit
 | 大規模バリアント `era紅魔館protoNTR`: 起動 → ニューゲーム → 数日分の進行 → セーブ → ロードでエラーが出ない | [x] | [ ] |
 | 同: 30 分以上の連続プレイで、操作の遅延やメモリの増え続けがない | [x] | [ ] |
 | 同: 本家で作ったセーブを読み込める | [x] | [ ] |
-| EM+EE サンプル（`Emuera.NET 1824+v24+EMv18+EEv56+Rikaichan`）の各メニュー 100〜105 が動く。`サンプルコード.ERB:139` の既知の診断以外にエラーがない | [ ] | [ ] |
-| `examples/llm-demo`: ランチャーの「デモを遊ぶ」から開ける。LLM 無効で進行できる。`[112]` が設定案内を表示する | [ ] | [ ] |
+| EM+EE サンプル（`Emuera.NET 1824+v24+EMv18+EEv56+Rikaichan`）の各メニュー 100〜105 が動く。`サンプルコード.ERB:139` の既知の診断以外にエラーがない | [x] | [ ] |
+| `examples/llm-demo`: ランチャーの「デモを遊ぶ」から開ける。LLM 無効で進行できる。`[112]` が設定案内を表示する | [x] | [ ] |
 | `examples/llm-demo`: LLM を有効にすると会話でき、停止させるとエラー表示から復帰できる | [ ] | [ ] |
 
 `v0.1.10` の監査修正では、旧形式の名前なし DataTable を含むセーブの読み戻し、通常の画像・音声の再生、LLM キャンセル後に応答が二重にならないことを重点的に確認します。Windows の OneDrive オンライン専用画像は、該当環境での初回取得とゲーム内表示の結果を別記します。[監査修正の詳細](AUDIT_164_SUMMARY.md)
@@ -198,6 +198,16 @@ python scripts/gui_soak.py --app "配布フォルダ/emuera-rs.exe" --game "E:/A
 ```powershell
 $env:EMUERA_SAVE_SCAN = "ゲームフォルダ1;ゲームフォルダ2"
 cargo test -p emuera-runtime --test existing_saves_scan -- --ignored --nocapture
+```
+
+EM+EE サンプルと同梱デモは、決まった入力を一度だけ流す [gui_steps.py](../scripts/gui_steps.py) で確認しました。最後に警告一覧を読み取り、`allowed_diagnostics` に挙げた既知の行以外があれば失敗にします。2026-12-10 に Windows x64 の `v0.1.10` で実施した結果は次のとおりです。
+
+- [emee-sample.json](../scripts/soak-scenarios/emee-sample.json) では、[100]～[105] の各タブを開き、次の機能を実行しました（46手順・66入力、1分46秒）。効果音・BGM・音量、テキスト画像の生成とサイズ取得、線のスタイル、ファイル名指定の OUTPUTLOG、WebP 画像、720フレームの回転、ERH 変数の名前参照、10,000人の追加とメモリ解放、ツールチップの各設定、div カラムの色・枠線・角の丸み、FORCE_BEGIN でシステム関数を巡ってタイトルへ戻る流れ、QUIT_AND_RESTART。警告一覧は `サンプルコード.ERB:139`「ループ外でBREAK」の1件だけで、OUTPUTLOG のファイルも作られました。マウス位置を読む [103]-6 MOUSEB とファイル・画像生成1の [4] GDRAWLINE は、マウス操作が必要なため手動で確認します。
+- [hidamari-offline.json](../scripts/soak-scenarios/hidamari-offline.json) では、公開 ZIP を展開した GUI をゲーム指定なしで起動し、ランチャーの「デモを遊ぶ」で開きました（`--launcher-demo`）。LLM 設定のない専用プロファイルで「オフライン（定型応答）」と表示されました。`[112]` で ComfyUI 設定の案内を表示し、`[101]` の定型応答、一日の終了、スロット5へのセーブとロード、3日目までの進行を確認しました。警告は0件です。
+
+```powershell
+python scripts/gui_steps.py --app "配布フォルダ/emuera-rs.exe" --game "E:/AI_temp/Emuera.NET 1824+v24+EMv18+EEv56+Rikaichan" --scenario scripts/soak-scenarios/emee-sample.json --out target/emee-01
+python scripts/gui_steps.py --launcher-demo --app "展開した配布フォルダ/emuera-rs.exe" --scenario scripts/soak-scenarios/hidamari-offline.json --out target/demo-01
 ```
 
 ### 4.3 ウィンドウ復元（マルチモニター・タスクバー）
