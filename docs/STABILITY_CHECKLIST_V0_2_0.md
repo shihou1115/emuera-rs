@@ -164,7 +164,7 @@ cargo audit
 | 同: 本家で作ったセーブを読み込める | [x] | [ ] |
 | EM+EE サンプル（`Emuera.NET 1824+v24+EMv18+EEv56+Rikaichan`）の各メニュー 100〜105 が動く。`サンプルコード.ERB:139` の既知の診断以外にエラーがない | [x] | [ ] |
 | `examples/llm-demo`: ランチャーの「デモを遊ぶ」から開ける。LLM 無効で進行できる。`[112]` が設定案内を表示する | [x] | [ ] |
-| `examples/llm-demo`: LLM を有効にすると会話でき、停止させるとエラー表示から復帰できる | [ ] | [ ] |
+| `examples/llm-demo`: LLM を有効にすると会話でき、停止させるとエラー表示から復帰できる | [x] | [ ] |
 
 `v0.1.10` の監査修正では、旧形式の名前なし DataTable を含むセーブの読み戻し、通常の画像・音声の再生、LLM キャンセル後に応答が二重にならないことを重点的に確認します。Windows の OneDrive オンライン専用画像は、該当環境での初回取得とゲーム内表示の結果を別記します。[監査修正の詳細](AUDIT_164_SUMMARY.md)
 
@@ -208,6 +208,18 @@ EM+EE サンプルと同梱デモは、決まった入力を一度だけ流す [
 ```powershell
 python scripts/gui_steps.py --app "配布フォルダ/emuera-rs.exe" --game "E:/AI_temp/Emuera.NET 1824+v24+EMv18+EEv56+Rikaichan" --scenario scripts/soak-scenarios/emee-sample.json --out target/emee-01
 python scripts/gui_steps.py --launcher-demo --app "展開した配布フォルダ/emuera-rs.exe" --scenario scripts/soak-scenarios/hidamari-offline.json --out target/demo-01
+```
+
+LLM を有効にしたデモは、[gui_llm_demo.py](../scripts/gui_llm_demo.py) と [hidamari-llm.json](../scripts/soak-scenarios/hidamari-llm.json) で確認しました。手順の合間に、設定画面の操作、生成の中断、LM Studio サーバーの停止と再開を挟みます。専用プロファイルで起動するので、利用者の LLM 設定は読み書きしません。2026-12-10 に Windows x64 の `v0.1.10` と LM Studio（`gemma4-12b-qat-uncensored-hauhaucs-balanced`）で実施し、38入力・1分17秒で通過しました。警告は0件です。
+
+- ランチャーからデモを開いて最初からはじめ、メニューの「LLM 接続設定」で接続先とモデルを入力しました。設定画面の接続テストが成功したあと有効にして保存し、プロファイルに設定が保存されたことを確認しました。
+- `[109]` で `LLM_READY() = 1` になり、ゲーム内の接続テストは `RESULT = 0` で返答しました。`[101]` の自由会話（`LLM_JSON`）は2.5～3秒で返答しました。
+- `[102]` の `LLM_STREAM` は、送信直後と、返答が15文字流れた時点の2回、待機表示の中断ボタンで止めました。どちらも「AI の生成を中断しました」が1回だけ表示されてメニューへ戻り、途中まで流れた文字は画面から消えました。直後の `[101]` も普通に返答しました。
+- `lms server stop` でサーバーを止めると、`[101]` は約17秒後に「AI の応答に失敗しました」と定型返答を表示してメニューへ戻りました。`[109]` には `LLM_LAST_ERROR()` が表示され、接続テストも失敗を表示しました。`lms server start` で再開したあとは、設定を変えずに接続テストと `[101]` が成功しました。
+- `[108]` の日記生成、スロット6へのセーブとロードを行い、ロード後も「AI：接続中」のまま `[101]` で会話できました。セーブと一緒に `save06.sav.llm_mem.json`（記憶4件・会話スレッド1件）が作られました。
+
+```powershell
+python scripts/gui_llm_demo.py --app "展開した配布フォルダ/emuera-rs.exe" --scenario scripts/soak-scenarios/hidamari-llm.json --out target/demo-llm-01 --model "LM Studio で読み込んだモデル ID"
 ```
 
 ### 4.3 ウィンドウ復元（マルチモニター・タスクバー）
