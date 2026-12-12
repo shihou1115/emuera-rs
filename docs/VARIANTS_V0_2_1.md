@@ -39,7 +39,7 @@ Windows x64 の Tauri リリースビルドで、上記の再保存データを�
 | era悪魔でメイド | 就寝後に「暇を潰す」を選べる画面へ |
 | erablue_resort | ログイン後の「ゲームヘルプ」を含むメニュー |
 | eraFGO K plus | 81を入力し「次期へ」を含む戦略画面を再表示 |
-| eraFL | 休憩を3分間繰り返し、通算2期目から70期目まで欠番なく進行（68回） |
+| eraFL | 3分間で通算2期目から70期目へ。別途30分間で2期目から686期目まで欠番なく進行（684回） |
 | eraOCGⅡ | 起床後に「決闘者辞典」を含むメニュー |
 | eraThe World | 起床して掃除後に「前回コマンド:掃除」を確認 |
 | era_inSchool | 休憩して4月7日（水）夜へ |
@@ -52,6 +52,12 @@ eraFL の GUI 試験は通常検査でエラーのないコピーと「名もな
 ```powershell
 python -B scripts/gui_soak.py --app target/release/emuera-tauri.exe --game 'E:\AI_temp\era_fixed_021\erafl-release' --saves-from target/tmp/variants-run-01/3/resume --scenario scripts/soak-scenarios/erafl-resume.json --out target/tmp/erafl-gui-01 --minutes 3 --pace 0.5 --stall 35
 ```
+
+#### eraFL の30分連続試験
+
+上記の実行例で `--minutes 30` と新しい出力先を指定した。実プレイ時間は1,800.328秒。開始・ロード2回、休憩684回、待機解除1,955回の計2,641入力すべてに応答を確認した。観測した最長応答は2.375秒。タイムアウトや異常終了はなかった。
+
+本体と子プロセスを約10秒間隔で179回測定した。合計の最大値は常駐メモリ（RSS）が957.3 MiB、プライベートメモリが694.6 MiB。休憩244回から248回の間に本体のRSSが約163 MiB増えたが、その前後で本体のプライベートメモリは約363 MiBだった。後半15分の合計RSSの中央値は5分ずつ順に952.3、950.8、944.0 MiB。今回の経路では増加が続く傾向は見られなかった。RSSは共有ページを含み、増加の原因は未特定。
 
 ### EE v55 との比較と本体修正後の結果
 
