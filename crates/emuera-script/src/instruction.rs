@@ -584,6 +584,26 @@ impl FunctionCode {
         lookup_instruction(name_upper)
     }
 
+    /// Declaration index, the inverse of [`Self::from_index`].
+    pub(crate) fn index(self) -> u16 {
+        self as u16
+    }
+
+    /// The code declared at `index`, if any (the table is built once from the serde variant indices).
+    pub(crate) fn from_index(index: u16) -> Option<Self> {
+        static ALL: std::sync::LazyLock<Box<[FunctionCode]>> = std::sync::LazyLock::new(|| {
+            use serde::de::IntoDeserializer;
+            (0u32..)
+                .map_while(|i| {
+                    let de: serde::de::value::U32Deserializer<serde::de::value::Error> =
+                        i.into_deserializer();
+                    FunctionCode::deserialize(de).ok()
+                })
+                .collect()
+        });
+        ALL.get(usize::from(index)).copied()
+    }
+
     pub fn meta(self) -> InstructionMeta {
         instruction_meta(self)
     }

@@ -9,6 +9,7 @@ rustc-hash = { workspace = true }
 indexmap = { workspace = true }
 bitflags = { workspace = true }
 chrono = { workspace = true }
+flate2 = { workspace = true }
 emuera-core = { path = "../emuera-core" }
 emuera-data = { path = "../emuera-data" }
 fancy-regex = { workspace = true }

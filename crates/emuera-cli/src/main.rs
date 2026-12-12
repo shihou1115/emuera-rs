@@ -632,6 +632,8 @@ fn run_check_cmd(args: &[String]) -> ExitCode {
             debug_mode,
             analysis_mode,
             force_reduce_all,
+            // Only counted here: packing would be wasted work.
+            keep_bodies_unpacked: true,
         },
     ) {
         Ok(res) => res,

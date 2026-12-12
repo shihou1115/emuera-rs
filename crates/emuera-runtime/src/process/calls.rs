@@ -521,7 +521,7 @@ pub(super) fn exec_goto(
         && !env
             .program
             .get_label(label)
-            .lines
+            .lines()
             .get(target)
             .is_some_and(|l| l.is_error())
     {
@@ -548,7 +548,7 @@ pub(super) fn exec_goto(
     if env
         .program
         .get_label(label)
-        .lines
+        .lines()
         .get(target)
         .is_some_and(|l| l.is_error())
     {

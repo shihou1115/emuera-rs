@@ -155,7 +155,7 @@ impl RuntimeGame {
 
         let program = ErbLoader::load_erb_dir(
             &erb_dir, &config, &replace, &rename, &constant, &mut var_data, &mut idents,
-            &mut diag, ErbLoadOptions { debug_mode, analysis_mode, force_reduce_all },
+            &mut diag, ErbLoadOptions { debug_mode, analysis_mode, force_reduce_all, keep_bodies_unpacked: false },
         );
         // C# Process.Initialize ignores `noError` from LoadErbFiles and still begins TITLE: lines
         // with load errors are marked `is_error` and only fail when executed. Only a failed load or
@@ -354,10 +354,13 @@ mod phase7_tests {
             false,
             false,
         );
-        label.lines = Box::new([emuera_script::LogicalLine {
-            line_no: 2,
-            kind: LineKind::Instruction(InstructionNode::new(FunctionCode::WAIT)),
-        }]);
+        label.set_body(
+            Box::new([emuera_script::LogicalLine {
+                line_no: 2,
+                kind: LineKind::Instruction(InstructionNode::new(FunctionCode::WAIT)),
+            }]),
+            Box::from(""),
+        );
         label.private_vars_mut().insert("WATCH_VALUE".into(), UserDefinedVarDef {
             name: "WATCH_VALUE".into(),
             is_str: false,

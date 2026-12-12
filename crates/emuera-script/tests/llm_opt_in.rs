@@ -166,16 +166,16 @@ fn disabled_names_remain_available_to_existing_scripts() {
         "@LLM_JSON\n#FUNCTION\nRETURNF LLM_READY\n@MAIN\nLLM_CHAT = 7\nPRINTV LLM_JSON()\n",
     );
     let function = program.get_label(program.resolve_non_event("LLM_JSON").unwrap());
-    assert_eq!(function.lines.len(), 1);
+    assert_eq!(function.lines().len(), 1);
     let Some(InstructionArg::ReturnF(Some(returned))) =
-        function.lines[0].as_instruction().unwrap().arg.get()
+        function.lines()[0].as_instruction().unwrap().arg.get()
     else {
         panic!("expected the user function to return its macro value");
     };
     let main = program.get_label(program.resolve_non_event("MAIN").unwrap());
-    assert!(main.lines.iter().all(|line| !line.is_error()));
+    assert!(main.lines().iter().all(|line| !line.is_error()));
 
-    let assignment = main.lines[0].as_instruction().unwrap();
+    let assignment = main.lines()[0].as_instruction().unwrap();
     assert_eq!(assignment.code, FunctionCode::Set);
     let Some(InstructionArg::Set(set)) = assignment.arg.get() else {
         panic!("expected a normal integer assignment");
@@ -290,7 +290,7 @@ RETURNF "json"
     let profile = program.get_label(program.resolve_non_event("GET_PROFILE").unwrap());
     assert!(profile.is_called);
     let nodes: Vec<_> = main
-        .lines
+        .lines()
         .iter()
         .map(|line| line.as_instruction().unwrap())
         .collect();

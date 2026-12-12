@@ -912,6 +912,7 @@ dependencies = [
  "emuera-core",
  "emuera-data",
  "fancy-regex",
+ "flate2",
  "indexmap 2.14.2",
  "rustc-hash",
  "serde",

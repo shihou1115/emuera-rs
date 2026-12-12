@@ -347,6 +347,7 @@ pub fn build_candidate(game: &RuntimeGame, sources: &[ErbSourceFile]) -> Result<
         debug_mode: game.debug_mode,
         analysis_mode: game.diag.analysis_mode,
         force_reduce_all: false,
+        keep_bodies_unpacked: false,
     };
     let program = ErbLoader::load_erb_sources(
         sources, config, &game.replace, &rename, &game.constant, &mut vars, &mut idents, &mut diag, options,
@@ -443,7 +444,11 @@ fn broken_lines(program: &Program) -> Vec<BrokenLine> {
         if label.is_error {
             push(label, label.err_message().unwrap_or_default(), label.position.to_position());
         }
-        for (index, line) in label.lines.iter().enumerate() {
+        // Checked without decoding packed bodies, which mostly have no broken line.
+        if !label.has_error_lines() {
+            continue;
+        }
+        for (index, line) in label.lines().iter().enumerate() {
             if line.is_error() {
                 let message = match &line.kind {
                     LineKind::Instruction(node) => node.err_message().unwrap_or_default(),
@@ -529,9 +534,21 @@ fn signature_changes(old: &Program, new: &Program) -> Option<Vec<String>> {
 
 /// Instruction IR equality that ignores source line numbers and lazily parsed argument caches.
 fn same_body(a: &FunctionLabel, b: &FunctionLabel) -> bool {
-    a.lines.len() == b.lines.len()
-        && a.goto_labels() == b.goto_labels()
-        && a.lines.iter().zip(&b.lines).all(|(x, y)| same_line(x, &a.raw_arg_buf, y, &b.raw_arg_buf))
+    if a.line_count() != b.line_count() || a.goto_labels() != b.goto_labels() {
+        return false;
+    }
+    // Both still packed: compare the packed forms, which leave line numbers and the arguments
+    // parsed since loading out, instead of decoding every body of both programs. Bodies that
+    // already ran, and broken lines (their messages hold line numbers), go line by line.
+    if let (Some(x), Some(y)) = (a.packed_body(), b.packed_body())
+        && !x.has_errors()
+        && !y.has_errors()
+        && let Some(same) = x.same_instructions(y)
+    {
+        return same;
+    }
+    let (a_buf, b_buf) = (a.raw_arg_buf(), b.raw_arg_buf());
+    a.lines().iter().zip(b.lines()).all(|(x, y)| same_line(x, a_buf, y, b_buf))
 }
 
 fn same_line(a: &LogicalLine, a_buf: &str, b: &LogicalLine, b_buf: &str) -> bool {
@@ -609,6 +626,37 @@ mod tests {
             without_line_numbers("関数@Aは既にa.erb(40行目)で定義されています"),
         );
         assert_ne!(without_line_numbers("A1行目"), without_line_numbers("B1行目"));
+    }
+
+    fn packed_program(source: &str) -> Program {
+        let config = emuera_core::Config { ignore_case: true, ..Default::default() };
+        let replace = emuera_core::ReplaceConfig::default();
+        let constant = emuera_data::ConstantData::new();
+        let mut vars = VariableData::new(emuera_data::GameBase::default(), &constant, &replace);
+        let mut idents = IdentifierDictionary::new(&config, &constant);
+        let sources = [ErbSourceFile { filename: "LONG.ERB".into(), content: source.into() }];
+        ErbLoader::load_erb_sources(
+            &sources, &config, &replace, &RenameMap::default(), &constant, &mut vars, &mut idents,
+            &mut DiagnosticSink::new(0, false), ErbLoadOptions::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn packed_bodies_that_only_moved_are_unchanged() {
+        let body: String = (0..30).map(|i| format!("PRINTFORML {i} {{LOCAL}}\nLOCAL += 1\n")).collect();
+        let program = |head: &str, body: &str| packed_program(&format!("{head}@SYSTEM_TITLE\n{body}CALL SUB\n@SUB\nRETURN\n"));
+        let old = program("", &body);
+        assert!(old.labels[0].packed_body().is_some(), "the long function is packed");
+        let same = |new: &Program| same_body(&old.labels[0], &new.labels[0]);
+        assert!(same(&program("; moved\n\n", &body)));
+        assert!(same(&program("", &body.replacen("LOCAL += 1\n", "LOCAL += 1\n\n", 1))), "blank line inside");
+        assert!(!same(&program("", &body.replacen("PRINTFORML 0", "PRINTFORML 00", 1))));
+        assert!(old.labels[0].packed_body().is_some_and(|p| !p.is_unpacked()), "compared without decoding");
+        // A body that ran is compared line by line: still unchanged when it only moved.
+        assert!(!old.labels[0].lines().is_empty());
+        assert!(same(&program("; moved\n\n", &body)));
+        assert!(!same(&program("", &body.replacen("PRINTFORML 0", "PRINTFORML 00", 1))));
     }
 
     #[test]

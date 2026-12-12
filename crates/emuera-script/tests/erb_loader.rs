@@ -71,6 +71,7 @@ fn reduce_all() -> ErbLoadOptions {
         debug_mode: false,
         analysis_mode: false,
         force_reduce_all: true,
+        keep_bodies_unpacked: false,
     }
 }
 
@@ -118,8 +119,8 @@ THIS WOULD BE AN INVALID LINE IF PARSED
         "unexpected errors: {diags:?}"
     );
     let fl = &prog.labels[0];
-    assert_eq!(fl.lines.len(), 3); // LOCAL = 10, BASE:0 = 30, RETURN
-    let assign = fl.lines[1].as_instruction().unwrap();
+    assert_eq!(fl.lines().len(), 3); // LOCAL = 10, BASE:0 = 30, RETURN
+    let assign = fl.lines()[1].as_instruction().unwrap();
     assert_eq!(assign.code, FunctionCode::Set);
     match assign.arg.get().unwrap() {
         InstructionArg::Set(set) => {
@@ -241,9 +242,9 @@ fn formal_params_defaults_private_dim_const_ref_and_function_validation() {
     assert_eq!(add_mul.params[1].default_val, Some(Value::Int(5)));
     assert!(add_mul.params[2].is_ref);
     assert!(
-        !prog.labels[0].lines[0].is_error(),
+        !prog.labels[0].lines()[0].is_error(),
         "MY_ARR:0 = ADD_MUL(...) failed: {:?}",
-        prog.labels[0].lines[0]
+        prog.labels[0].lines()[0]
     );
 
     // Check NEED_LOCAL(LOCAL) has no automatic default (only ARG/ARGS/private #DIM do)
@@ -259,7 +260,7 @@ fn formal_params_defaults_private_dim_const_ref_and_function_validation() {
     assert_eq!(do_work.params[3].default_val, None);
 
     // Check CALL DO_WORK with omitted LOCAL triggers error
-    let call_do_work = prog.labels[0].lines[1].as_instruction().unwrap();
+    let call_do_work = prog.labels[0].lines()[1].as_instruction().unwrap();
     assert!(call_do_work.is_error);
     // Test passing wrong type or literal to REF fails cleanly
     let mut h2 = Harness::new();
@@ -276,7 +277,7 @@ fn formal_params_defaults_private_dim_const_ref_and_function_validation() {
     assert!(d2.iter().any(|w| w.level >= WarningLevel::Error && w.message.contains("参照")));
 
     // Check ADD_MUL(2, , MY_ARR) materialized default PY=5 and REF MY_ARR
-    let call_mul = prog.labels[0].lines[0].as_instruction().unwrap();
+    let call_mul = prog.labels[0].lines()[0].as_instruction().unwrap();
     match call_mul.arg.get().unwrap() {
         InstructionArg::Set(set) => match &set.rhs[0] {
             Expr::UserCall(u) => {
@@ -337,7 +338,7 @@ fn set_modes_and_representative_instructions() {
         "unexpected errors: {diags:?}"
     );
 
-    let lines = &prog.labels[0].lines;
+    let lines = prog.labels[0].lines();
     // PRINTL preserves leading 2 spaces after single separator AND semicolon
     match lines[7].as_instruction().unwrap().arg.get().unwrap() {
         InstructionArg::RawStr(s) => assert_eq!(s.as_ref(), "  indented raw text ; not a comment"),
@@ -479,7 +480,7 @@ $TARGET_END
         "unexpected errors: {diags:?}"
     );
 
-    let main_lines = &prog.labels[0].lines;
+    let main_lines = prog.labels[0].lines();
     // IF (0) -> ELSEIF (2) -> ELSE (4) -> ENDIF (6)
     let if_node = main_lines[0].as_instruction().unwrap();
     let elseif_node = main_lines[2].as_instruction().unwrap();
@@ -571,7 +572,7 @@ fn savenos_and_printcperline_optional_var_argument() {
             diags.iter().all(|w| w.level < WarningLevel::Error),
             "{name}: {diags:?}"
         );
-        let lines = &prog.labels[0].lines;
+        let lines = prog.labels[0].lines();
         let arg = |i: usize| lines[i].as_instruction().unwrap().arg.get().unwrap();
         assert!(matches!(arg(0), InstructionArg::OptionalVar(None)), "{name}");
         assert!(matches!(arg(1), InstructionArg::OptionalVar(Some(_))), "{name}");
@@ -623,7 +624,7 @@ This must never be parsed.
 ;^; PRINTL kept
 ; PRINTL ignored
 ")], reduce_all());
-    let lines = &program.labels[0].lines;
+    let lines = program.labels[0].lines();
     assert_eq!(lines.len(), 1);
     assert!(matches!(
         lines[0].as_instruction().unwrap().arg.get(),
@@ -638,7 +639,7 @@ fn em_ee_erb_continuations_use_configured_separator() {
         let mut h = Harness::new();
         h.config.replace_continuation_br = separator.to_owned();
         let program = h.load_sources(&[("test.erb", "@TEST\n{\nPRINTL a\nb\n}\n")], reduce_all());
-        let arg = program.labels[0].lines[0].as_instruction().unwrap().arg.get();
+        let arg = program.labels[0].lines()[0].as_instruction().unwrap().arg.get();
         assert!(matches!(arg, Some(InstructionArg::RawStr(text)) if text.as_ref() == expected), "{arg:?}");
     }
 }

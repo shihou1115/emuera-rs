@@ -11,14 +11,14 @@ pub(crate) fn step_env(env: &mut ExecEnv<'_>) -> Result<StepResult, EmueraError>
         return Ok(StepResult::Continue);
     }
     let line_id = match env.state.current_line() {
-        Some(l) if l.index < program.get_label(l.label).lines.len() => l,
+        Some(l) if l.index < program.get_label(l.label).lines().len() => l,
         _ => {
             function_end(env);
             return Ok(StepResult::Continue);
         }
     };
     let fl = program.get_label(line_id.label);
-    let line = &fl.lines[line_id.index];
+    let line = &fl.lines()[line_id.index];
     // 性能: 位置と関数名は複製せず参照で渡す (毎ステップの確保を避ける)。
     let pos = PositionRef::new(fl.position.filename(), line.line_no);
     if let Some(frame) = env.state.current_frame() {
@@ -58,7 +58,7 @@ pub(super) fn instruction_arg<'n>(
     let debug_mode = env.debug_mode;
     node.arg.get_or_try_init(|| {
         env.with_eval_ctx(Some(pos), |ctx| {
-            build_instruction_arg(node.code, node.raw_arg(&fl.raw_arg_buf), ctx, debug_mode)
+            build_instruction_arg(node.code, node.raw_arg(fl.raw_arg_buf()), ctx, debug_mode)
         })
     })
 }
@@ -190,7 +190,7 @@ pub(super) fn exec_instruction(
             if ev_int(env, pos, e)? != 0 {
                 return shift(env);
             }
-            let len = env.program.get_label(label).lines.len();
+            let len = env.program.get_label(label).lines().len();
             match node.jump_to_line() {
                 Some(target) if target < len => env.state.jump_to(LineId {
                     label,

@@ -10,6 +10,9 @@ use std::fmt;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
+mod packed;
+pub use packed::PackedBody;
+
 /// Stable handle to a loaded `@FUNCTION` inside `Program::labels`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LabelId(pub usize);
@@ -102,6 +105,13 @@ impl LazyArg {
             unsafe { drop(Box::from_raw(old)) };
         }
         *self.0.get_mut() = std::ptr::null_mut();
+    }
+
+    /// Moves the argument out through a shared reference, leaving this one empty. For
+    /// [`PackedBody`] decoding, which runs once and keeps the result alive as long as `self`:
+    /// a reference handed out by [`Self::get`] before stays valid.
+    pub(crate) fn take_shared(&self) -> Self {
+        Self(AtomicPtr::new(self.0.swap(std::ptr::null_mut(), Ordering::AcqRel)))
     }
 
     pub fn get_or_try_init<E>(
@@ -497,8 +507,12 @@ pub struct FunctionLabel {
     pub name: Box<str>,
     pub key: Box<str>,
     pub position: InternedPosition,
-    pub raw_arg_buf: Box<str>,
-    pub lines: Box<[LogicalLine]>,
+    /// Argument text of `lines`; read it through [`Self::raw_arg_buf`] (empty while packed).
+    pub(crate) raw_arg_buf: Box<str>,
+    /// Read through [`Self::lines`]: empty while the body is packed.
+    pub(crate) lines: Box<[LogicalLine]>,
+    #[serde(default, with = "packed::serde_body")]
+    packed: Option<Box<PackedBody>>,
     pub params: Box<[FunctionParam]>,
     pub cold: Option<Box<LabelCold>>,
     pub file_order: u32,
@@ -539,6 +553,7 @@ impl FunctionLabel {
             position: position.into(),
             raw_arg_buf: Box::from(""),
             lines: Box::new([]),
+            packed: None,
             params: Box::new([]),
             cold: None,
             local_slot: u32::MAX,
@@ -559,6 +574,81 @@ impl FunctionLabel {
             is_overloaded: false,
             is_error: false,
         }
+    }
+
+    /// The body, decoded on first use when it was packed after loading.
+    #[inline]
+    pub fn lines(&self) -> &[LogicalLine] {
+        match self.packed.as_deref() {
+            None => &self.lines,
+            Some(packed) => &packed.unpacked().lines,
+        }
+    }
+
+    /// Argument text the lines' raw spans point into (decoded with [`Self::lines`]).
+    #[inline]
+    pub fn raw_arg_buf(&self) -> &str {
+        match self.packed.as_deref() {
+            None => &self.raw_arg_buf,
+            Some(packed) => &packed.unpacked().raw_arg_buf,
+        }
+    }
+
+    /// `lines().len()` without decoding a packed body.
+    pub fn line_count(&self) -> usize {
+        self.packed.as_deref().map_or(self.lines.len(), PackedBody::line_count)
+    }
+
+    /// Instruction lines, without decoding a packed body.
+    pub fn instruction_count(&self) -> usize {
+        match self.packed.as_deref() {
+            Some(packed) => packed.instruction_count(),
+            None => self.lines.iter().filter(|l| matches!(l.kind, LineKind::Instruction(_))).count(),
+        }
+    }
+
+    /// Whether some line is broken, without decoding a packed body.
+    pub fn has_error_lines(&self) -> bool {
+        match self.packed.as_deref() {
+            Some(packed) => packed.has_errors(),
+            None => self.lines.iter().any(LogicalLine::is_error),
+        }
+    }
+
+    pub fn packed_body(&self) -> Option<&PackedBody> {
+        self.packed.as_deref()
+    }
+
+    /// Replaces the body (and its argument text).
+    pub fn set_body(&mut self, lines: Box<[LogicalLine]>, raw_arg_buf: Box<str>) {
+        self.packed = None;
+        self.lines = lines;
+        self.raw_arg_buf = raw_arg_buf;
+    }
+
+    /// Mutable lines: a packed body is decoded and stays unpacked.
+    pub fn lines_mut(&mut self) -> &mut [LogicalLine] {
+        self.unpack_in_place();
+        &mut self.lines
+    }
+
+    fn unpack_in_place(&mut self) {
+        if let Some(packed) = self.packed.take() {
+            let body = packed.into_unpacked();
+            self.lines = body.lines;
+            self.raw_arg_buf = body.raw_arg_buf;
+        }
+    }
+
+    /// Packs a body of at least [`packed::MIN_PACK_LINES`] lines (see [`PackedBody`]).
+    pub(crate) fn pack_body(&mut self, packer: &mut packed::Packer) {
+        if self.packed.is_some() || self.lines.len() < packed::MIN_PACK_LINES {
+            return;
+        }
+        let mut lines = std::mem::take(&mut self.lines);
+        let raw_arg_buf = std::mem::take(&mut self.raw_arg_buf);
+        let body = PackedBody::pack(&mut lines, &raw_arg_buf, self.position.line_no, packer);
+        self.packed = Some(Box::new(body));
     }
 
     pub fn local_length(&self) -> Option<usize> {
@@ -697,7 +787,7 @@ impl FunctionLabel {
 
     pub fn line_position(&self, line_idx: usize) -> ScriptPosition {
         let line_no = self
-            .lines
+            .lines()
             .get(line_idx)
             .map_or(self.position.line_no, |l| l.line_no);
         ScriptPosition::new(self.position.filename().clone(), line_no)
@@ -705,7 +795,7 @@ impl FunctionLabel {
 
     pub fn line_pos_ref(&self, line_idx: usize) -> PositionRef<'_> {
         let line_no = self
-            .lines
+            .lines()
             .get(line_idx)
             .map_or(self.position.line_no, |l| l.line_no);
         PositionRef::new(self.position.filename(), line_no)
@@ -972,15 +1062,42 @@ impl Program {
     }
 
     pub fn total_lines(&self) -> usize {
-        self.labels.iter().map(|l| l.lines.len()).sum()
+        self.labels.iter().map(FunctionLabel::line_count).sum()
     }
 
     pub fn instruction_count(&self) -> usize {
-        self.labels
-            .iter()
-            .flat_map(|l| l.lines.iter())
-            .filter(|line| matches!(line.kind, LineKind::Instruction(_)))
-            .count()
+        self.labels.iter().map(FunctionLabel::instruction_count).sum()
+    }
+
+    /// Packs the bodies of all labels on worker threads (see [`PackedBody`]).
+    pub fn pack_bodies(&mut self) {
+        const CHUNK: usize = 64;
+        // Every thread keeps allocator pages of its own after it ends: on large variants four
+        // threads pack about as fast as eight and leave less memory committed.
+        const MAX_WORKERS: usize = 4;
+        let workers = emuera_core::parallel::worker_count(self.labels.len().div_ceil(CHUNK), MAX_WORKERS);
+        if workers <= 1 {
+            let mut packer = packed::Packer::new();
+            for label in &mut self.labels {
+                label.pack_body(&mut packer);
+            }
+            return;
+        }
+        let chunks = std::sync::Mutex::new(self.labels.chunks_mut(CHUNK));
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let mut packer = packed::Packer::new();
+                    loop {
+                        let next = chunks.lock().unwrap_or_else(|e| e.into_inner()).next();
+                        let Some(chunk) = next else { break };
+                        for label in chunk {
+                            label.pack_body(&mut packer);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     /// Groups loaded labels into event buckets and non-event map, handling overloads, `#ONLY`/`#PRI`/`#LATER`,

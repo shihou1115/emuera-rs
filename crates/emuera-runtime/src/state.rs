@@ -662,7 +662,7 @@ impl ProcessState {
     pub fn shift_next_line(&mut self, program: &Program) {
         self.current_line = self.current_line.and_then(|l| {
             let next = l.index + 1;
-            (next < program.get_label(l.label).lines.len()).then_some(LineId {
+            (next < program.get_label(l.label).lines().len()).then_some(LineId {
                 label: l.label,
                 index: next,
             })

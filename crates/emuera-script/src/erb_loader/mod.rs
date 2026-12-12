@@ -21,6 +21,8 @@ pub struct ErbLoadOptions {
     pub debug_mode: bool,
     pub analysis_mode: bool,
     pub force_reduce_all: bool,
+    /// Leave every body decoded (see [`crate::program::PackedBody`]), e.g. to walk all lines.
+    pub keep_bodies_unpacked: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -250,6 +252,11 @@ fn finalize_erb_program(
         diag,
         opts,
     );
+    // Most bodies of a large variant never run (kojo branches for characters not on screen):
+    // keep them deflated until first called.
+    if !opts.keep_bodies_unpacked {
+        program.pack_bodies();
+    }
     emuera_core::reclaim_memory();
 }
 
