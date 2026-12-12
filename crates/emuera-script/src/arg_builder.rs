@@ -30,6 +30,21 @@ fn lex_opts(ctx: &EvalContext<'_>, debug_mode: bool) -> LexOptions {
     }
 }
 
+// GETBIT (x), (y) is a statement with two grouped arguments. Commas
+// inside calls (or string literals) do not separate statement arguments.
+fn has_top_level_comma(words: &WordCollection) -> bool {
+    let mut depth = 0i32;
+    for entry in &words.collection {
+        match entry.word.word_type() {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn analyse_eol(
     input: &str,
     flags: LexAnalyzeFlag,
@@ -823,7 +838,7 @@ pub fn build_instruction_arg(
                             VarTarget::UserChara { name, .. } if ctx.config.use_erd => {
                                 Expr::ErdStrArg(Box::new(ErdStrArgExpr {
                                     var_name: name.clone(),
-                                    dim: 1,
+                                    dim: ctx.constant.erd_chara_first_axis(name),
                                     str_expr: e.clone(),
                                 }))
                             }
@@ -1775,8 +1790,21 @@ pub fn build_instruction_arg(
             LexicalAnalyzer::skip_white_space(&mut st, &opts);
             let method_name = LexicalAnalyzer::read_first_identifier(&mut st, &opts)?;
             LexicalAnalyzer::skip_white_space(&mut st, &opts);
-            if st.current() == '(' {
-                let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
+            let parenthesized = st.current() == '(';
+            let mut wc = if parenthesized {
+                analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?
+            } else {
+                let pos = ctx.position.map(PositionRef::to_owned);
+                LexicalAnalyzer::analyse(
+                    &mut st,
+                    LexEndWith::EoL,
+                    LexAnalyzeFlag::NONE,
+                    &opts,
+                    ctx.idents,
+                    Some((ctx.diag, pos.as_ref())),
+                )?
+            };
+            if parenthesized && !has_top_level_comma(&wc) {
                 let expr = {
                     let mut pctx = ParseContext {
                         config: ctx.config,
@@ -1795,20 +1823,14 @@ pub fn build_instruction_arg(
                 let expr = restructure(expr, ctx)?;
                 Ok(InstructionArg::MethodExpr(expr))
             } else {
+                if parenthesized {
+                    wc.shift_next(); // skip the method name
+                }
                 let Some(method_id) = ctx.idents.get_builtin_method(&method_name) else {
                     return Err(EmueraError::code(format!(
                         "\"{method_name}\"は定義された関数ではありません"
                     )));
                 };
-                let pos = ctx.position.map(PositionRef::to_owned);
-                let mut wc = LexicalAnalyzer::analyse(
-                    &mut st,
-                    LexEndWith::EoL,
-                    LexAnalyzeFlag::NONE,
-                    &opts,
-                    ctx.idents,
-                    Some((ctx.diag, pos.as_ref())),
-                )?;
                 let args = if wc.eol() {
                     Vec::new()
                 } else {

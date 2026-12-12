@@ -653,6 +653,18 @@ impl ConstantData {
         (1..=3).any(|dim| self.erd_keyword_to_int(var_name, dim, key).is_some())
     }
 
+    /// Some CHARADATA scripts count the character selector as the first
+    /// subscript and supply only @2 for the first data axis. Keep explicit
+    /// GETNUM/ERDNAME dimensions and existing @1 tables authoritative.
+    pub fn erd_chara_first_axis(&self, var_name: &str) -> u8 {
+        let mut key = (normalize_erd(var_name, self.erd.ic_variable), 1);
+        if self.erd.dims.contains_key(&key) {
+            return 1;
+        }
+        key.1 = 2;
+        if self.erd.dims.contains_key(&key) { 2 } else { 1 }
+    }
+
     pub fn erd_keyword_to_int(&self, var_name: &str, dim: u8, key: &str) -> Option<i64> {
         let normalize = |name: &str| normalize_erd(name, self.erd.ic_variable);
         self.erd.dims.get(&(normalize(var_name), dim))?.name_to_int.get(&normalize(key)).copied()

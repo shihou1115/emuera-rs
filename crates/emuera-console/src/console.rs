@@ -1436,6 +1436,20 @@ mod tests {
     }
 
     #[test]
+    fn positioned_html_fragment_joins_pending_line_without_nobr() {
+        let mut c = VirtualConsole::new();
+        let html = "<button pos='300' value='5'>map</button>";
+        assert!(c.print_html(html, false).is_err());
+        c.print("menu");
+        c.print_html(html, true).unwrap();
+        c.new_line();
+        assert_eq!(c.plain_lines(), ["menumap"]);
+        let button = &c.display_lines()[0].buttons[1];
+        assert!(button.point_x_locked && button.is_button);
+        assert_eq!(button.relative_point_x, 300);
+    }
+
+    #[test]
     fn print_html_flushes_pending_without_blank_line() {
         let mut c = VirtualConsole::new();
         c.print("a");

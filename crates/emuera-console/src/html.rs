@@ -609,7 +609,9 @@ fn parse_display_lines(
     }
 
     if buttons.iter().flatten().any(|b| b.point_x_locked) {
-        if !state.flag_nobr {
+        // HTML_PRINT ..., 1 appends a fragment to the pending line. Only
+        // standalone lines must declare their own no-wrap layout.
+        if buttons_out.is_none() && !state.flag_nobr {
             return Err(EmueraError::code(
                 "<nobr>が設定されていない行ではpos属性は使用できません",
             ));

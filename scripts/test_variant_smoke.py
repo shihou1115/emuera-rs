@@ -1,0 +1,34 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import patch
+
+import variant_smoke as smoke
+
+
+class VariantSmokeTest(unittest.TestCase):
+    def test_nested_data_is_copied_without_installation_or_saves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "variants"
+            game = root / "package" / "Data"
+            for name in ("CSV", "erb", "resources", "sav", "plugins"):
+                (game / name).mkdir(parents=True)
+            for name in ("setting.json", "Emuera.exe", "sav/save01.sav", "erb/start.erb"):
+                (game / name).write_bytes(b"original")
+            self.assertEqual(list(smoke.discover(root)), [game])
+            dest = Path(tmp) / "out" / "game"
+            smoke.stage(game, dest)
+            self.assertEqual({p.name for p in dest.iterdir()}, {"CSV", "erb", "resources", "setting.json"})
+            (dest / "erb/start.erb").write_bytes(b"modified")
+            self.assertEqual((game / "erb/start.erb").read_bytes(), b"original")
+
+    @patch("variant_smoke.subprocess.run")
+    def test_waiting_at_title_is_not_a_pass(self, run):
+        check = {"game_title": "eratohoK", "error_count": 1, "warning_count": 0}
+        title = {"outcome": "WaitInput", "pending_input": {"id": 1}, "error": None, "lines": ["最初から"]}
+        run.side_effect = [CompletedProcess([], status, json.dumps(data))
+                           for status, data in [(1, check), (0, title)]]
+        with self.assertRaisesRegex(RuntimeError, "missing"):
+            smoke.probe("cli", Path("work"))

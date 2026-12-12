@@ -617,13 +617,17 @@ SIF RESULTS != "７"
     THROW TOSTR/TOFULL did not store RESULTS
 STRLENS("abcd")
 FLAG:2 = RESULT
+GETBIT (MAX(4, 2)), (1 + 1)
+FLAG:3 = RESULT
+GETBIT(4, 1)
+FLAG:4 = RESULT
 QUIT
 "#,
         "",
         false,
     );
     quit(&mut process);
-    assert_eq!(flags(&process, 3), [0, 22, 4]);
+    assert_eq!(flags(&process, 5), [0, 22, 4, 1, 0]);
 }
 
 #[test]
@@ -1558,6 +1562,35 @@ fn parity_game(config: &str, files: &[(&str, &str)]) -> (TempDir, RuntimeGame) {
     let game = RuntimeGame::load_with_options(&root.0, None, false, false, true, &mut warnings)
         .unwrap_or_else(|error| panic!("{error}\n{warnings:#?}"));
     (root, game)
+}
+
+#[test]
+fn charadata_erd_accepts_selector_numbering_only_when_first_table_is_absent() {
+    let (_root, game) = parity_game("UseERD:YES\n", &[
+        ("erb/slots@2.erd", "1,TROOP\n2,ESCAPE\n"),
+        ("erb/both@1.erd", "0,TROOP\n"),
+        ("erb/both@2.erd", "1,TROOP\n"),
+        ("erb/test.erh", "#DIM CHARADATA SLOTS, 3, 3\n#DIM CHARADATA BOTH, 3, 3\n"),
+        ("erb/test.erb", r#"
+@SYSTEM_TITLE
+ADDVOIDCHARA
+LOCALS '= "TROOP"
+SLOTS:0:(LOCALS):0 = 41
+SLOTS:0:ESCAPE:1 = 42
+BOTH:0:TROOP:TROOP = 43
+FLAG:0 = SLOTS:0:1:0
+FLAG:1 = SLOTS:0:2:1
+FLAG:2 = BOTH:0:0:1
+FLAG:3 = GETNUM(SLOTS, "TROOP", 1)
+CVARSET SLOTS, "TROOP", 44
+FLAG:4 = SLOTS:0:1:0
+QUIT
+"#),
+    ]);
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    quit(&mut process);
+    assert_eq!(flags(&process, 5), [41, 42, 43, -1, 44]);
 }
 
 #[test]

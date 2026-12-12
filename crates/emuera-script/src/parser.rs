@@ -768,7 +768,11 @@ fn build_variable_ref(
                         "キャラクタ変数{name}の登録番号を文字列で指定することはできません"
                     )));
                 }
-                let dim = if is_chara { idx } else { idx + 1 } as u8;
+                let dim = match (is_chara, idx) {
+                    (true, 1) => ctx.constant.erd_chara_first_axis(var_name),
+                    (true, _) => idx as u8,
+                    _ => (idx + 1) as u8,
+                };
                 let inner = std::mem::replace(arg, Expr::Null);
                 *arg = Expr::ErdStrArg(Box::new(ErdStrArgExpr {
                     var_name: var_name.clone(),
