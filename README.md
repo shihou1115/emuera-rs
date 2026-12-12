@@ -13,6 +13,31 @@ Rust-based refactoring and full-compatibility port of **Emuera 1824 + 私家改�
 - **Linux (source checkout)**: Run `./launch.sh [game_dir]` after installing the required packages (see [Linux](#linux) below).
 - **Try the bundled demo**: Release packages (from v0.1.7) include the LLM demo variant **Cafe Hidamari** (喫茶ひだまり) in `examples/llm-demo/`. Click **Play Demo (Cafe Hidamari)** in the launcher to open it, or open `examples/llm-demo` as the game folder in a source checkout. Core conversations and menus work offline without LLM/ComfyUI (scene illustration `[112]` shows setup guidance and a sample prompt when ComfyUI is disabled); see [`examples/llm-demo/README.md`](examples/llm-demo/README.md).
 
+## Feature tour
+
+All screenshots show the v0.2.0 Windows build (Japanese UI) connected to a local LM Studio and ComfyUI.
+
+### LLM integration
+
+ERB scripts can talk to a local OpenAI-compatible LLM such as LM Studio. In the bundled demo *Café Hidamari*, characters answer according to their CSV profiles and stats such as affection, remember what was said, and keep those memories with the save. Streaming replies, cancelling a generation, and falling back to canned replies when the server stops are all supported. Without an LLM the demo still plays to the end with canned replies.
+
+![Talking to Akari in the bundled demo: the LLM reply and the resulting stat changes](docs/images/v0.2.0/llm-talk.png)
+
+### Diagnostics and fixes
+
+The warnings and errors list shows likely causes and suggested fixes. Static quick fixes work without an LLM; with an LLM configured, "AI 解説" (AI explanation) also explains the cause. A fix is written to the file only after you review its diff. The file's encoding and line endings are kept, and the change can be undone.
+
+<p>
+<img src="docs/images/v0.2.0/diag-ai-quickfix.png" width="400" alt="Warnings list with a misspelled function name candidate, an AI explanation and a quick fix for a missing ENDIF">
+<img src="docs/images/v0.2.0/diag-apply-preview.png" width="400" alt="Diff preview before a quick fix is written to the file">
+</p>
+
+### Image generation (experimental)
+
+Connected to ComfyUI, ERB's `LLM_IMAGE` generates an image and shows it in the game. In the demo's `[112]`, the LLM writes an English prompt from the current character and the conversation, and ComfyUI draws the illustration.
+
+![Demo [112]: ComfyUI draws an illustration from a prompt the LLM wrote](docs/images/v0.2.0/comfyui-scene.png)
+
 ## Features
 
 - **Launcher**: recently played games and a one-click button for the bundled demo; a game folder can also be dragged onto the window.
