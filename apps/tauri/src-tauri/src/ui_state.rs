@@ -480,8 +480,8 @@ fn clamp_framed_window(saved: &UiPersistedState, monitors: &[MonitorRect], frame
 }
 
 /// Startup: loads `ui_state.json` and applies the clamped geometry while the window is still hidden
-/// (`"visible": false` in `tauri.conf.json`, so there is no flash at the default position), shows
-/// it, re-applies the maximized flag, then starts tracking window events.
+/// (`"visible": false` in `tauri.conf.json`). Request maximization before showing the window
+/// so the restored normal rectangle is not briefly visible on startup.
 ///
 /// Units match the tracker: `Resized` reports the inner size, which `set_size(PhysicalSize)` sets,
 /// and `outer_position()` / `Moved` report the outer position, which `set_position` sets.
@@ -496,10 +496,10 @@ pub fn restore_main_window<R: Runtime>(window: &WebviewWindow<R>, store: &UiStat
             let _ = window.set_position(PhysicalPosition::new(x, y));
         }
     }
-    let _ = window.show();
     if saved.maximized {
         let _ = window.maximize();
     }
+    let _ = window.show();
     store.start_tracking();
 }
 
