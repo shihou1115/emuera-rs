@@ -11,6 +11,31 @@ v0.1.10 からの主な変更は、EM+EE のマウス入力と Windows のウィ
 
 手動でダウンロードした配布物は、添付の `SHA256SUMS.txt` で確認できます。Windows 版はコード署名がないため、初回起動時に SmartScreen の警告が出る場合があります。
 
+## 主な機能
+
+画面はいずれも v0.2.0 の Windows 版です。ローカルの LM Studio と ComfyUI に接続して撮影しました。
+
+### LLM 連携
+
+LM Studio などの OpenAI 互換のローカル LLM と、ERB スクリプトから会話できます。同梱デモ「喫茶ひだまり」では、キャラクターが CSV の設定と好感度などの数値に合わせて返答し、会話の内容を記憶して、セーブと一緒に保存します。返答の逐次表示、生成の中断、サーバー停止時の定型返答への切り替えにも対応しています。LLM がなくても、定型の返答で最後まで遊べます。
+
+![同梱デモで灯に話しかけ、LLM の返答とパラメーターの変化が表示された画面](https://raw.githubusercontent.com/shihou1115/emuera-rs/master/docs/images/v0.2.0/llm-talk.png)
+
+### エラー・警告の指摘と修正
+
+警告・エラー一覧に、原因の候補と修正案を表示します。静的解析によるクイック修正は LLM なしで動きます。LLM を設定すると、「AI 解説」で原因の説明も読めます。修正案は差分を確認してからファイルに書き込みます。文字コードと改行コードはそのまま保たれ、あとから元に戻せます。
+
+<p>
+<img src="https://raw.githubusercontent.com/shihou1115/emuera-rs/master/docs/images/v0.2.0/diag-ai-quickfix.png" width="400" alt="警告一覧。関数名の綴り違いの候補と AI 解説、ENDIF の閉じ忘れに対するクイック修正が表示されている">
+<img src="https://raw.githubusercontent.com/shihou1115/emuera-rs/master/docs/images/v0.2.0/diag-apply-preview.png" width="400" alt="クイック修正をファイルに適用する前の差分の確認画面">
+</p>
+
+### 画像生成（実験的）
+
+ComfyUI とつなぐと、ERB の `LLM_IMAGE` で画像を生成し、ゲーム画面に表示できます。デモの `[112]` では、LLM が現在の相手と会話の流れから英語のプロンプトを作り、ComfyUI で挿絵を描きます。
+
+![デモの [112] で、LLM が作ったプロンプトから ComfyUI が挿絵を生成して表示した画面](https://raw.githubusercontent.com/shihou1115/emuera-rs/master/docs/images/v0.2.0/comfyui-scene.png)
+
 ## 操作と表示
 
 - ゲーム画面でマウスボタンを押したときと離したときの状態を、`GETKEY` と `GETKEYTRIGGERED` で取得できるようにしました。EM+EE サンプルで色を選んでカウントを増やす操作、線の始点と終点の指定、メニューに戻る操作を確認しました。
