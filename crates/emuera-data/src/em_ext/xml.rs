@@ -718,6 +718,18 @@ mod tests {
     }
 
     #[test]
+    fn xpath_concat_filters_comma_separated_event_ids() {
+        let doc = EmXmlDoc::parse("<r><event eventId='12'/><event eventId='1,2,3'/><event/></r>").unwrap();
+        let found = doc.select("//event[contains(concat(',',@eventId,','), ',2,')]").unwrap();
+        assert_eq!(found, doc.select("//event[2]").unwrap());
+        assert_eq!(doc.select("//event[concat('x',concat(@eventId,position()))='x3']").unwrap(),
+                   doc.select("//event[3]").unwrap());
+        for expr in ["concat()", "concat(@eventId)", "concat('a',)", "concat(,'b')"] {
+            assert!(doc.select(&format!("//event[{expr}]")).is_err());
+        }
+    }
+
+    #[test]
     fn xpath_axes_predicates_and_union() {
         let doc = EmXmlDoc::parse(DOCUMENT).unwrap();
         let matching_items = |xpath| doc.select(xpath).unwrap().into_iter().map(|id| doc.inner_text(id)).collect::<Vec<_>>();

@@ -1,4 +1,4 @@
-"""Create separate, version-checked test copies for the nine ERB diagnostics."""
+"""Create separate, version-checked test copies for ERB diagnostics."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -7,6 +7,11 @@ from variant_smoke import discover, stage
 
 # Paths are relative to era_test. Line numbers refer to the unmodified files.
 PATCHES = {
+    "erafgokplus-0.01.03": {
+        "SCENARIO_EVENT/_FUNCTION_SCENARIO_EVENT.ERB": (
+            "63e301d235d4960aba31938ee9ef2b2f5dc67a4aa8805cae6bb464ee1ca2f513",
+            {48: (", -1", ', "-1"'), 49: (", -1", ', "-1"')}),
+    },
     "erablue_resort-main": {
         "INFO.ERB": (
             "055fa1457bc935c1ec8a06f9bcc8d75bb5ccb16192608488fc89eba4cd6014ef",
@@ -68,19 +73,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--only", choices=PATCHES, help="create just one variant copy")
     args = parser.parse_args()
     root, output = args.root.resolve(strict=True), args.output.resolve()
     if output == root or root in output.parents:
         parser.error("output must be outside the source tree")
     games = set(discover(root))
-    for name in PATCHES:
+    selected = [args.only] if args.only else PATCHES
+    for name in selected:
         if root / name not in games:
             parser.error(f"missing game: {name}")
     output.mkdir(parents=True, exist_ok=False)
-    for name, patches in PATCHES.items():
+    for name in selected:
         dest = output / name
         stage(root / name, dest)
-        patch_copy(dest, patches)
+        patch_copy(dest, PATCHES[name])
         print(f"Patched {dest}", flush=True)
 
 

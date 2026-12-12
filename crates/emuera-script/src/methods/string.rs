@@ -357,7 +357,7 @@ pub fn eval(
                     constant: ctx.constant,
                     idents: ctx.idents,
                     diag: ctx.diag,
-                    allow_private_vars: None,
+                    allow_private_vars: ctx.private_var_defs,
                     position: ctx.position.map(emuera_core::PositionRef::to_owned),
                 };
                 parse_str_form_str(&template, &mut pctx)?

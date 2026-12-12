@@ -593,6 +593,29 @@ QUIT
 }
 
 #[test]
+fn strform_resolves_private_variables_in_the_current_method() {
+    let (_root, _saves, mut process) = fixture(
+        r#"@SYSTEM_TITLE
+#DIM DYNAMIC index
+index = 8
+FLAG:0 = EVALUATE("index + 1", 3)
+FLAG:1 = EVALUATE("index + 2", 5)
+FLAG:2 = TOINT(STRFORM("{index}"))
+QUIT
+@EVALUATE(template, index)
+#FUNCTION
+#DIMS template
+#DIM DYNAMIC index
+RETURNF TOINT(STRFORM("{" + template + "}"))
+"#,
+        "",
+        false,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 3), [4, 7, 8]);
+}
+
+#[test]
 fn builtin_method_as_statement_stores_result_and_results() {
     // era紅魔館protoNTR MAP_PRINT.ERB relies on `TOHALF X` / `TOINT RESULTS` /
     // `TOSTR N` / `TOFULL RESULTS` writing their return values to RESULT/RESULTS.

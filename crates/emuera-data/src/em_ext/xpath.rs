@@ -44,6 +44,7 @@ enum Predicate {
 #[derive(Debug, Clone)]
 enum Operand {
     Path(XPathExpr),
+    Concat(Vec<Operand>),
     String(String),
     Number(f64),
     Position,
@@ -451,12 +452,22 @@ impl Operand {
         if function(input, "last").is_some_and(|args| args.trim().is_empty()) {
             return Ok(Self::Last);
         }
+        if let Some(args) = function(input, "concat") {
+            let parts = split_outside(args, ",", false)?;
+            if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) {
+                return Err(invalid("concat expects at least two arguments"));
+            }
+            return Ok(Self::Concat(parts.into_iter().map(Self::parse).collect::<Result<_, _>>()?));
+        }
         Ok(Self::Path(XPathExpr::parse(input)?))
     }
 
     fn evaluate(&self, doc: &EmXmlDoc, target: XmlTarget, position: usize, last: usize) -> Value {
         match self {
             Self::Path(path) => Value::Nodes(path.evaluate(doc, target).into_iter().map(|node| doc.inner_text(node)).collect()),
+            Self::Concat(parts) => Value::String(parts.iter()
+                .map(|part| part.evaluate(doc, target, position, last).string())
+                .collect()),
             Self::String(text) => Value::String(text.clone()),
             Self::Number(number) => Value::Number(*number),
             Self::Position => Value::Number(position as f64),

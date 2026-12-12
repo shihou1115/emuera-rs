@@ -9,6 +9,20 @@ import variant_smoke as smoke
 
 
 class VariantSmokeTest(unittest.TestCase):
+    def test_resume_copies_only_requested_slot_and_shared_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            dest = Path(tmp) / "resume" / "sav"
+            (source / "sav").mkdir(parents=True)
+            for name in ("save00.sav", "save05.sav", "global.sav", "notes.txt"):
+                (source / "sav" / name).write_bytes(b"original")
+            smoke.copy_slot(source, dest, 0)
+            self.assertEqual({p.name for p in dest.iterdir()}, {"save00.sav", "global.sav"})
+            (dest / "save00.sav").write_bytes(b"changed")
+            self.assertEqual((source / "sav/save00.sav").read_bytes(), b"original")
+            with self.assertRaisesRegex(ValueError, "Missing save99"):
+                smoke.copy_slot(source, Path(tmp) / "other", 99)
+
     @patch("variant_smoke.subprocess.run")
     def test_regression_only_checks_each_count_after_play(self, run):
         screen = {"outcome": "WaitInput", "pending_input": {"id": 1}, "error": None,
