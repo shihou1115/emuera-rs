@@ -238,10 +238,6 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                                 }
                                 top.branches.push(idx);
                                 top.has_case = true;
-                                if let Some(sel_node) = fl.lines[top.open_idx].as_instruction_mut()
-                                {
-                                    sel_node.push_case_jump(idx);
-                                }
                                 if code == FunctionCode::CASEELSE {
                                     top.in_else_or_catch = true;
                                 }
@@ -267,7 +263,9 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                                 prev_node.set_jump_to_line(Some(idx));
                             }
                             if let Some(sel_node) = fl.lines[frame.open_idx].as_instruction_mut() {
-                                sel_node.push_case_jump(idx);
+                                // branches[0] is SELECTCASE itself. Build the dispatch
+                                // table once, including the no-match destination.
+                                sel_node.set_case_jumps(&frame.branches[1..], Some(idx));
                             }
                             for b in frame.branches {
                                 if let Some(b_node) = fl.lines[b].as_instruction_mut() {
@@ -506,6 +504,9 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
         );
         diag.warn(&msg, Some(pos), WarningLevel::Error);
         if let Some(n) = fl.lines[unclosed.open_idx].as_instruction_mut() {
+            if unclosed.code == FunctionCode::SELECTCASE {
+                n.set_case_jumps(&unclosed.branches[1..], None);
+            }
             n.mark_error(msg);
         }
     }

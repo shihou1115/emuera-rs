@@ -159,12 +159,25 @@ pub(super) fn collect_vars(vars: &VariableData, global: bool) -> Vec<(String, Sa
     out
 }
 
+fn implicit_chara_len(ch: &CharacterData, code: VariableCode) -> Option<usize> {
+    if code.dimensions() != 1 {
+        return None;
+    }
+    if code.is_int() {
+        ch.data_integer_array.unallocated_len_1d(code.slot_index())
+    } else {
+        ch.data_string_array.unallocated_len_1d(code.slot_index())
+    }
+}
+
 pub(super) fn write_chara_binary(w: &mut BinWriter, ch: &CharacterData, vars: &VariableData) {
     for code in VariableCode::all_defined() {
         if !code.is_savedata() || !code.is_chara() || code.is_global() {
             continue;
         }
-        if let Some(v) = chara_save_val(ch, code) {
+        if let Some(len) = implicit_chara_len(ch, code) {
+            w.default_arr1_with_key(code.canonical_name(), code.is_int(), len);
+        } else if let Some(v) = chara_save_val(ch, code) {
             w.with_key(code.canonical_name(), &v);
         }
     }
@@ -263,7 +276,12 @@ pub(super) fn load_chara_binary(
         } else {
             let target = match resolved {
                 Some(ResolvedVariable::Builtin(code)) if code.is_chara() => {
-                    chara_target(ch, code)
+                    // A repeated key may need to clear an earlier non-default value.
+                    if r.is_default_arr1(ty) && implicit_chara_len(ch, code).is_some() {
+                        None
+                    } else {
+                        chara_target(ch, code)
+                    }
                 }
                 _ => None,
             };

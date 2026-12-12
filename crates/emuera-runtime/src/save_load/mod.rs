@@ -582,6 +582,41 @@ mod tests {
     }
 
     #[test]
+    fn binary_character_defaults_stay_lazy_and_match_dense_encoding() {
+        let world = make_world(true, false);
+        let empty = || CharacterData::empty(&world.constant, &world.vars.user_def_chara_defs);
+        let ints = VariableCode::CFLAG.slot_index();
+        let strs = VariableCode::CSTR.slot_index();
+        let lazy = CharacterData::empty(&world.constant, &[]);
+        let dense = CharacterData::empty(&world.constant, &[]);
+        for _ in dense.data_integer_array.iter() {}
+        for _ in dense.data_string_array.iter() {}
+        let encode = |ch: &CharacterData| {
+            let mut writer = BinWriter::new();
+            write_chara_binary(&mut writer, ch, &world.vars);
+            writer.buf
+        };
+        let bytes = encode(&lazy);
+        assert_eq!(bytes, encode(&dense));
+        let mut loaded = empty();
+        let mut reader = BinReader { buf: &bytes, pos: 0 };
+        load_chara_binary(&mut reader, &world.idents, &mut loaded).unwrap();
+        for ch in [&lazy, &loaded] {
+            assert!(ch.data_integer_array.unallocated_len_1d(ints).is_some());
+            assert!(ch.data_string_array.unallocated_len_1d(strs).is_some());
+        }
+
+        // A default array following another value for the same key must clear it.
+        let mut w = BinWriter::new();
+        w.with_key("CFLAG", &SaveVal::I1(&[42]));
+        w.default_arr1_with_key("CFLAG", true, 1);
+        w.u8(T_EOC);
+        let mut r = BinReader { buf: &w.buf, pos: 0 };
+        load_chara_binary(&mut r, &world.idents, &mut loaded).unwrap();
+        assert_eq!(loaded.data_integer_array[ints][0], 0);
+    }
+
+    #[test]
     fn binary_roundtrip() {
         roundtrip(true, false);
     }

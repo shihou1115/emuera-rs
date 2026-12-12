@@ -311,6 +311,16 @@ impl InstructionNode {
         self.extra.as_deref().map_or(&[], |e| &e.case_jumps)
     }
 
+    pub(crate) fn set_case_jumps(&mut self, cases: &[usize], end: Option<usize>) {
+        if cases.is_empty() && end.is_none() {
+            return;
+        }
+        let jumps = cases.iter().copied().chain(end)
+            .map(|idx| u32::try_from(idx).expect("line index overflow"))
+            .collect();
+        self.extra.get_or_insert_with(Default::default).case_jumps = jumps;
+    }
+
     pub fn push_case_jump(&mut self, idx: usize) {
         let extra = self.extra.get_or_insert_with(Default::default);
         let mut jumps = std::mem::take(&mut extra.case_jumps).into_vec();

@@ -9,19 +9,22 @@ use std::borrow::Cow;
 use super::ErbLoadOptions;
 use super::preprocess::PPState;
 
+#[derive(Default)]
+struct BodySize {
+    lines: usize,
+    raw_bytes: usize,
+}
+
+// Keep label strings and diagnostics out of the per-instruction record.
 enum PreParsedLine {
-    Label(ParsedLabel),
+    Label(Box<ParsedLabel>),
     Sharp(u32, u32),
     Instruction {
         code: FunctionCode,
         raw_start: u32,
         raw_len: u32,
     },
-    Invalid {
-        raw_start: u32,
-        raw_len: u32,
-        message: Box<str>,
-    },
+    Invalid(Box<InvalidLineData>),
 }
 
 fn push_packed_str(buf: &mut String, s: &str) -> (u32, u32) {
@@ -41,6 +44,7 @@ pub(super) struct PreParsedSource {
     /// `(number of warnings raised before this line, line number, parsed line)`.
     lines: Vec<(usize, i32, PreParsedLine)>,
     warnings: Vec<Warning>,
+    bodies: Vec<BodySize>,
 }
 
 /// Thread-safe half of Pass 1 for one file: line reading (`_Rename`, `{...}` continuation),
@@ -58,6 +62,7 @@ pub(super) fn pre_parse_source(
     let diag = &mut diag;
     let mut raw_buf = String::new();
     let mut lines = Vec::new();
+    let mut bodies = Vec::new();
     let use_rename = config.use_rename_file && !rename.is_empty();
     let rename_ref = if use_rename { Some(rename) } else { None };
     let file_name: std::sync::Arc<str> = reader.filename().into();
@@ -104,7 +109,7 @@ pub(super) fn pre_parse_source(
             opts.debug_mode,
         ) {
             BorrowedParsedLine::Null => continue,
-            BorrowedParsedLine::Label(lbl) => PreParsedLine::Label(lbl),
+            BorrowedParsedLine::Label(lbl) => PreParsedLine::Label(Box::new(lbl)),
             BorrowedParsedLine::Sharp(after_sharp) => {
                 let (s, l) = push_packed_str(&mut raw_buf, after_sharp);
                 PreParsedLine::Sharp(s, l)
@@ -118,15 +123,27 @@ pub(super) fn pre_parse_source(
                 }
             }
             BorrowedParsedLine::Invalid { raw, message } => {
-                let (raw_start, raw_len) = push_packed_str(&mut raw_buf, raw);
-                PreParsedLine::Invalid {
-                    raw_start,
-                    raw_len,
+                PreParsedLine::Invalid(Box::new(InvalidLineData {
+                    raw: raw.into(),
                     message: message.into_boxed_str(),
-                }
+                }))
             }
         };
 
+        // Count each @function's reservation during parallel parsing. A $label
+        // occupies a line in its current function, while #directives do not.
+        match &item {
+            PreParsedLine::Label(lbl) if !lbl.is_dollar => bodies.push(BodySize::default()),
+            PreParsedLine::Sharp(..) => {}
+            _ => {
+                if let Some(body) = bodies.last_mut() {
+                    body.lines += 1;
+                    if let PreParsedLine::Instruction { raw_len, .. } = &item {
+                        body.raw_bytes += *raw_len as usize;
+                    }
+                }
+            }
+        }
         lines.push((diag.warnings().len(), line_no, item));
     }
 
@@ -142,6 +159,7 @@ pub(super) fn pre_parse_source(
         raw_buf,
         lines,
         warnings: diag.drain(),
+        bodies,
     }
 }
 
@@ -191,30 +209,8 @@ pub(super) fn apply_parsed_source(
         }
     };
 
-    // Lines & raw bytes following each `@` label, so its slices are allocated once instead of
-    // growing (and copying) step by step; a large variant has millions of lines.
-    let mut label_body = vec![0usize; pre.lines.len()];
-    let mut label_raw_bytes = vec![0usize; pre.lines.len()];
-    let mut open_label = None;
-    for (i, (_, _, parsed)) in pre.lines.iter().enumerate() {
-        match parsed {
-            PreParsedLine::Label(lbl) if !lbl.is_dollar => open_label = Some(i),
-            PreParsedLine::Sharp(..) => {}
-            PreParsedLine::Instruction { raw_len, .. } => {
-                if let Some(open) = open_label {
-                    label_body[open] += 1;
-                    label_raw_bytes[open] += *raw_len as usize;
-                }
-            }
-            PreParsedLine::Label(_) | PreParsedLine::Invalid { .. } => {
-                if let Some(open) = open_label {
-                    label_body[open] += 1;
-                }
-            }
-        }
-    }
-
-    for (line_idx, (warn_mark, line_no, parsed)) in pre.lines.into_iter().enumerate() {
+    let mut bodies = pre.bodies.into_iter();
+    for (warn_mark, line_no, parsed) in pre.lines {
         replay(diag, warn_mark);
         let pos = PositionRef::new(&pre.file_name, line_no);
         match parsed {
@@ -248,8 +244,9 @@ pub(super) fn apply_parsed_source(
                     if lbl.is_error {
                         fl.is_error = true;
                     }
-                    cur_lines.reserve_exact(label_body[line_idx]);
-                    cur_raw_buf.reserve_exact(label_raw_bytes[line_idx]);
+                    let body = bodies.next().expect("one body size per function");
+                    cur_lines.reserve_exact(body.lines);
+                    cur_raw_buf.reserve_exact(body.raw_bytes);
                     program.labels.push(fl);
                     raw_arg_texts.push((!lbl.arg_text.is_empty()).then_some(lbl.arg_text));
                     cur_label = Some(id);
@@ -417,21 +414,12 @@ pub(super) fn apply_parsed_source(
                     kind: LineKind::Instruction(InstructionNode::with_raw_span(code, start, len)),
                 });
             }
-            PreParsedLine::Invalid {
-                raw_start,
-                raw_len,
-                message,
-            } => {
-                diag.warn(&*message, Some(pos.to_owned()), WarningLevel::Error);
+            PreParsedLine::Invalid(invalid) => {
+                diag.warn(&*invalid.message, Some(pos.to_owned()), WarningLevel::Error);
                 if cur_label.is_some() {
-                    let raw =
-                        &pre.raw_buf[raw_start as usize..raw_start as usize + raw_len as usize];
                     cur_lines.push(LogicalLine {
                         line_no: pos.line_no,
-                        kind: LineKind::Invalid(Box::new(InvalidLineData {
-                            raw: raw.into(),
-                            message,
-                        })),
+                        kind: LineKind::Invalid(invalid),
                     });
                 }
             }

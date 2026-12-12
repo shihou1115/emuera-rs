@@ -152,6 +152,14 @@ impl BinWriter {
         }
     }
 
+    /// arr1 omits the trailing run of defaults, including an entirely default array.
+    pub(super) fn default_arr1_with_key(&mut self, key: &str, is_int: bool, len: usize) {
+        self.u8(if is_int { T_INT_ARRAY } else { T_STR_ARRAY });
+        self.string(key);
+        self.i32(len as i32);
+        self.u8(EB_EOD);
+    }
+
     pub(super) fn arr1<T: Elem>(&mut self, a: &[T]) {
         self.i32(a.len() as i32);
         let mut zero = 0i64;
@@ -438,6 +446,11 @@ impl<'a> BinReader<'a> {
 
     pub(super) fn advance_axis(coordinate: usize, count: usize, dim: usize) -> Result<usize, EmueraError> {
         coordinate.checked_add(count).filter(|&next| next <= dim).ok_or_else(|| file_err("バイナリデータの異常"))
+    }
+
+    /// Look past the dimension without consuming it. read_arr1 still validates it.
+    pub(super) fn is_default_arr1(&self, ty: u8) -> bool {
+        matches!(ty, T_INT_ARRAY | T_STR_ARRAY) && self.buf.get(self.pos + 4) == Some(&EB_EOD)
     }
 
     pub(super) fn read_arr1<T: Elem>(&mut self, mut dst: Option<&mut [T]>) -> Result<(), EmueraError> {

@@ -156,6 +156,17 @@ impl<T: Default + Clone> CharacterArrays<Vec<T>> {
 }
 
 impl<T> CharacterArrays<Vec<T>> {
+    /// Logical length only when this slot still consists entirely of implicit defaults.
+    pub fn unallocated_len_1d(&self, slot: usize) -> Option<usize> {
+        if self.slots.get(slot)?.value.get().is_some() {
+            return None;
+        }
+        match self.shape(slot) {
+            ArrayShape::Int1D(len) | ArrayShape::Str1D(len) => Some(len),
+            _ => None,
+        }
+    }
+
     /// Returns the logical length and a stored element without allocating a default array.
     /// A missing element inside the logical length has the variable's default value.
     pub fn element_1d(&self, slot: usize, index: usize) -> (usize, Option<&T>) {
