@@ -1243,7 +1243,7 @@ pub fn get_chara_use_sp(no: i64, get_sp: bool, ctx: &EvalContext<'_>) -> i64 {
     let cflag_slot = VariableCode::CFLAG.slot_index();
     for (i, ch) in ctx.vars.characters.iter().enumerate() {
         if ch.no() == no {
-            let is_sp = ch.data_integer_array[cflag_slot].first().copied().unwrap_or(0) != 0;
+            let is_sp = ch.data_integer_array.element_1d(cflag_slot, 0).1.copied().unwrap_or(0) != 0;
             if is_sp == get_sp {
                 return i as i64;
             }

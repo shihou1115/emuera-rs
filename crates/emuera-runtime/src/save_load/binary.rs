@@ -161,7 +161,12 @@ impl BinWriter {
     }
 
     pub(super) fn arr1<T: Elem>(&mut self, a: &[T]) {
-        self.i32(a.len() as i32);
+        self.arr1_prefix(a, a.len());
+    }
+
+    pub(super) fn arr1_prefix<T: Elem>(&mut self, a: &[T], len: usize) {
+        debug_assert!(a.len() <= len);
+        self.i32(len as i32);
         let mut zero = 0i64;
         for v in a {
             if v.is_zero() {

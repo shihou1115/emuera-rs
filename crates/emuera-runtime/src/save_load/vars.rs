@@ -138,25 +138,25 @@ pub(super) fn user_var_saved(def: &UserDefinedVarDef, global: bool) -> bool {
 }
 
 /// Non-character savedata variables in file order (`SaveToStreamBinary` / `SaveGlobalToStreamBinary`).
-pub(super) fn collect_vars(vars: &VariableData, global: bool) -> Vec<(String, SaveVal<'_>)> {
-    let mut out = Vec::new();
+pub(super) fn write_vars_binary(w: &mut BinWriter, vars: &VariableData, global: bool) {
     for code in VariableCode::all_defined() {
         if !code.is_savedata() || code.is_chara() || code.is_global() != global {
             continue;
         }
         if let Some(v) = builtin_save_val(vars, code) {
-            out.push((code.canonical_name().to_string(), v));
+            w.with_key(code.canonical_name(), &v);
         }
     }
     for def in &vars.user_def_defs {
         if !user_var_saved(def, global) {
             continue;
         }
-        if let Some(st) = vars.user_def_storage.get(&def.name) {
-            out.push((def.name.clone(), storage_save_val(st)));
+        if let Some(len) = vars.user_def_storage.untouched_default_len(u32::MAX, &def.name, def.is_str) {
+            w.default_arr1_with_key(&def.name, !def.is_str, len);
+        } else if let Some(st) = vars.user_def_storage.get(&def.name) {
+            w.with_key(&def.name, &storage_save_val(st));
         }
     }
-    out
 }
 
 fn implicit_chara_len(ch: &CharacterData, code: VariableCode) -> Option<usize> {
@@ -175,7 +175,13 @@ pub(super) fn write_chara_binary(w: &mut BinWriter, ch: &CharacterData, vars: &V
         if !code.is_savedata() || !code.is_chara() || code.is_global() {
             continue;
         }
-        if let Some(len) = implicit_chara_len(ch, code) {
+        if code.is_int() && code.dimensions() == 1
+            && let Some((prefix, len)) = ch.data_integer_array.compact_prefix(code.slot_index())
+        {
+            w.u8(T_INT_ARRAY);
+            w.string(code.canonical_name());
+            w.arr1_prefix(prefix, len);
+        } else if let Some(len) = implicit_chara_len(ch, code) {
             w.default_arr1_with_key(code.canonical_name(), code.is_int(), len);
         } else if let Some(v) = chara_save_val(ch, code) {
             w.with_key(code.canonical_name(), &v);
@@ -187,7 +193,9 @@ pub(super) fn write_chara_binary(w: &mut BinWriter, ch: &CharacterData, vars: &V
             if !def.is_savedata || !def.chara_data || def.is_global {
                 continue;
             }
-            if let Some(arr) = ch.user_def_vars.get(slot) {
+            if let Some(len) = ch.user_def_vars.unallocated_len_1d(slot) {
+                w.default_arr1_with_key(&def.name, !def.is_str, len);
+            } else if let Some(arr) = ch.user_def_vars.get(slot) {
                 w.with_key(&def.name, &chara_arr_save_val(arr));
             }
         }
@@ -234,7 +242,13 @@ pub(super) fn load_variable_binary(
                 && def.is_savedata
                 && def.is_global == global =>
         {
-            let target = vars.user_def_storage.get_mut(&def.name).map(storage_target);
+            let target = if r.is_default_arr1(ty)
+                && vars.user_def_storage.untouched_default_len(u32::MAX, &def.name, def.is_str).is_some()
+            {
+                None
+            } else {
+                vars.user_def_storage.get_mut(&def.name).map(storage_target)
+            };
             r.read_value(ty, target)?;
         }
         _ => r.read_value(ty, None)?,
@@ -255,7 +269,10 @@ pub(super) fn load_chara_binary(
                 user_section = true;
                 continue;
             }
-            T_EOF | T_EOC => return Ok(()),
+            T_EOF | T_EOC => {
+                ch.data_integer_array.compact_zero_tails();
+                return Ok(());
+            }
             T_INT_ARRAY_3D | T_STR_ARRAY_3D => return Err(file_err("データ異常")),
             _ => {}
         }
@@ -270,6 +287,7 @@ pub(super) fn load_chara_binary(
                 _ => None,
             };
             let target = slot
+                .filter(|&s| !r.is_default_arr1(ty) || ch.user_def_vars.unallocated_len_1d(s).is_none())
                 .and_then(|s| ch.user_def_vars.get_mut(s))
                 .map(chara_arr_target);
             r.read_value(ty, target)?;

@@ -617,6 +617,45 @@ mod tests {
     }
 
     #[test]
+    fn binary_compact_character_resaves_identically() {
+        let world = make_world(true, false);
+        let empty = || CharacterData::empty(&world.constant, &world.vars.user_def_chara_defs);
+        let encode = |ch: &CharacterData| {
+            let mut writer = BinWriter::new();
+            write_chara_binary(&mut writer, ch, &world.vars);
+            writer.buf
+        };
+        let slot = VariableCode::CFLAG.slot_index();
+        let mut dense = empty();
+        dense.data_integer_array[slot][3] = -42;
+        let _ = &dense.user_def_vars[0];
+        let bytes = encode(&dense);
+        let mut loaded = empty();
+        let mut reader = BinReader { buf: &bytes, pos: 0 };
+        load_chara_binary(&mut reader, &world.idents, &mut loaded).unwrap();
+        assert_eq!(encode(&loaded), bytes);
+        assert_eq!(loaded.user_def_vars.unallocated_len_1d(0), Some(5));
+        assert_eq!(loaded.data_integer_array.compact_prefix(slot).unwrap().0, &[0, 0, 0, -42]);
+    }
+
+    #[test]
+    fn binary_default_global_stays_lazy() {
+        let mut world = make_world(true, false);
+        let encode = |vars: &VariableData| {
+            let mut writer = BinWriter::new();
+            write_vars_binary(&mut writer, vars, true);
+            writer.u8(T_EOF);
+            writer.buf
+        };
+        let bytes = encode(&world.vars);
+        let mut reader = BinReader { buf: &bytes, pos: 0 };
+        while load_variable_binary(&mut reader, &world.idents, &mut world.vars, true).unwrap() {}
+        assert_eq!(world.vars.user_def_storage.untouched_default_len(u32::MAX, "UGLOBAL", false), Some(4));
+        let _ = world.vars.user_def_storage.get("UGLOBAL");
+        assert_eq!(encode(&world.vars), bytes);
+    }
+
+    #[test]
     fn binary_roundtrip() {
         roundtrip(true, false);
     }

@@ -61,13 +61,17 @@ impl ArrayShape {
 #[derive(Debug, Clone)]
 struct ArraySlot<T> {
     value: OnceLock<T>,
+    // Only used for loaded rows with a long tail of defaults. Once materialized,
+    // value takes precedence, and the first mutable borrow discards the prefix.
+    prefix: Option<Box<T>>,
 }
 
 impl<T> ArraySlot<T> {
-    fn materialize_mut(&mut self, shape: ArrayShape, allocate: fn(ArrayShape) -> T) -> &mut T {
+    fn materialize_mut(&mut self, shape: ArrayShape, allocate: fn(ArrayShape, Option<&T>) -> T) -> &mut T {
         if self.value.get().is_none() {
-            self.value = OnceLock::from(allocate(shape));
+            self.value = OnceLock::from(allocate(shape, self.prefix.as_deref()));
         }
+        self.prefix = None;
         self.value.get_mut().unwrap()
     }
 }
@@ -78,17 +82,17 @@ impl<T> ArraySlot<T> {
 pub struct CharacterArrays<T> {
     shapes: Arc<[ArrayShape]>,
     slots: Vec<ArraySlot<T>>,
-    allocate: fn(ArrayShape) -> T,
+    allocate: fn(ArrayShape, Option<&T>) -> T,
 }
 
 impl<T> CharacterArrays<T> {
-    fn new(shapes: impl IntoIterator<Item = ArrayShape>, allocate: fn(ArrayShape) -> T) -> Self {
+    fn new(shapes: impl IntoIterator<Item = ArrayShape>, allocate: fn(ArrayShape, Option<&T>) -> T) -> Self {
         Self::with_shapes(shapes.into_iter().collect(), allocate)
     }
 
-    fn with_shapes(shapes: Arc<[ArrayShape]>, allocate: fn(ArrayShape) -> T) -> Self {
+    fn with_shapes(shapes: Arc<[ArrayShape]>, allocate: fn(ArrayShape, Option<&T>) -> T) -> Self {
         Self {
-            slots: (0..shapes.len()).map(|_| ArraySlot { value: OnceLock::new() }).collect(),
+            slots: (0..shapes.len()).map(|_| ArraySlot { value: OnceLock::new(), prefix: None }).collect(),
             shapes,
             allocate,
         }
@@ -107,9 +111,13 @@ impl<T> CharacterArrays<T> {
         self.slots.is_empty()
     }
 
+    fn expand(&self, index: usize) -> T {
+        (self.allocate)(self.shape(index), self.slots[index].prefix.as_deref())
+    }
+
     pub fn get(&self, index: usize) -> Option<&T> {
         let slot = self.slots.get(index)?;
-        Some(slot.value.get_or_init(|| (self.allocate)(self.shape(index))))
+        Some(slot.value.get_or_init(|| self.expand(index)))
     }
 
     pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
@@ -119,7 +127,7 @@ impl<T> CharacterArrays<T> {
     }
 
     pub fn push(&mut self, value: T) {
-        self.slots.push(ArraySlot { value: OnceLock::from(value) });
+        self.slots.push(ArraySlot { value: OnceLock::from(value), prefix: None });
     }
 
     pub fn first_mut(&mut self) -> Option<&mut T> {
@@ -140,25 +148,62 @@ impl<T> CharacterArrays<T> {
     }
 }
 
+fn expand_1d<T: Default + Clone>(shape: ArrayShape, prefix: Option<&Vec<T>>) -> Vec<T> {
+    let ArrayShape::Int1D(len) = shape else { unreachable!() };
+    let mut data = vec![T::default(); len];
+    if let Some(values) = prefix {
+        data[..values.len()].clone_from_slice(values);
+    }
+    data
+}
+
 impl<T: Default + Clone> CharacterArrays<Vec<T>> {
     pub(crate) fn default_1d(lengths: &[usize]) -> Self {
-        Self::new(lengths.iter().copied().map(ArrayShape::Int1D), |shape| {
-            let ArrayShape::Int1D(len) = shape else { unreachable!() };
-            vec![T::default(); len]
-        })
+        Self::new(lengths.iter().copied().map(ArrayShape::Int1D), expand_1d)
     }
 
     pub(crate) fn reset_default(&mut self, index: usize) {
+        self.slots[index].prefix = None;
         if let Some(values) = self.slots[index].value.get_mut() {
             values.fill(T::default());
         }
     }
 }
 
-impl<T> CharacterArrays<Vec<T>> {
+impl CharacterArrays<Vec<i64>> {
+    /// Keep at most half a large row after loading. The shape still defines the
+    /// length visible to ERB, and full-slice operations restore all trailing zeros.
+    pub fn compact_zero_tails(&mut self) {
+        for (slot, shape) in self.slots.iter_mut().zip(self.shapes.iter()) {
+            let ArrayShape::Int1D(len) = *shape else { continue };
+            let Some(row) = slot.value.get() else { continue };
+            if len < 512 || row.len() != len {
+                continue;
+            }
+            let used = row.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+            if used <= len / 2 {
+                slot.prefix = (used > 0).then(|| Box::new(row[..used].to_vec()));
+                slot.value.take();
+            }
+        }
+    }
+
+    /// The initialized part and logical length for binary encoding.
+    pub fn compact_prefix(&self, index: usize) -> Option<(&[i64], usize)> {
+        let slot = self.slots.get(index)?;
+        if slot.value.get().is_some() {
+            return None;
+        }
+        let ArrayShape::Int1D(len) = self.shape(index) else { return None };
+        Some((slot.prefix.as_deref()?.as_slice(), len))
+    }
+}
+
+impl<T> CharacterArrays<T> {
     /// Logical length only when this slot still consists entirely of implicit defaults.
     pub fn unallocated_len_1d(&self, slot: usize) -> Option<usize> {
-        if self.slots.get(slot)?.value.get().is_some() {
+        let row = self.slots.get(slot)?;
+        if row.value.get().is_some() || row.prefix.is_some() {
             return None;
         }
         match self.shape(slot) {
@@ -166,7 +211,9 @@ impl<T> CharacterArrays<Vec<T>> {
             _ => None,
         }
     }
+}
 
+impl<T> CharacterArrays<Vec<T>> {
     /// Returns the logical length and a stored element without allocating a default array.
     /// A missing element inside the logical length has the variable's default value.
     pub fn element_1d(&self, slot: usize, index: usize) -> (usize, Option<&T>) {
@@ -176,7 +223,7 @@ impl<T> CharacterArrays<Vec<T>> {
             return (value.len(), value.get(index));
         }
         match shape {
-            ArrayShape::Int1D(len) | ArrayShape::Str1D(len) => (len, None),
+            ArrayShape::Int1D(len) | ArrayShape::Str1D(len) => (len, slot.prefix.as_ref().and_then(|p| p.get(index))),
             _ => unreachable!("a one-dimensional slot must have a length"),
         }
     }
@@ -186,8 +233,7 @@ impl<T> Index<usize> for CharacterArrays<T> {
     type Output = T;
 
     fn index(&self, index: usize) -> &T {
-        let slot = &self.slots[index];
-        slot.value.get_or_init(|| (self.allocate)(self.shape(index)))
+        self.get(index).expect("character array index out of bounds")
     }
 }
 
@@ -236,9 +282,9 @@ impl<T: PartialEq> PartialEq for CharacterArrays<T> {
         self.len() == other.len() && self.slots.iter().zip(&other.slots).enumerate().all(|(index, (a, b))| {
             match (a.value.get(), b.value.get()) {
                 (Some(a), Some(b)) => a == b,
-                (Some(a), None) => *a == (other.allocate)(other.shape(index)),
-                (None, Some(b)) => (self.allocate)(self.shape(index)) == *b,
-                (None, None) => self.shape(index) == other.shape(index),
+                (Some(a), None) => *a == other.expand(index),
+                (None, Some(b)) => self.expand(index) == *b,
+                (None, None) => self.shape(index) == other.shape(index) && a.prefix == b.prefix,
             }
         })
     }
@@ -253,7 +299,7 @@ impl<T: Serialize> Serialize for CharacterArrays<T> {
             if let Some(value) = slot.value.get() {
                 seq.serialize_element(value)?;
             } else {
-                seq.serialize_element(&(self.allocate)(self.shape(index)))?;
+                seq.serialize_element(&self.expand(index))?;
             }
         }
         seq.end()
@@ -264,9 +310,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for CharacterArrays<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         // A deserialized slot already has its complete array, including its length.
         let slots = Vec::<T>::deserialize(deserializer)?.into_iter().map(|value| ArraySlot {
-            value: OnceLock::from(value),
+            value: OnceLock::from(value), prefix: None,
         }).collect();
-        Ok(Self { shapes: Arc::default(), slots, allocate: |_| unreachable!("deserialized slots are initialized") })
+        Ok(Self { shapes: Arc::default(), slots, allocate: |_, _| unreachable!("deserialized slots are initialized") })
     }
 }
 
@@ -361,15 +407,12 @@ impl CharacterData {
         let data_integer_array = CharacterArrays::with_shapes(
             shapes(previous.map(|ch| &ch.data_integer_array),
                 constant.character_int_array_length.iter().copied().map(ArrayShape::Int1D)),
-            |shape| match shape {
-                ArrayShape::Int1D(len) => vec![0; len],
-                _ => unreachable!(),
-            },
+            expand_1d,
         );
         let data_string_array = CharacterArrays::with_shapes(
             shapes(previous.map(|ch| &ch.data_string_array),
                 constant.character_str_array_length.iter().copied().map(ArrayShape::Str1D)),
-            |shape| match shape {
+            |shape, _| match shape {
                 ArrayShape::Str1D(len) => vec![None; len],
                 _ => unreachable!(),
             },
@@ -385,7 +428,7 @@ impl CharacterData {
         let user_def_vars = CharacterArrays::with_shapes(
             shapes(previous.map(|ch| &ch.user_def_vars),
                 defs.iter().filter(|d| d.chara_data).map(ArrayShape::from)),
-            ArrayShape::allocate_user,
+            |shape, _| shape.allocate_user(),
         );
 
         Self {
@@ -520,7 +563,7 @@ mod tests {
                 ArrayShape::Str1D(2),
                 ArrayShape::Str2D(3, 2),
             ],
-            ArrayShape::allocate_user,
+            |shape, _| shape.allocate_user(),
         );
         let UserDefCharaArray::Int2D(integers) = &mut arrays[1] else {
             panic!("expected a 2D integer array");
@@ -550,13 +593,34 @@ mod tests {
     }
 
     #[test]
+    fn compact_rows_preserve_length_values_and_clone_independence() {
+        let mut rows = CharacterArrays::<Vec<i64>>::default_1d(&[10000, 512, 512]);
+        rows[0][800] = -9;
+        rows[1][510] = 4;
+        rows[2][0] = 0;
+        let dense = rows.clone();
+        rows.compact_zero_tails();
+        assert_eq!(rows.element_1d(0, 800), (10000, Some(&-9)));
+        assert_eq!(rows.element_1d(0, 9999), (10000, None));
+        assert!(rows.compact_prefix(1).is_none());
+        assert_eq!(rows.unallocated_len_1d(2), Some(512));
+        assert_eq!(rows, dense);
+        assert_eq!(serde_json::to_vec(&rows).unwrap(), serde_json::to_vec(&dense).unwrap());
+        assert_eq!(rows.compact_prefix(0).unwrap().0.len(), 801);
+        let mut changed = rows.clone();
+        changed[0][9999] = 1;
+        assert_eq!(changed[0][800], -9);
+        assert_eq!(rows[0][9999], 0);
+        rows[0][800] = 0;
+        assert_eq!(rows.element_1d(0, 800).1, Some(&0));
+        assert_ne!(rows, changed);
+    }
+
+    #[test]
     fn character_arrays_match_legacy_dense_builtin_json() {
         let mut integers = CharacterArrays::new(
             [ArrayShape::Int1D(3), ArrayShape::Int1D(2), ArrayShape::Int1D(0)],
-            |shape| match shape {
-                ArrayShape::Int1D(len) => vec![0_i64; len],
-                _ => unreachable!(),
-            },
+            expand_1d::<i64>,
         );
         integers[1][1] = -7;
         let legacy_integers = vec![vec![0_i64, 0, 0], vec![0, -7], vec![]];
@@ -569,7 +633,7 @@ mod tests {
 
         let mut strings = CharacterArrays::new(
             [ArrayShape::Str1D(2), ArrayShape::Str1D(3)],
-            |shape| match shape {
+            |shape, _| match shape {
                 ArrayShape::Str1D(len) => vec![None::<String>; len],
                 _ => unreachable!(),
             },
