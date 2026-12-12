@@ -1077,6 +1077,9 @@ fn phase5_html_history_and_pending_buffer() {
         r#"@SYSTEM_TITLE
 HTML_PRINT "<b>first</b>"
 HTML_PRINT "second"
+IF HTML_GETPRINTEDSTR() != HTML_GETPRINTEDSTR(0)
+    THROW omitted line number should read the newest line
+ENDIF
 IF HTML_GETPRINTEDSTR(0) != "<p align='left'><nobr>second</nobr></p>"
     THROW unexpected newest line
 ENDIF

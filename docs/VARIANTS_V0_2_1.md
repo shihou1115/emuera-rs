@@ -30,13 +30,35 @@ Windows CLI で実施。7作品は原版、eraFGO K plus は下記の修正コ�
 
 残る4作品の試験には新規プレイから作成したスロット5を使用。eraFL では XPath の `contains(concat(',',@eventId,','), ...)` が解析できず、era_inSchool では `STRFORM` 内で関数ローカル変数 `index` を参照できなかった。どちらも本体を修正し、停止していた入力列で再確認した。
 
-### 通常の check と追加検査の差
+### EE v55 との比較と本体修正後の結果
+
+Blue Resort 同梱の `Emuera.NET 1824+v24+EMv18+EEv55.exe` （製品版識別子 `1.824+v24+EMv18+EEv55.cde11d69048f87d4a70d1452da79ae6e56462386`）の .NET メタデータと中間言語を静的に比較した。同梱 EXE は起動していない。
+
+- `ConfigData.setDefault` は「ウィンドウ高さ」を `WindowY`（12）として登録する。`GetConfigValueInERB` は幅と違い高さを整数の個別分岐に含めず、定義済みの ConfigCode を扱う共通分岐で数値に変換する。旧版 1824+v24 にはない処理。Emuera-rs では [GETCONFIG の取得対象](../crates/emuera-core/src/config.rs)に WindowY だけを追加した。Blue Resort の設定を使った CLI 最小例で幅1600、高さ900を取得。EE v55 の CLIENTHEIGHT は描画領域の高さを返すため、リサイズ後も設定値と同じとは限らない。
+- EE v55 の `HtmlGetPrintedStrMethod` は引数なしなら行番号0を使う。[Rust 版](../crates/emuera-script/src/methods/runtime_bridge.rs)でも引数を省略可能にした。最小例と実行テストで省略時と0指定が同じ最新行を返すことを確認。負数、文字列、引数2個はエラーを維持。
+- `check --reduce-all` の原版のエラー数は Blue Resort で3→2件、ShinEraTenseiP で8→7件。通常検査の9件を直した既存コピーではそれぞれ1→0件、4→3件。残る3件は下記の % 2箇所とカンマ1箇所。今回の2件は両作品の該当関数呼び出しを変更せずに再検査した。
+- 両作品と回帰確認専用の3作品で新規開始後の確認地点に到達した。直接のゲーム内演出とリサイズ時の GUI 表示は未確認。
+
+### 修正前の通常の check と追加検査の差
 
 `emuera-cli check <game_dir> --reduce-all --json` を修正対象8作品の原版に実行した。通常の9件に以下の7件が加わる。警告16件の対応見送りとは別に管理する。
 
 - **eraFGO K plus 2件**。原版では初期ボーナスを辞退して確定すると `SCENARIO_EVENT/_FUNCTION_SCENARIO_EVENT.ERB` の48行で停止する。48・49行で文字列配列に数値の -1 を渡している。試験コピーで2箇所を文字列の "-1" にすると追加検査はエラー0件。入力列は `0 1 0 1000 97 0 30000 0 0 100 10002 9999 12 0 92 5`、別プロセスで `1 5 81`。戦略画面の「次期へ」を確認した。両プロセスに `--auto-wait --seed 1 --max-steps 120000000` を指定し、初回に作成した保存先を再開時にも使用した。原版の自動試験は確定前まで。
 - **erablue_resort 1件**。`ANIMATION.ERB` 554行で GETCONFIG が「ウィンドウ高さ」の取得を拒否。自動改行なしの描画経路は未確認。
 - **ShinEraTenseiP 4件**。`EVENT_K807_タマモ_1_ALL.ERB` 15054・16653行の対応しない %、`PRINT_RAINBOW.ERB` 98行の HTML_GETPRINTEDSTR 引数省略、`403_触手研究.ERB` 113行のカンマ。実行時の該当経路は未確認。
+
+### 修正前の追加検査5件の切り分け
+
+`5b35835` の CLI と通常検査の9件を修正済みのコピーで再現した。さらに CSV、ERB、設定を別の作業先へ複製し、変更前に `check --reduce-all` の診断内容が一致することを確認した。以下の置換はこの検証用データに限り、配布用エンジンと修正コピー生成ツールには適用していない。
+
+| 判定 | 該当箇所 | 根拠と検証結果 |
+|---|---|---|
+| 本体の互換性問題 | ShinEraTenseiP の PRINT_RAINBOW.ERB 98行 | 本家 1824+v24 の `Creator.Method.cs` の `HtmlGetPrintedStrMethod` は引数なしを許容し、行番号を0とする。[Rust 版](../crates/emuera-script/src/methods/runtime_bridge.rs)は整数1個を必須とし、評価時も先頭引数を直接参照する。検査と評価の両方を変更する必要がある。直前に2行を出力した最小例では、引数なしで停止、0で最新行、1でその前の行を取得した。試験コピーでは明示的に0を指定した。 |
+| バリアント側の書式ミス2件 | ShinEraTenseiP の EVENT_K807_タマモ_1_ALL.ERB 15054・16653行 | 同じ PRINTFORML 文に閉じる側のない % が各1個ある。単独の % を除いて両方解消。 |
+| バリアント側の構文ミス | ShinEraTenseiP の 403_触手研究.ERB 113行 | 複合代入の直前に余分なカンマがある。隣の分岐と同様に `-=` の前を空白に変更。最小例では残量500、レベル1で費用240を引き、260になった。 |
+| 派生版の仕様を要確認 | erablue_resort の ANIMATION.ERB 554行 | 本家 1824+v24 の `ConfigData.cs` と [Rust 版](../crates/emuera-core/src/config.rs) はともに GETCONFIG の取得対象に幅を含め、高さを含めていない。同梱 EE v55 での可否は未確認。別の画像表示処理と同じ `CLIENTHEIGHT()` で診断が消え、CLI 最小例は480を返した。実際の描画領域と設定値は異なる場合がある。 |
+
+Blue Resort の該当分岐は自動改行を無効にした場合だけ通る。確認した直接呼び出し2箇所は第2引数を省略し、既定の有効を使う。検証用データの詳細検査は Blue Resort がエラー1→0件、ShinEraTenseiP が4→0件。警告はそれぞれ0件と13件で変化なし。該当イベントの実プレイと GUI での表示位置は未確認。
 
 ## ERB 修正コピー
 

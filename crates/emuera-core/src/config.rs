@@ -1715,6 +1715,8 @@ impl Config {
             ConfigCode::ZipSaveData => ErbConfigValue::Int(i64::from(self.zip_save_data)),
             ConfigCode::MoneyFirst => ErbConfigValue::Int(i64::from(replace.money_first)),
             ConfigCode::WindowX => ErbConfigValue::Int(self.window_x as i64),
+            // EE v55 exposes the configured height, independent of CLIENTHEIGHT().
+            ConfigCode::WindowY => ErbConfigValue::Int(self.window_y as i64),
             ConfigCode::PrintCPerLine => ErbConfigValue::Int(self.print_c_per_line as i64),
             ConfigCode::PrintCLength => ErbConfigValue::Int(self.print_c_length as i64),
             ConfigCode::FontSize => ErbConfigValue::Int(self.font_size as i64),
@@ -2145,6 +2147,9 @@ mod tests {
         assert!(!diag.has_warnings());
         assert_eq!(cfg.window_x, 940);
         assert_eq!(cfg.window_y, 620);
+        for key in ["ウィンドウ高さ", "WindowY"] {
+            assert_eq!(cfg.get_config_in_erb(&ReplaceConfig::default(), key), Ok(ErbConfigValue::Int(620)));
+        }
         assert_eq!(cfg.font_size, 17);
         assert_eq!(cfg.line_height, 17);
         assert!(cfg.set_window_pos);

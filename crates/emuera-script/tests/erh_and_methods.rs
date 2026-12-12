@@ -611,6 +611,8 @@ fn chara_csv_search_msort_system_and_console_methods() {
     assert!(env.eval_int("GETMILLISECOND()") > 0);
     assert!(env.eval_int("GETSECOND()") > 0);
     assert_eq!(env.eval_int("GETCONFIG(\"PRINTCを並べる数\")"), 3);
+    assert!(env.eval("HTML_GETPRINTEDSTR(\"0\")").is_err());
+    assert!(env.eval("HTML_GETPRINTEDSTR(0, 1)").is_err());
     assert_eq!(env.eval_str("GETCONFIGS(\"お金の単位\")"), "円");
     assert_eq!(env.eval_int("COLOR_FROMRGB(0x12, 0x34, 0x56)"), 0x123456);
     assert_eq!(env.eval_int("COLOR_FROMNAME(\"Crimson\")"), 0xDC143C);

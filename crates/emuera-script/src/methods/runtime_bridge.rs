@@ -77,7 +77,10 @@ pub fn check_args(
             check_fixed_types(name, args, &[ValueType::Str])
         }
 
-        BuiltinMethodId::HtmlGetPrintedStr => check_fixed_types(name, args, &[ValueType::Int]),
+        BuiltinMethodId::HtmlGetPrintedStr => {
+            check_min_max(name, args, 0, 1)?;
+            optional_arg(name, args, 0, ValueType::Int)
+        }
 
         // Phase 6/7 bridge methods: validate well-known signatures cleanly
         BuiltinMethodId::ChkData => check_fixed_types(name, args, &[ValueType::Int]),
@@ -1035,7 +1038,10 @@ pub fn eval(
             Ok(Value::Str(ctx.console.get_st_bar(&pat, ctx.config)))
         }
         BuiltinMethodId::HtmlGetPrintedStr => {
-            let line = eval_int(args[0].as_ref().unwrap(), ctx)?;
+            let line = match args.first() {
+                Some(Some(expr)) => eval_int(expr, ctx)?,
+                _ => 0,
+            };
             Ok(Value::Str(ctx.console.html_get_printed_str(line)?))
         }
         BuiltinMethodId::HtmlPopPrintingStr => {
