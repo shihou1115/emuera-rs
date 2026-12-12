@@ -20,6 +20,13 @@ PROBES = {
     "era_inSchool (Emuera Edition)": [([0, 0, 1, 0, 1, "E", "E", "E", "E", 0], "学校選択一覧")],
     "ShinEraTenseiP": [([0, 0, 1, 2, 1, 0, 0], "【RPG・進行】")],
 }
+# Discontinued variants at e90b10e. Keep exercising their existing routes
+# and flag increases over the observed (errors, warnings).
+REGRESSION_ONLY = {
+    "eraGVT 社会派ニュース版(勝手版)": (43, 1),
+    "eraMegaten": (9, 9),
+    "eratohoK": (0, 2),
+}
 DATA = {"csv", "erb", "resources", "font", "xml", "gamedata", "mapdata", "dat"}
 CONFIG = {"emuera.config", "setting.json", "flconfig.xml"}
 
@@ -67,7 +74,10 @@ def probe(cli, work):
 
     check = invoke("check")
     title = check["game_title"]
-    print(f'{title}  errors={check["error_count"]} warnings={check["warning_count"]}', flush=True)
+    baseline = REGRESSION_ONLY.get(title)
+    group = "regression only" if baseline else "compatibility"
+    errors, warnings = check["error_count"], check["warning_count"]
+    print(f'[{group}] {title}  errors={errors} warnings={warnings}', flush=True)
     if title not in PROBES:
         raise ValueError(f"No input sequence for {title}")
     for inputs, marker in PROBES[title]:
@@ -80,6 +90,8 @@ def probe(cli, work):
                 or not any(marker in line for line in run["lines"][-64:])):
             raise RuntimeError(f'{run["outcome"]} {run["error"]} missing {marker}')
         print(f'  OK {marker} ({run["steps"]} steps)', flush=True)
+    if baseline and (errors > baseline[0] or warnings > baseline[1]):
+        raise RuntimeError(f"diagnostics increased from {baseline} to {(errors, warnings)}")
     return title
 
 

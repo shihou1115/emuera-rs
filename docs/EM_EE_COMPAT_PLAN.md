@@ -11,7 +11,7 @@
 
 ## v0.2.1 の全体目標
 
-バリアント互換性の向上を目標とします。[era_test 全作品の試験表](VARIANTS_V0_2_1.md)で新規開始後の進行と静的診断を追跡し、[eraFL 0.4900](ERAFL_V0_2_1.md)では日送り、保存、再起動後のロードも確認します。
+バリアント互換性の向上を目標とします。[era_test の試験表](VARIANTS_V0_2_1.md)の8作品を修正対象とし、開発終了の eraGVT 社会派ニュース版、eraMegaten 0.309、eratohoK 1.29.3 は他作品の修正に伴う回帰確認のみ行います。[eraFL 0.4900](ERAFL_V0_2_1.md)では日送り、保存、再起動後のロードも確認します。
 
 ## v0.2.0 Stable Compatibility Matrix & Known Limitations
 

@@ -9,6 +9,20 @@ import variant_smoke as smoke
 
 
 class VariantSmokeTest(unittest.TestCase):
+    @patch("variant_smoke.subprocess.run")
+    def test_regression_only_checks_each_count_after_play(self, run):
+        screen = {"outcome": "WaitInput", "pending_input": {"id": 1}, "error": None,
+                  "steps": 100, "lines": ["あなたの体型は"]}
+        for errors, warnings in [(9, 9), (10, 8), (8, 10)]:
+            check = {"game_title": "eraMegaten", "error_count": errors, "warning_count": warnings}
+            run.side_effect = [CompletedProcess([], 1, json.dumps(check)),
+                               CompletedProcess([], 0, json.dumps(screen))]
+            if (errors, warnings) == (9, 9):
+                self.assertEqual(smoke.probe("cli", Path("work")), "eraMegaten")
+            else:
+                with self.assertRaisesRegex(RuntimeError, "diagnostics increased"):
+                    smoke.probe("cli", Path("work"))
+
     def test_nested_data_is_copied_without_installation_or_saves(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "variants"
