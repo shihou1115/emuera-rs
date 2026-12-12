@@ -5,6 +5,7 @@ use emuera_core::{Config, EmueraError, PositionRef, ReplaceConfig, RgbColor, Scr
 use emuera_script::{ConsoleQuery, TextAlignment};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Kind of input the script is waiting for (`InputType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -512,6 +513,7 @@ pub struct HeadlessConsole {
     keys_down: [bool; 256],
     key_toggle_bit: [u8; 256],
     key_seen_toggle: [std::cell::Cell<u8>; 256],
+    mouse_trigger_poll: [std::cell::Cell<Option<Instant>>; 7],
     debug_log: String,
     /// Line currently being built.
     pub current_line: String,
@@ -555,6 +557,7 @@ impl Default for HeadlessConsole {
             keys_down: [false; 256],
             key_toggle_bit: [0; 256],
             key_seen_toggle: [const { std::cell::Cell::new(0) }; 256],
+            mouse_trigger_poll: [const { std::cell::Cell::new(None) }; 7],
             debug_log: String::new(),
             current_line: String::new(),
             events: Vec::new(),
@@ -961,8 +964,18 @@ impl ConsoleQuery for HeadlessConsole {
     }
 
     fn get_key_triggered(&self, vk: i64) -> i64 {
-        self.poll_key(vk)
-            .map_or(0, |(down, prev, next)| i64::from(down && prev != next))
+        let Some((down, prev, next)) = self.poll_key(vk) else { return 0 };
+        // A mouse press and release can both arrive while an AWAIT loop redraws
+        // after a hover change. Count the unseen edge once, only during active
+        // polling. A later menu must not inherit an old click.
+        let between_polls = if matches!(vk, 1 | 2 | 4..=6) {
+            let now = Instant::now();
+            self.mouse_trigger_poll[vk as usize].replace(Some(now))
+                .is_some_and(|last| now.duration_since(last) <= Duration::from_millis(100))
+        } else {
+            false
+        };
+        i64::from((down || between_polls) && prev != next)
     }
 
     fn mouse_x(&self) -> i64 { i64::from(self.mouse_pos.0) }
@@ -1377,7 +1390,12 @@ impl RuntimeConsole for HeadlessConsole {
     fn set_client_size(&mut self, width: i32, height: i32) {
         self.client_size = Some((width, height));
     }
-    fn set_active(&mut self, active: bool) { self.active = active; }
+    fn set_active(&mut self, active: bool) {
+        self.active = active;
+        if !active {
+            for poll in &self.mouse_trigger_poll { poll.set(None); }
+        }
+    }
     fn set_messkip(&mut self, skip: bool) { self.messkip = skip; }
     fn set_key_state(&mut self, vk: i32, down: bool) {
         if (0..=255).contains(&vk) {

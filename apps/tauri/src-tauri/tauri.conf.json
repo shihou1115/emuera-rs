@@ -1,6 +1,6 @@
 {
   "productName": "Emuera",
-  "version": "0.1.10",
+  "version": "0.2.0",
   "identifier": "org.emuera.desktop",
   "build": {
     "frontendDist": "../frontend"

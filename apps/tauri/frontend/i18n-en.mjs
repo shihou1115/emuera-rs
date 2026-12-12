@@ -861,7 +861,7 @@ export const EN = {
 
   // ---- v0.1.8 Wave 2 Track B: diag-explain.mjs patch apply / undo, editor opener, quick-fix badges
   "クイック修正ありのみ": "Only with quick fixes",
-  "クイック修正 {0} 件": "{0} quick fixes",
+  "クイック修正 {0} 件": "Quick fixes ({0})",
   "行番号へのジャンプにはエディタ設定が必要です": "Jumping to a line number needs an editor setting",
   "ゲームに反映するには ERB を再読込してください": "Reload the ERB scripts to apply the change to the game",
   "UTF-8（BOM 付き）": "UTF-8 (with BOM)",

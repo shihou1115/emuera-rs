@@ -465,25 +465,53 @@ pub fn window_monitor_rects<R: Runtime>(window: &Window<R>) -> Vec<MonitorRect> 
     monitor_rects_from(&window.available_monitors().unwrap_or_default(), primary.as_ref())
 }
 
+// Saved dimensions are client pixels, but the work area must contain the
+// entire window, including the native menu, title bar and resize borders.
+fn clamp_framed_window(saved: &UiPersistedState, monitors: &[MonitorRect], frame: (u32, u32)) -> Option<RestoredGeometry> {
+    let outer = UiPersistedState {
+        width: Some(saved.width?.max(MIN_WINDOW_WIDTH).saturating_add(frame.0)),
+        height: Some(saved.height?.max(MIN_WINDOW_HEIGHT).saturating_add(frame.1)),
+        ..saved.clone()
+    };
+    let mut geometry = clamp_window_geometry(&outer, monitors)?;
+    geometry.width = geometry.width.saturating_sub(frame.0).max(1);
+    geometry.height = geometry.height.saturating_sub(frame.1).max(1);
+    Some(geometry)
+}
+
 /// Startup: loads `ui_state.json` and applies the clamped geometry while the window is still hidden
-/// (`"visible": false` in `tauri.conf.json`, so there is no flash at the default position), shows
-/// it, re-applies the maximized flag, then starts tracking window events.
+/// (`"visible": false` in `tauri.conf.json`). Request maximization before showing the window
+/// so the restored normal rectangle is not briefly visible on startup.
 ///
 /// Units match the tracker: `Resized` reports the inner size, which `set_size(PhysicalSize)` sets,
 /// and `outer_position()` / `Moved` report the outer position, which `set_position` sets.
 pub fn restore_main_window<R: Runtime>(window: &WebviewWindow<R>, store: &UiStateStore, dir: PathBuf) {
     let saved = store.init(dir);
-    if let Some(geometry) = clamp_window_geometry(&saved, &monitor_rects(window)) {
+    let frame = window.outer_size().ok().zip(window.inner_size().ok())
+        .map(|(outer, inner)| (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height)))
+        .unwrap_or_default();
+    if let Some(geometry) = clamp_framed_window(&saved, &monitor_rects(window), frame) {
         let _ = window.set_size(PhysicalSize::new(geometry.width, geometry.height));
         if let Some((x, y)) = geometry.position {
             let _ = window.set_position(PhysicalPosition::new(x, y));
         }
     }
-    let _ = window.show();
     if saved.maximized {
         let _ = window.maximize();
     }
+    let _ = window.show();
     store.start_tracking();
+}
+
+// Windows can deliver Moved for the maximized frame before Resized updates
+// is_maximized(). Don't replace the restore position with the invisible borders.
+#[cfg(any(windows, test))]
+fn maximized_move(pos: PhysicalPosition<i32>, size: PhysicalSize<u32>, work: MonitorRect) -> bool {
+    let (x, y) = (i64::from(pos.x), i64::from(pos.y));
+    let (left, top) = (i64::from(work.x), i64::from(work.y));
+    x < left && y < top
+        && x + i64::from(size.width) > left + i64::from(work.width)
+        && y + i64::from(size.height) > top + i64::from(work.height)
 }
 
 /// `on_window_event` hook for the main window.
@@ -496,6 +524,14 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     match event {
         WindowEvent::Moved(pos) => {
             let (maximized, minimized) = flags();
+            #[cfg(windows)]
+            if !maximized && !minimized
+                && let Ok(Some(monitor)) = window.current_monitor()
+                && let Ok(size) = window.outer_size()
+                && maximized_move(*pos, size, monitor_work_rect(&monitor))
+            {
+                return;
+            }
             store.record(Some((pos.x, pos.y)), None, maximized, minimized);
         }
         WindowEvent::Resized(size) => {
@@ -585,6 +621,31 @@ mod tests {
         assert!(!store.has_saved_geometry());
         store.update(&UiStateUpdate { maximized: Some(true), ..Default::default() }).unwrap();
         assert!(store.has_saved_geometry());
+    }
+
+    #[test]
+    fn restored_client_and_frame_fit_above_taskbar() {
+        let mut saved = UiPersistedState {
+            x: Some(299), y: Some(433), width: Some(1007), height: Some(670), ..Default::default()
+        };
+        let restored = clamp_framed_window(&saved, &[PRIMARY], (16, 59)).unwrap();
+        assert_eq!(restored.position, Some((299, 311)));
+        assert_eq!((restored.width, restored.height), (1007, 670));
+        saved.width = Some(2500);
+        saved.height = Some(1400);
+        let large = clamp_framed_window(&saved, &[PRIMARY], (16, 59)).unwrap();
+        assert_eq!(large.position, Some((0, 0)));
+        assert_eq!((large.width, large.height), (1904, 981));
+    }
+
+    #[test]
+    fn maximized_move_distinguishes_borders_from_a_normal_move() {
+        let covers = |x, y, w, h, work| maximized_move(PhysicalPosition::new(x, y), PhysicalSize::new(w, h), work);
+        assert!(covers(-8, -8, 1936, 1056, PRIMARY));
+        let left = MonitorRect { x: -1920, y: 40, ..PRIMARY };
+        assert!(covers(-1932, 28, 1944, 1064, left));
+        assert!(!covers(-8, -8, 800, 600, PRIMARY));
+        assert!(!covers(0, 0, 1920, 1040, PRIMARY));
     }
 
     #[test]

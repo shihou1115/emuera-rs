@@ -449,6 +449,26 @@ mod phase7_tests {
     }
 
     #[test]
+    fn mouse_trigger_catches_a_short_click_once_without_holding_the_button() {
+        let mut console = HeadlessConsole::new();
+        let host: &mut dyn RuntimeConsole = &mut console;
+        host.set_active(true);
+        for vk in [1, 2, 4, 5, 6, 65] {
+            assert_eq!(host.as_query_mut().get_key_triggered(vk), 0);
+            host.set_key_state(vk as i32, true);
+            host.set_key_state(vk as i32, false);
+            assert_eq!(host.as_query_mut().get_key_triggered(vk), i64::from(vk != 65));
+            assert_eq!(host.as_query_mut().get_key_triggered(vk), 0);
+            assert_eq!(host.as_query_mut().get_key(vk), 0);
+        }
+        host.set_key_state(1, true);
+        host.set_key_state(1, false);
+        host.set_active(false);
+        host.set_active(true);
+        assert_eq!(host.as_query_mut().get_key_triggered(1), 0);
+    }
+
+    #[test]
     fn script_methods_read_host_state() {
         let mut process = Process::new(game(), Box::new(HeadlessConsole::new()));
         process.console.set_mouse_pos(31, -17);

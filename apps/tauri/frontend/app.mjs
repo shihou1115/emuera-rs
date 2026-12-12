@@ -955,10 +955,23 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   // ---------- console mouse & wheel
   viewport.addEventListener("scroll", updateBacklogUi);
   viewportBox.addEventListener("contextmenu", (e) => e.preventDefault());
+  // DOM button order differs from Win32 VK_*BUTTON. INPUTMOUSEKEY uses a
+  // separate WinForms mask, while GETKEY/TRIGGERED poll virtual keys.
+  const mouseKeys = [1, 4, 2, 5, 6];
+  const heldMouseKeys = new Set();
+  function releaseMouseKey(vk) {
+    if (heldMouseKeys.delete(vk)) ctrl.updateHostInput({ vk, key_down: false });
+  }
   viewport.addEventListener("mousedown", (e) => {
     const onButton = !!e.target.closest?.(".btn");
     const pos = viewportCoords(e);
-    ctrl.updateHostInput({ client_width: pos.width, client_height: pos.height }, { immediate: true });
+    ctrl.updateHostInput({ mouse_x: pos.x, mouse_y: pos.y, client_width: pos.width, client_height: pos.height,
+      is_active: doc.hasFocus?.() ?? true }, { immediate: true });
+    const vk = mouseKeys[e.button];
+    if (vk && ctrl.state.snapshot?.loaded && !heldMouseKeys.has(vk)) {
+      heldMouseKeys.add(vk);
+      ctrl.updateHostInput({ vk, key_down: true });
+    }
     const r = ctrl.onConsoleMouseDown({ button: e.button, x: pos.x, y: pos.y }, { isBacklog: isBacklog(), onButton });
     if (r.snapToBottom) snapBottom();
     focusInput();
@@ -973,7 +986,10 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     const pos = viewportCoords(e);
     if (ctrl.onConsoleWheel({ deltaY: e.deltaY, x: pos.x, y: pos.y })) e.preventDefault();
   }, { passive: false });
-  viewport.addEventListener("mouseup", (e) => { if (e.button === 2) ctrl.state.mesSkip = false; });
+  win.addEventListener("mouseup", (e) => {
+    releaseMouseKey(mouseKeys[e.button]);
+    if (e.button === 2) ctrl.state.mesSkip = false;
+  }, true);
   viewportBox.addEventListener("mousemove", (e) => {
     if (!ctrl.state.snapshot?.loaded) return;
     lastMouseClient = { x: e.clientX, y: e.clientY };
@@ -981,7 +997,11 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     ctrl.updateHostInput({ mouse_x: pos.x, mouse_y: pos.y, client_width: pos.width, client_height: pos.height });
   });
   win.addEventListener("focus", () => ctrl.updateHostInput({ is_active: true }, { immediate: true }));
-  win.addEventListener("blur", () => ctrl.updateHostInput({ is_active: false }, { immediate: true }));
+  win.addEventListener("blur", () => {
+    heldMouseKeys.forEach(releaseMouseKey);
+    ctrl.state.mesSkip = false;
+    ctrl.updateHostInput({ is_active: false }, { immediate: true });
+  });
   win.addEventListener("keydown", (e) => ctrl.updateHostInput({ vk: e.keyCode, key_down: true, mes_skip: !!ctrl.state.mesSkip }));
   win.addEventListener("keyup", (e) => ctrl.updateHostInput({ vk: e.keyCode, key_down: false }));
   win.addEventListener("resize", () => {

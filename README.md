@@ -15,8 +15,6 @@ Rust-based refactoring and full-compatibility port of **Emuera 1824 + 私家改�
 
 ## Features
 
-As of v0.1.8, with v0.1.9 additions marked:
-
 - **Launcher**: recently played games and a one-click button for the bundled demo; a game folder can also be dragged onto the window.
 - **Diagnostics**: the warnings & errors list runs offline static analysis (no LLM needed), shows quick-fix count badges and can filter to items that have one.
 - **Patching**: preview a diff, apply it to the `.erb` / `.erh` / `.csv` file, undo it, and review the patch history. Encoding and line endings are preserved.
