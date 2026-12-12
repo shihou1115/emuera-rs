@@ -30,6 +30,29 @@ Windows CLI で実施。7作品は原版、eraFGO K plus は下記の修正コ�
 
 残る4作品の試験には新規プレイから作成したスロット5を使用。eraFL では XPath の `contains(concat(',',@eventId,','), ...)` が解析できず、era_inSchool では `STRFORM` 内で関数ローカル変数 `index` を参照できなかった。どちらも本体を修正し、停止していた入力列で再確認した。
 
+### GUI 再開と連続進行（2026-12-13）
+
+Windows x64 の Tauri リリースビルドで、上記の再保存データを作業先に複製して使用した。eraThe World はスロット4、それ以外は5から再開。Blue Resort・eraFL・ShinEraTenseiP は通常検査のエラーを修正した ERB コピー、eraFGO K plus は下記の2箇所を直したコピー、他4作品は原版のコピーを使用した。
+
+| 作品 | GUI で確認した操作と到達点 |
+|---|---|
+| era悪魔でメイド | 就寝後に「暇を潰す」を選べる画面へ |
+| erablue_resort | ログイン後の「ゲームヘルプ」を含むメニュー |
+| eraFGO K plus | 81を入力し「次期へ」を含む戦略画面を再表示 |
+| eraFL | 休憩を3分間繰り返し、通算2期目から70期目まで欠番なく進行（68回） |
+| eraOCGⅡ | 起床後に「決闘者辞典」を含むメニュー |
+| eraThe World | 起床して掃除後に「前回コマンド:掃除」を確認 |
+| era_inSchool | 休憩して4月7日（水）夜へ |
+| ShinEraTenseiP | コロシアムのランダムマッチで自動戦闘、敗北後に再ロードして行動メニューへ |
+
+CLI では eraFL 原版のスロット5から `1 5`、`81` を300回、`92 6` で通算302期目に保存した（上限11億ステップ）。別プロセスで同じ保存先から `1 6 81` で303期目を確認。下記の `--existing-saves` には eraThe World の掃除と ShinEraTenseiP の戦闘選択画面までを追加した。戦闘結果や長時間の進行は自動判定に含めない。
+
+eraFL の GUI 試験は通常検査でエラーのないコピーと「名もなき領地」のスロット5を使う。原版では既知の静的エラーを検出して監視が停止する。下記の CLI 試験で作成した eraFL の `resume` ディレクトリを指定する（`sav` の親）。tauri-driver 起動後の実行例。シナリオファイルと保存先コピーの動作は短縮試験でも2期目から9期目まで確認した。
+
+```powershell
+python -B scripts/gui_soak.py --app target/release/emuera-tauri.exe --game 'E:\AI_temp\era_fixed_021\erafl-release' --saves-from target/tmp/variants-run-01/3/resume --scenario scripts/soak-scenarios/erafl-resume.json --out target/tmp/erafl-gui-01 --minutes 3 --pace 0.5 --stall 35
+```
+
 ### EE v55 との比較と本体修正後の結果
 
 Blue Resort 同梱の `Emuera.NET 1824+v24+EMv18+EEv55.exe` （製品版識別子 `1.824+v24+EMv18+EEv55.cde11d69048f87d4a70d1452da79ae6e56462386`）の .NET メタデータと中間言語を静的に比較した。同梱 EXE は起動していない。

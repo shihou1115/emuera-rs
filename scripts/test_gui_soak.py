@@ -1,11 +1,30 @@
 """Exercise the real Hidamari soak scenario with a simulated clock and GUI."""
 
 import json
+from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 import gui_soak as soak
+
+
+class ResumeTests(unittest.TestCase):
+    def test_save_layouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sav").mkdir()
+            (root / "sav/save05.sav").touch()
+            (root / "sav/other.txt").touch()
+            self.assertEqual(soak.save_files(root), [Path("sav/save05.sav")])
+            (root / "save05.sav").touch()
+            self.assertEqual(soak.save_files(root), [Path("save05.sav"), Path("sav/save05.sav")])
+
+    def test_erafl_uses_cumulative_period(self):
+        _, _, cycle, counter, _ = soak.scenario(soak.HERE / "soak-scenarios" / "erafl-resume.json")
+        self.assertEqual(counter.search("冬季　第6期　　62期目　『名もなき領地』").group(1), "62")
+        self.assertEqual(cycle[0].value, "81")
 
 
 class Clock:
@@ -176,9 +195,10 @@ class PageMatchTests(unittest.TestCase):
 
     def test_translated_patterns_match_like_python(self):
         cases = []
-        for name in ("hidamari.json", "koumakan.json"):
+        for name in ("hidamari.json", "koumakan.json", "erafl-resume.json"):
             _, startup, cycle, counter, _ = soak.scenario(soak.HERE / "soak-scenarios" / name)
             samples = [
+                "続きから", "夏季　第6期　　302期目　『名もなき領地』　[81] 休憩",
                 "[0] 最初からはじめる", "顔ぶれカード", "12日目　喫茶ひだまり\n[108] 店を出る",
                 "喫茶ひだまり ｜ １２日目 ｜ 相手", "全員の体力・気力が回復しました",
                 "夏季上旬1日 [31日目]", "一日が終わりました\n能力LVUP (テスト)\n[100] - 確認",

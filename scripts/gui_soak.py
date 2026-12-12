@@ -99,6 +99,23 @@ def copy_game(source, dest):
     shutil.copytree(source, dest, ignore=check_entries)
 
 
+def save_files(root):
+    """Preserve the game's flat or sav/ layout below --save-dir."""
+    files = []
+    for folder in (root, root / "sav"):
+        if not folder.exists():
+            continue
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"Expected a regular save directory: {folder}")
+        for path in sorted(folder.glob("*.sav")):
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError(f"Expected a regular save file: {path}")
+            files.append(path.relative_to(root))
+    return files
+
+
 class MemorySampler:
     """Measure the private executable and its WebView descendants when psutil is available."""
 
@@ -304,7 +321,7 @@ def main():
             raise ValueError("--minutes is too large")
         if args.stall <= args.pace:
             raise ValueError("--stall must be greater than --pace")
-        seed = sorted(args.saves_from.resolve(strict=True).glob("*.sav")) if args.saves_from else []
+        seed = save_files(args.saves_from.resolve(strict=True)) if args.saves_from else []
         if args.saves_from and not seed:
             raise ValueError("--saves-from has no .sav files")
         plan = scenario(args.scenario)
@@ -335,9 +352,10 @@ def main():
             saves = out / "saves"
             saves.mkdir()
             for path in seed:
-                shutil.copy2(path, saves)
+                (saves / path).parent.mkdir(exist_ok=True)
+                shutil.copy2(args.saves_from / path, saves / path)
             if seed:
-                summary["seeded_saves"] = [path.name for path in seed]
+                summary["seeded_saves"] = [path.as_posix() for path in seed]
             driver.start(binary, out / "game", saves)
             sampler = MemorySampler(binary)
             heap = None
