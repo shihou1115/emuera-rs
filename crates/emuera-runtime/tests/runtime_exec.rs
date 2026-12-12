@@ -172,6 +172,35 @@ fn flags(process: &Process, count: usize) -> &[i64] {
 }
 
 #[test]
+fn private_loop_counters_use_live_values_and_respect_indices() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+#DIM DYNAMIC OUTER
+#DIM STATIC INNER, 2
+FOR OUTER, 0, 4
+    FOR INNER, 0, 4
+        FLAG:0 += OUTER + INNER
+        INNER++
+    NEXT
+    OUTER++
+NEXT
+FLAG:1 = OUTER
+FLAG:2 = INNER
+FOR INNER:1, 3, 0, -1
+    FLAG:3 += INNER:1
+NEXT
+FLAG:4 = INNER
+QUIT
+"#,
+        "",
+        false,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 5), &[8, 4, 4, 6, 4]);
+}
+
+#[test]
 fn default_title_through_turn_end() {
     let (_root, _saves, mut process) = fixture(
         r"

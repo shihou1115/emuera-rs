@@ -93,6 +93,15 @@ pub(super) fn private_ctx<'s, 'p>(
     Ok((frame, label, index, key, def))
 }
 
+/// A linked slot may be stale after reload. Only use it if the definition still matches.
+pub(super) fn linked_int_scope(
+    program: &Program, label: LabelId, name: &str, index: usize,
+) -> Option<UserDefScope> {
+    let (key, def) = program.get_label(label).private_vars().get_index(index)?;
+    (!def.is_ref && !def.is_const && !def.is_str && (key == name || def.name == name))
+        .then_some(def.scope)
+}
+
 pub(super) fn set_private_impl(
     state: &mut ProcessState,
     program: &Program,

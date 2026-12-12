@@ -163,6 +163,29 @@ pub(super) fn exec_loop_head(
     }
 }
 
+/// A literal zero index needs no expression evaluation. Always increment the
+/// live slot: the body may have reassigned the counter. Fall back to normal
+/// evaluation for missing storage, stale links, references and invalid indices.
+fn advance_private_counter(env: &mut ExecEnv<'_>, head: usize) -> Option<(i64, i64, i64)> {
+    let frame = env.state.current_frame()?;
+    let st = frame.loop_states.get(&head)?;
+    let VarTarget::UserPrivate { name, slot } = &st.var.target else { return None };
+    if !st.var.is_mutable_int() || !matches!(st.var.args.as_ref(), [Expr::Int(0)]) {
+        return None;
+    }
+    let (step, end, label, index) = (st.step, st.end, frame.current_label, *slot as usize);
+    let scope = linked_int_scope(env.program, label, name, index)?;
+    let data = if scope == UserDefScope::PrivateDynamic {
+        env.state.current_frame_mut()?.privates.get_mut(index)?
+    } else {
+        env.state.static_privates.get_mut(label, index)?
+    };
+    let offset = data.offset(&[0]).ok()?;
+    let value = data.ints.get_mut(offset)?;
+    *value = value.wrapping_add(step);
+    Some((*value, step, end))
+}
+
 /// Advances the counter of the `FOR`/`REPEAT` at `head`; returns whether the loop continues, or
 /// `None` when the loop has no runtime state (entered without passing its head).
 pub(super) fn advance_loop(
@@ -170,17 +193,16 @@ pub(super) fn advance_loop(
     head: usize,
     pos: PositionRef<'_>,
 ) -> Result<Option<bool>, EmueraError> {
-    // NEXT/REND は毎周回ここを通る。ループ変数は Arc で共有しているので、状態を取り出さずに
-    // 参照だけ複製して評価し、カウンタをその場で更新する。
-    let Some((var, step, end)) = env
-        .state
-        .current_frame()
-        .and_then(|f| f.loop_states.get(&head))
-        .map(|st| (st.var.clone(), st.step, st.end))
-    else {
-        return Ok(None);
+    let (counter, step, end) = if let Some(updated) = advance_private_counter(env, head) {
+        updated
+    } else {
+        let Some(st) = env.state.current_frame().and_then(|f| f.loop_states.get(&head)) else {
+            return Ok(None);
+        };
+        let (var, step, end) = (st.var.clone(), st.step, st.end);
+        let counter = env.with_eval_ctx(Some(pos), |ctx| plus_var_int(&var, step, ctx))?;
+        (counter, step, end)
     };
-    let counter = env.with_eval_ctx(Some(pos), |ctx| plus_var_int(&var, step, ctx))?;
     let cont = loop_continues(step, end, counter);
     if let Some(frame) = env.state.current_frame_mut() {
         if cont {

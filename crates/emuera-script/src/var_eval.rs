@@ -359,6 +359,13 @@ pub fn get_var_value(var: &VariableRef, ctx: &mut EvalContext<'_>) -> Result<Val
 }
 
 pub fn get_var_int(var: &VariableRef, ctx: &mut EvalContext<'_>) -> Result<i64, EmueraError> {
+    if let VarTarget::UserPrivate { name, slot } = &var.target
+        && !var.is_no_arg
+        && matches!(var.args.as_ref(), [crate::Expr::Int(0)])
+        && let Some(n) = ctx.user_methods.as_deref().and_then(|inv| inv.private_int_at_zero(name, *slot))
+    {
+        return Ok(n);
+    }
     let indices = eval_var_indices(var, ctx)?;
     get_var_int_at(var, &indices, ctx)
 }
@@ -633,11 +640,11 @@ pub fn set_var_int_at(
             }
         }
         VarTarget::UserPrivate { name, slot } => {
-            let pos = ctx.position.map(PositionRef::to_owned);
+            let pos = ctx.position;
             let Some((invoker, mut env)) = ctx.split_user() else {
                 return Err(EmueraError::NotImpl {
                     message: format!("プライベート変数{name}はこのコンテキストでは変更できません"),
-                    position: pos,
+                    position: pos.map(PositionRef::to_owned),
                 });
             };
             invoker.set_private_var_at(name, *slot, indices, Value::Int(value), &mut env)
@@ -660,14 +667,25 @@ pub fn plus_var_int(
     // プライベート変数は invoker が読み書きを 1 回で行うので、先に値を読む必要はない
     // (FOR/NEXT のカウンタ更新で毎周回通るため、無駄な取得を避ける)。
     if let VarTarget::UserPrivate { name, slot } = &var.target {
-        let pos = ctx.position.map(PositionRef::to_owned);
+        let pos = ctx.position;
         let Some((invoker, mut env)) = ctx.split_user() else {
             return Err(EmueraError::NotImpl {
                 message: format!("プライベート変数{name}はこのコンテキストでは変更できません"),
-                position: pos,
+                position: pos.map(PositionRef::to_owned),
             });
         };
         return invoker.plus_private_var_at(name, *slot, &indices, delta, &mut env);
+    }
+    // Loop counters usually already have a row. Resolve and bounds-check it once.
+    if let VarTarget::Local { code, sub_key, slot } = &var.target {
+        let key = resolve_local_key(*code, sub_key.as_deref(), *slot, ctx)?;
+        if let Ok(vars) = ctx.vars.as_mut()
+            && let Some(row) = vars.local_ints.existing_row_mut(key.0, key.1, key.2)
+        {
+            let idx = check_bound(indices[0], row.len(), var.name(), 1)?;
+            row[idx] = row[idx].wrapping_add(delta);
+            return Ok(row[idx]);
+        }
     }
     let cur = get_var_int_at(var, &indices, ctx)?;
     let next = cur.wrapping_add(delta);
@@ -707,16 +725,7 @@ pub fn plus_var_int(
                 _ => unreachable!(),
             }
         }
-        VarTarget::UserPrivate { name, slot } => {
-            let pos = ctx.position.map(PositionRef::to_owned);
-            let Some((invoker, mut env)) = ctx.split_user() else {
-                return Err(EmueraError::NotImpl {
-                    message: format!("プライベート変数{name}はこのコンテキストでは変更できません"),
-                    position: pos,
-                });
-            };
-            return invoker.plus_private_var_at(name, *slot, &indices, delta, &mut env);
-        }
+        VarTarget::UserPrivate { .. } => unreachable!("handled before reading the value"),
     }
     Ok(next)
 }
@@ -808,11 +817,11 @@ pub fn set_var_str_at(
             }
         }
         VarTarget::UserPrivate { name, slot } => {
-            let pos = ctx.position.map(PositionRef::to_owned);
+            let pos = ctx.position;
             let Some((invoker, mut env)) = ctx.split_user() else {
                 return Err(EmueraError::NotImpl {
                     message: format!("プライベート変数{name}はこのコンテキストでは変更できません"),
-                    position: pos,
+                    position: pos.map(PositionRef::to_owned),
                 });
             };
             invoker.set_private_var_at(name, *slot, indices, Value::Str(value), &mut env)
@@ -832,10 +841,14 @@ fn set_local<T: Clone>(
     name: &str,
     value: T,
 ) -> Result<(), EmueraError> {
-    let len = store.row(key.0, key.1, key.2).map_or(default_len, Vec::len);
-    let idx = check_bound(index, len, name, 1)?;
-    let row = store.row_mut(key.0, key.1, key.2, || vec![fill; default_len]);
-    row[idx] = value;
+    if let Some(row) = store.existing_row_mut(key.0, key.1, key.2) {
+        let idx = check_bound(index, row.len(), name, 1)?;
+        row[idx] = value;
+    } else {
+        let idx = check_bound(index, default_len, name, 1)?;
+        let row = store.row_mut(key.0, key.1, key.2, || vec![fill; default_len]);
+        row[idx] = value;
+    }
     Ok(())
 }
 

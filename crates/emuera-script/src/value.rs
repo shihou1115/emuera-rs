@@ -493,6 +493,9 @@ pub enum GraphicsCall {
 pub trait UserMethodInvoker {
     fn current_local_slot(&self) -> u32 { u32::MAX }
 
+    /// An already stored integer at literal index zero, or None to use normal evaluation.
+    fn private_int_at_zero(&self, _name: &str, _slot: u32) -> Option<i64> { None }
+
     /// EM+EE GGETFONT: font name set by GSETFONT ("" when none).
     fn graphics_font_name(&self, _id: i64) -> String {
         String::new()

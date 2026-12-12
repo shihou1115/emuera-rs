@@ -580,9 +580,8 @@ impl<T> LocalStore<T> {
         self.row_mut(key.0, key.1.as_ref(), u32::MAX, make)
     }
 
-    fn row_index(&self, code: VariableCode, name: &str, slot: u32) -> Option<usize> {
-        let rows = self.rows.get(&code)?;
-        if let Some(&i) = self.links.get(&(code, slot))
+    fn row_index(rows: &NamedRows<T>, name: &str, linked: Option<&usize>) -> Option<usize> {
+        if let Some(&i) = linked
             && rows.get_index(i).is_some_and(|(key, _)| key == name)
         {
             return Some(i);
@@ -591,14 +590,23 @@ impl<T> LocalStore<T> {
     }
 
     pub fn row(&self, code: VariableCode, name: &str, slot: u32) -> Option<&Vec<T>> {
-        self.rows.get(&code)?.get_index(self.row_index(code, name, slot)?).map(|(_, v)| v)
+        let rows = self.rows.get(&code)?;
+        let i = Self::row_index(rows, name, self.links.get(&(code, slot)))?;
+        rows.get_index(i).map(|(_, v)| v)
+    }
+
+    /// Look up a writable row without creating one for a failed bounds check.
+    pub fn existing_row_mut(&mut self, code: VariableCode, name: &str, slot: u32) -> Option<&mut [T]> {
+        let rows = self.rows.get_mut(&code)?;
+        let i = Self::row_index(rows, name, self.links.get(&(code, slot)))?;
+        rows.get_index_mut(i).map(|(_, v)| v.as_mut_slice())
     }
 
     pub fn row_mut(
         &mut self, code: VariableCode, name: &str, slot: u32, make: impl FnOnce() -> Vec<T>,
     ) -> &mut Vec<T> {
-        let index = self.row_index(code, name, slot);
         let rows = self.rows.entry(code).or_default();
+        let index = Self::row_index(rows, name, self.links.get(&(code, slot)));
         let i = index.unwrap_or_else(|| rows.insert_full(name.to_owned(), make()).0);
         if slot != u32::MAX {
             self.links.insert((code, slot), i);
@@ -1563,6 +1571,19 @@ mod lazy_array_tests {
 #[cfg(test)]
 mod user_storage_tests {
     use super::*;
+
+    #[test]
+    fn local_writes_check_the_name_before_reusing_a_slot() {
+        let mut store = LocalStore::default();
+        let code = VariableCode::LOCAL;
+        store.insert_linked(code, "FIRST", 0, vec![1]);
+        store.insert_linked(code, "SECOND", 1, vec![2, 3]);
+        assert!(store.existing_row_mut(code, "MISSING", 0).is_none());
+        assert!(store.row(code, "MISSING", 0).is_none());
+        store.existing_row_mut(code, "SECOND", 0).unwrap()[1] = 4;
+        assert_eq!(store.row(code, "FIRST", 0).unwrap(), &[1]);
+        assert_eq!(store.row(code, "SECOND", 1).unwrap(), &[2, 4]);
+    }
 
     #[test]
     fn linked_rows_keep_initializer_until_first_access() {
