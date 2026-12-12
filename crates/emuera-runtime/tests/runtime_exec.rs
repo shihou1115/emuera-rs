@@ -2071,10 +2071,14 @@ QUIT
         false,
     );
     quit(&mut process);
-    let text_pixels = process.contents().graphics(1).and_then(|g| g.bitmap()).map(|b| {
-        b.enumerate_pixels().filter(|(_, y, p)| *y < 30 && p.0 == [255, 0, 0, 255]).count()
-    });
-    assert!(text_pixels.unwrap_or(0) > 20, "GDRAWTEXT painted red glyph pixels: {text_pixels:?}");
+    // Antialiased CJK strokes can have very few fully opaque pixels on Linux.
+    // Measure the equivalent area of opaque red, excluding the line and rotated image.
+    let bitmap = process.contents().graphics(1).and_then(|g| g.bitmap()).expect("text bitmap");
+    let red_alpha: u32 = bitmap.enumerate_pixels()
+        .filter(|(x, y, p)| *x < 90 && *y < 30 && p.0[..3] == [255, 0, 0])
+        .map(|(_, _, p)| u32::from(p.0[3]))
+        .sum();
+    assert!(red_alpha > 20 * 255, "GDRAWTEXT red glyph coverage (alpha sum): {red_alpha}");
     use emuera_core::SoundCommand as S;
     let sounds: Vec<S> = process
         .console_mut()

@@ -1,8 +1,29 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 import gui_llm_demo
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux WebKitWebDriver launcher")
+class LinuxProfileTest(unittest.TestCase):
+    def test_private_profile_and_quoted_paths(self):
+        with tempfile.TemporaryDirectory(prefix="試験 ' $HOME ") as directory:
+            out = Path(directory)
+            app = out / "demo ' app"
+            app.write_text('#!/bin/sh\nprintf "%s\\n" "$HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$1"\n',
+                           encoding="utf-8")
+            app.chmod(0o700)
+            launcher = gui_llm_demo.linux_launcher(app, out)
+            lines = subprocess.check_output([launcher, "game path"], encoding="utf-8").splitlines()
+            home = out / "linux-profile"
+            self.assertEqual(lines, [str(home), str(home / "data"), str(home / "config"),
+                                     str(home / "cache"), "game path"])
+            with self.assertRaises(FileExistsError):
+                gui_llm_demo.linux_launcher(app, out)
 
 
 class SplitPlanTest(unittest.TestCase):

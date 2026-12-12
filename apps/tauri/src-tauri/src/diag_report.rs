@@ -475,6 +475,16 @@ fn crash_logs(logs_dir: &Path) -> Vec<PathBuf> {
     logs.into_iter().map(|(_, path)| path).collect()
 }
 
+// Rotation leaves gaps. Reusing one can make a new log sort before older logs
+// when the filesystem gives multiple writes the same modification time.
+fn next_crash_seq(logs_dir: &Path, secs: u64, pid: u32) -> u32 {
+    let prefix = format!("crash-{secs}-{pid}");
+    crash_logs(logs_dir).iter().filter_map(|path| {
+        let suffix = path.file_stem()?.to_str()?.strip_prefix(&prefix)?;
+        if suffix.is_empty() { Some(0u32) } else { suffix.strip_prefix('-')?.parse().ok() }
+    }).max().map_or(0, |seq| seq.saturating_add(1))
+}
+
 /// Deletes the oldest `crash-*.log` files so at most [`MAX_CRASH_LOGS`] remain.
 fn rotate_crash_logs(logs_dir: &Path) {
     let logs = crash_logs(logs_dir);
@@ -501,7 +511,7 @@ pub fn write_crash_log(app_data_dir: &Path, context: &str, panic_msg: &str, secr
     let redacted_panic = redact_diagnostic_text(panic_msg, secrets);
     let _ = writeln!(text, "panic: {}", truncate_chars(&redacted_panic, MAX_PANIC_MESSAGE_CHARS));
 
-    let mut seq = 0u32;
+    let mut seq = next_crash_seq(&logs_dir, secs, pid);
     let path = loop {
         let name = if seq == 0 { format!("crash-{secs}-{pid}.log") } else { format!("crash-{secs}-{pid}-{seq}.log") };
         let path = logs_dir.join(name);
@@ -510,7 +520,7 @@ pub fn write_crash_log(app_data_dir: &Path, context: &str, panic_msg: &str, secr
                 io::Write::write_all(&mut file, text.as_bytes())?;
                 break path;
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && seq < 10_000 => seq += 1,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && seq < u32::MAX => seq += 1,
             Err(error) => return Err(error),
         }
     };
@@ -775,6 +785,16 @@ mod tests {
         assert_eq!(format_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_utc(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(format_utc(1_700_000_000), "2023-11-14T22:13:20Z");
+    }
+
+    #[test]
+    fn rotated_log_names_do_not_reuse_gaps() {
+        let dir = TempDir::new("sequence");
+        for name in ["crash-1-7-9.log", "crash-1-7-10.log", "crash-1-70-99.log", "crash-2-7-30.log"] {
+            fs::write(dir.0.join(name), "").unwrap();
+        }
+        assert_eq!(next_crash_seq(&dir.0, 1, 7), 11);
+        assert_eq!(next_crash_seq(&dir.0, 3, 7), 0);
     }
 
     #[test]

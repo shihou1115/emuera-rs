@@ -236,29 +236,36 @@ fn apply_window_geometry(window: &Window, ui_store: &crate::ui_state::UiStateSto
     let _ = window.set_title(&geom.title);
     let min_w = f64::from(geom.inner_width).min(320.0);
     let min_h = f64::from(geom.inner_height).min(160.0);
-    let _ = window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(min_w, min_h))));
-    let _ = window.set_max_size(None::<tauri::Size>);
-    let _ = window.set_resizable(geom.sizable_window);
-    let _ = window.set_maximizable(geom.sizable_window);
-    if force_config {
-        ui_store.clear_window_geometry();
-    }
-    let apply_frame = force_config || !ui_store.has_saved_geometry();
-    if !apply_frame && geom.sizable_window {
-        return;
-    }
     ui_store.with_tracking_paused(|| {
-        if (!apply_frame || !geom.window_maximized || !geom.sizable_window) && window.is_maximized().unwrap_or(false) {
+        if force_config {
+            ui_store.clear_window_geometry();
+        }
+        let apply_frame = force_config || !ui_store.has_saved_geometry();
+        let resize = apply_frame || !geom.sizable_window;
+        let maximize = geom.sizable_window && if apply_frame {
+            geom.window_maximized
+        } else {
+            ui_store.snapshot().maximized
+        };
+        // On Windows changing size constraints can restore a maximized window
+        // at its maximized dimensions. Preserve the normal frame across this change.
+        if (resize || cfg!(windows)) && window.is_maximized().unwrap_or(false) {
             let _ = window.unmaximize();
         }
-        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-            f64::from(geom.inner_width),
-            f64::from(geom.inner_height),
-        )));
-        if apply_frame && geom.set_window_pos {
-            set_config_window_position(window, geom);
+        let _ = window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(min_w, min_h))));
+        let _ = window.set_max_size(None::<tauri::Size>);
+        let _ = window.set_resizable(geom.sizable_window);
+        let _ = window.set_maximizable(geom.sizable_window);
+        if resize {
+            let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+                f64::from(geom.inner_width),
+                f64::from(geom.inner_height),
+            )));
+            if apply_frame && geom.set_window_pos {
+                set_config_window_position(window, geom);
+            }
         }
-        if apply_frame && geom.sizable_window && geom.window_maximized {
+        if maximize {
             let _ = window.maximize();
         }
         // Window setters are queued to the event loop; this getter waits for them (and the
@@ -2455,6 +2462,26 @@ pub async fn open_release_page(url: String) -> SessionResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_panics_write_redacted_logs_and_keep_the_worker_alive() {
+        let dir = std::env::temp_dir().join(format!("emuera-session-logs-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let args = StartupArgs { save_dir: Some("private-save-location".into()), ..Default::default() };
+        let host = SessionHost::new_with_ai_and_data_dir(args, false, false, Some(dir.clone()));
+        for index in 0..21 {
+            let error = host.call::<()>(move |_| panic!("job-{index} private-save-location")).unwrap_err();
+            assert!(error.contains("panic"));
+        }
+        host.call(|_| Ok(())).unwrap();
+        let logs = dir.join("logs");
+        assert_eq!(std::fs::read_dir(&logs).unwrap().count(), 20);
+        let latest = crate::diag_report::latest_crash_log_excerpt(&dir, 4000).unwrap();
+        assert!(latest.contains("context: session_job"));
+        assert!(latest.contains("job-20"));
+        assert!(!latest.contains("private-save-location"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn url_credentials_become_secrets_but_short_usernames_do_not() {

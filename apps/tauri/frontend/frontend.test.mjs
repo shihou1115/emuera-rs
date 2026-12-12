@@ -1269,6 +1269,24 @@ async function testBoot(handlers) {
   return { ...app, calls, doc, keys, $: doc.getElementById };
 }
 
+test("console mouse buttons send VK edges with current coordinates and clear on blur", async () => {
+  const { calls, keys, $ } = await testBoot();
+  $("stage-frame").getBoundingClientRect = () => ({ left: 10, top: 20, width: 800, height: 600 });
+  const down = (button) => $("console-viewport").dispatch("mousedown", { button, clientX: 52, clientY: 61 });
+  await down(0);
+  await keys.dispatch("mouseup", { button: 0 });
+  await down(1);
+  await down(2);
+  await keys.dispatch("blur", {});
+  await keys.dispatch("mouseup", { button: 2 });
+  await new Promise((resolve) => setImmediate(resolve));
+  const patches = calls.filter(([cmd]) => cmd === "update_host_input").map(([, p]) => p);
+  assert.ok(patches.some(p => p.mouse_x === 42 && p.mouse_y === 41 && p.is_active));
+  assert.deepEqual(patches.filter(p => p.vk != null).map(p => [p.vk, p.key_down]), [
+    [1, true], [1, false], [4, true], [2, true], [4, false], [2, false],
+  ]);
+});
+
 test("choices tab blocks timed and primitive waits and only sets the input field", async () => {
   const { ctrl, calls, doc, $ } = await testBoot({ filter_choices: () => ({ ok: true, data: {
     summary: "候補", matches: [{ value: 0, label: "町へ", reason: "安全な道", score: 0.9 }],

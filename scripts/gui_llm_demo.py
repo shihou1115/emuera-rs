@@ -20,6 +20,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -161,6 +162,23 @@ def split_plan(entries):
     return segments
 
 
+def linux_launcher(app, out):
+    # WebKitWebDriver launches the application from the driver's environment.
+    # Set the profile in the child, without changing the driver or LM Studio.
+    home = out / "linux-profile"
+    home.mkdir(mode=0o700)
+    launcher = home / "launch"
+    launcher.write_text(
+        "#!/bin/sh\n"
+        f"export HOME={shlex.quote(str(home))}\n"
+        'export XDG_DATA_HOME="$HOME/data" XDG_CONFIG_HOME="$HOME/config" XDG_CACHE_HOME="$HOME/cache"\n'
+        f'exec {shlex.quote(str(app))} "$@"\n',
+        encoding="utf-8",
+    )
+    launcher.chmod(0o700)
+    return launcher
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--app", type=Path, required=True,
@@ -205,7 +223,8 @@ def main():
 
         try:
             driver.check_ready()
-            driver.start(app, None, None, work_dir=out)
+            executable = linux_launcher(app, out) if sys.platform == "linux" else app
+            driver.start(executable, None, None, work_dir=out)
             open_bundled_demo(driver, args.stall)
             for kind, segment in segments:
                 if kind == "steps":
@@ -215,7 +234,10 @@ def main():
                 emit("action", action=action)
                 if action == "configure_llm":
                     summary["connection_test"] = configure_llm(driver, args.base_url, args.model, emit)
-                    configs = list(out.glob("windows-profile-*/AppData/Roaming/org.emuera.desktop/llm_config.json"))
+                    if sys.platform == "linux":
+                        configs = [out / "linux-profile/data/org.emuera.desktop/llm_config.json"]
+                    else:
+                        configs = list(out.glob("windows-profile-*/AppData/Roaming/org.emuera.desktop/llm_config.json"))
                     saved = json.loads(configs[0].read_text(encoding="utf-8")) if len(configs) == 1 else {}
                     if not (saved.get("enabled") and saved.get("model") == args.model):
                         raise RuntimeError("The saved profile has no enabled LLM configuration")
