@@ -109,7 +109,9 @@ fn load_game(
         if debug_mode { WarningLevel::Info.as_i32() } else { 1 },
         analysis_mode,
     );
-    let config = Config::load_from_dir(exe_dir, &csv_dir, analysis_mode, &mut diag)?;
+    let mut config = Config::load_from_dir(exe_dir, &csv_dir, analysis_mode, &mut diag)?;
+    config.use_scoped_variable_instruction =
+        emuera_core::SettingJson::load_from_dir(exe_dir, &mut diag).use_scoped_variable_instruction;
     diag.min_level = if debug_mode {
         WarningLevel::Info.as_i32()
     } else {

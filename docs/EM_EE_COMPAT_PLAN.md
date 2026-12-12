@@ -9,6 +9,10 @@
 
 ---
 
+## v0.2.1 の追加試験対象
+
+[eraFL 0.4900 の起動互換性](ERAFL_V0_2_1.md)を目標の一つとし、新規開始から日送り、保存、再起動後のロードまでを確認します。
+
 ## v0.2.0 Stable Compatibility Matrix & Known Limitations
 
 互換ターゲットは `Emuera 1824 + 私家改造版 v24` と、その拡張の `EMv18+EEv56` です。この節は要約で、根拠と詳細は第 4〜8 節にあります。実機での最終確認項目は [STABILITY_CHECKLIST_V0_2_0.md](STABILITY_CHECKLIST_V0_2_0.md) を参照してください。

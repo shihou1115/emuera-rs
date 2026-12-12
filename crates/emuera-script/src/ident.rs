@@ -787,6 +787,15 @@ impl IdentifierDictionary {
     }
 
     pub fn check_user_private_var_name(&mut self, name: &str) -> Result<(), EmueraError> {
+        self.register_private_name(name, false)
+    }
+
+    /// VARI/VARS are function-scoped even when the corresponding built-in is disabled.
+    pub(crate) fn register_scoped_name(&mut self, name: &str) -> Result<(), EmueraError> {
+        self.register_private_name(name, self.scoped_var_instructions)
+    }
+
+    fn register_private_name(&mut self, name: &str, scoped: bool) -> Result<(), EmueraError> {
         if name.is_empty() {
             return Err(EmueraError::code("変数名がありません"));
         }
@@ -802,6 +811,14 @@ impl IdentifierDictionary {
         }
         let lookup = self.norm_var(name);
         if let Some(ty) = self.name_dic.get(&lookup) {
+            // Type keywords can be local names in this declaration context (e.g. VARI STR).
+            // Keep macro, instruction and other reserved names protected.
+            if scoped && (matches!(ty, DefinedNameType::SystemVariable | DefinedNameType::UserGlobalVariable)
+                || matches!(ty, DefinedNameType::Reserved) && matches!(lookup.as_str(), "INT" | "STR"))
+            {
+                self.private_dim_names.insert(lookup);
+                return Ok(());
+            }
             return Err(EmueraError::code(match ty {
                 DefinedNameType::Reserved => format!("変数名{name}はEmueraの予約語です"),
                 DefinedNameType::SystemInstruction | DefinedNameType::SystemMethod => {

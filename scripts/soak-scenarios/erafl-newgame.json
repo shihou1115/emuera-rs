@@ -1,0 +1,23 @@
+{
+  "name": "eraFL 0.4900・新規開始から主人公の編集画面まで",
+  "steps": [
+    {
+      "label": "タイトルから新規開始",
+      "wait": "IntValue",
+      "expect": "eraFL[\\s\\S]*最初から[\\s\\S]*続きから",
+      "input": "0"
+    },
+    {
+      "label": "仲間選択でひとりで開始",
+      "wait": "IntValue",
+      "expect": "一緒にゲームを開始する仲間[\\s\\S]*ひとりで",
+      "input": "2"
+    },
+    {
+      "label": "主人公の編集画面で戻る",
+      "wait": "IntValue",
+      "expect": "ステータスを編集する[\\s\\S]*領地名の設定[\\s\\S]*戻る",
+      "input": "6"
+    }
+  ]
+}

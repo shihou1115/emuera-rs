@@ -373,21 +373,36 @@ pub(super) fn apply_parsed_source(
                                 };
                                 parse_sharp_line(&decl.dim, &mut eval_ctx, opts.debug_mode)
                             };
-                            match parsed {
-                                Ok(dir) => apply_sharp_directive(
-                                    program.get_label_mut(label_id),
-                                    dir,
-                                    diag,
-                                    &pos.to_owned(),
-                                    idents,
-                                    config.check_duplicate_identifier.then_some(constant),
-                                ),
-                                Err(e) => diag.warn(
-                                    e.to_string(),
-                                    Some(pos.to_owned()),
-                                    WarningLevel::Error,
-                                ),
+                            // Reuse DIM's type/size parsing, but keep scoped shadowing local to
+                            // VARI/VARS. Never turn a rejected declaration into a global write.
+                            let scoped = parsed.and_then(|dir| {
+                                let def = match dir {
+                                    SharpDirective::Dim(def) | SharpDirective::DimS(def)
+                                        if idents.norm_var(&def.name) == key => def,
+                                    _ => return Err(emuera_core::EmueraError::code("不正なローカル変数宣言です")),
+                                };
+                                idents.register_scoped_name(&def.name)?;
+                                Ok(def)
+                            });
+                            let def = match scoped {
+                                Ok(def) => def,
+                                Err(e) => {
+                                    let message = e.to_string();
+                                    diag.warn(&message, Some(pos.to_owned()), WarningLevel::Error);
+                                    cur_lines.push(LogicalLine {
+                                        line_no: pos.line_no,
+                                        kind: LineKind::Invalid(Box::new(InvalidLineData {
+                                            raw: raw_slice.into(),
+                                            message: message.into(),
+                                        })),
+                                    });
+                                    continue;
+                                }
+                            };
+                            if config.check_duplicate_identifier {
+                                warn_erd_identifier_duplicate(&def.name, constant, diag, &pos.to_owned());
                             }
+                            program.get_label_mut(label_id).private_vars_mut().insert(key, def);
                         }
                         match decl.assign {
                             Some(assign) => (FunctionCode::Set, Cow::Owned(assign)),

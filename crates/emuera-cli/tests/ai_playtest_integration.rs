@@ -45,6 +45,59 @@ fn assert_success(output: Output) {
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 }
 
+#[test]
+fn check_and_run_agree_on_scoped_variable_shadowing() {
+    let fixture = Fixture::new("scoped", "#DIM TOTAL_X", r#"
+TOTAL_X = 3
+VARI I = 7
+VARS TEXT = "hello"
+CALL CHECK_SCOPE(TEXT)
+SIF I != 7 || TOTAL_X != 3
+    THROW scoped write escaped the function
+PRINTL scope-ok
+INPUT
+
+@CHECK_SCOPE(ARGS)
+VARI I = 9
+VARI STR = 4
+VARI TOTAL_X = 8
+VARS NAME = "local"
+SIF I != 9 || STR != 4 || TOTAL_X != 8 || NAME != "local" || ARGS != "hello"
+    THROW bad local
+RETURN
+
+@OTHER
+#DIMS TEXT
+"#);
+    fs::write(fixture.game().join("csv/VariableSize.csv"), "\u{feff}I,-1\n").unwrap();
+    let setting = fixture.game().join("setting.json");
+    fs::write(&setting, r#"{"UseScopedVariableInstruction":true}"#).unwrap();
+    assert_success(fixture.command("check").arg("--json").output().unwrap());
+    let output = fixture.command("run").arg("--json").output().unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["lines"], json!(["scope-ok"]), "{report}");
+    assert_eq!(report["warnings"], json!([]));
+    fs::write(setting, r#"{"UseScopedVariableInstruction":false}"#).unwrap();
+    let output = fixture.command("check").arg("--json").output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("TEXT"));
+}
+
+#[test]
+fn scoped_variables_do_not_relax_dim_or_undeclared_access() {
+    for script in ["#DIM I\\nINPUT", "I = 1\\nINPUT", "VARI PRIVATE\\nINPUT", "VARI 1BAD\\nINPUT"] {
+        let fixture = Fixture::new("scope-invalid", "", script);
+        fs::write(fixture.game().join("csv/VariableSize.csv"), "\\u{feff}I,-1\\n").unwrap();
+        fs::write(fixture.game().join("setting.json"), r#"{"UseScopedVariableInstruction":true}"#).unwrap();
+        let output = fixture.command("run").arg("--json").output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            report["outcome"] == "Error" || report["warnings"].as_array().unwrap().iter().any(|w| w["level"] == "Error"),
+            "{script}: {report}"
+        );
+    }
+}
+
 fn read_report(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
