@@ -1164,10 +1164,10 @@ impl Program {
                     l.locals_length(),
                 )
             };
-            if is_err {
-                continue;
-            }
             if is_event {
+                if is_err {
+                    continue;
+                }
                 if let Some(n) = local_len {
                     max_event_local
                         .entry(key.clone())
@@ -1227,7 +1227,10 @@ impl Program {
                 }
             } else {
                 self.non_event_labels.insert(key.clone(), id);
-                if let Some(sig) = self.labels[id.0].to_user_method_signature() {
+                if let Some(mut sig) = self.labels[id.0].to_user_method_signature() {
+                    if is_err {
+                        sig.unchecked_args = true;
+                    }
                     idents.register_user_method_sig(&name, sig);
                 }
             }

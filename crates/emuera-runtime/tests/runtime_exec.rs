@@ -2566,3 +2566,75 @@ QUIT
     quit(&mut process);
     assert_eq!(flags(&process, 2), [7, 1]);
 }
+
+#[test]
+fn ref_formal_param_with_subscript_executes_like_csharp() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+LOCALS:0 = a
+LOCALS:1 = b
+CALL UPDATE_BOTH(1, LOCALS, LOCALS:1)
+SIF LOCALS:0 != "x" || LOCALS:1 != "y"
+    THROW %LOCALS:0%/%LOCALS:1%
+RESULTS:0 '= LOCALS:0
+RESULTS:1 '= LOCALS:1
+QUIT
+
+@UPDATE_BOTH(NUM_ARG, STR_REF, STR_REF:1)
+#DIM NUM_ARG
+#DIMS REF STR_REF
+STR_REF:0 = x
+STR_REF:1 = y
+RETURN
+"#,
+        "",
+        false,
+    );
+    quit(&mut process);
+    let results = process.game().var_data.str_1d(VariableCode::RESULTS);
+    assert_eq!(
+        [results[0].as_deref(), results[1].as_deref()],
+        [Some("x"), Some("y")]
+    );
+}
+
+#[test]
+fn calling_errored_function_reports_load_error_not_missing() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+CALL BROKEN_SUB(1)
+QUIT
+
+@BROKEN_SUB(123)
+RETURN
+"#,
+        "",
+        false,
+    );
+    let err = process.run(1_000).unwrap_err().to_string();
+    assert!(
+        err.contains("代入可能な変数") && !err.contains("見つかりません"),
+        "expected original Pass-2 error for CALL @BROKEN_SUB, got: {err}"
+    );
+
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+LOCAL = BROKEN_FN(1)
+QUIT
+
+@BROKEN_FN(123)
+#FUNCTION
+RETURNF 1
+"#,
+        "",
+        false,
+    );
+    let err = process.run(1_000).unwrap_err().to_string();
+    assert!(
+        err.contains("代入可能な変数") && !err.contains("見つかりません"),
+        "expected original Pass-2 error for BROKEN_FN(), got: {err}"
+    );
+}

@@ -499,6 +499,7 @@ fn same_signature(a: &FunctionLabel, b: &FunctionLabel) -> bool {
         && a.is_later == b.is_later
         && a.is_single == b.is_single
         && a.is_overloaded == b.is_overloaded
+        && a.is_error == b.is_error
         && a.file_order == b.file_order
 }
 
@@ -666,5 +667,14 @@ mod tests {
         state.save_backup();
         state.clear_function_list();
         assert_eq!(active_labels(&state), BTreeSet::from([LabelId(7)]));
+    }
+
+    #[test]
+    fn same_signature_detects_is_error_transition() {
+        let a = packed_program("@FOO\nRETURN\n").labels[0].clone();
+        let mut b = a.clone();
+        assert!(same_signature(&a, &b));
+        b.is_error = true;
+        assert!(!same_signature(&a, &b));
     }
 }

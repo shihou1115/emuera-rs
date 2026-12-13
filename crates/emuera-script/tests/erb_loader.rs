@@ -723,3 +723,75 @@ fn audit_string_compound_mult_assignment() {
     let diags = h.diag.drain();
     assert!(diags.iter().all(|w| w.level < WarningLevel::Error), "{diags:?}");
 }
+
+#[test]
+fn ref_formal_param_accepts_subscript_like_csharp() {
+    let mut h = Harness::new();
+    let src = r#"
+@SYSTEM_TITLE
+    CALL AFFAIR_DISCLOSURE(1, 0, LOCALS, LOCALS:1)
+    RETURN
+@AFFAIR_DISCLOSURE(対象キャラ, うふふ終了フラグ, 在室キャラ, 在室キャラ:1)
+#DIM 対象キャラ
+#DIM うふふ終了フラグ
+#DIMS REF 在室キャラ
+    RETURN
+"#;
+    let prog = h.load_sources(&[("INFO.ERB", src)], reduce_all());
+    let diags = h.diag.drain();
+    assert!(
+        diags.is_empty(),
+        "expected no diagnostics for subscripted REF formal parameter, got {diags:?}"
+    );
+    let id = prog
+        .resolve_non_event("AFFAIR_DISCLOSURE")
+        .expect("AFFAIR_DISCLOSURE should stay registered");
+    let label = prog.get_label(id);
+    assert!(!label.is_error, "{:?}", label.err_message());
+    assert_eq!(label.params.len(), 4);
+    assert!(label.params[2].is_ref && label.params[3].is_ref);
+}
+
+#[test]
+fn errored_non_event_label_stays_registered_for_diagnostics() {
+    let mut h = Harness::new();
+    h.config.function_not_found_warning = DisplayWarningFlag::Display;
+    let src = r#"
+@SYSTEM_TITLE
+    CALL BROKEN_SUB(1)
+    LOCAL = BROKEN_FN(1)
+    RETURN
+@BROKEN_SUB(123)
+    RETURN
+@BROKEN_FN(123)
+#FUNCTION
+    RETURNF 1
+"#;
+    let prog = h.load_sources(&[("BROKEN.ERB", src)], reduce_all());
+    let diags = h.diag.drain();
+
+    let sub_id = prog
+        .resolve_non_event("BROKEN_SUB")
+        .expect("errored @BROKEN_SUB should stay in non_event_labels");
+    assert!(prog.get_label(sub_id).is_error);
+    let fn_id = prog
+        .resolve_non_event("BROKEN_FN")
+        .expect("errored @BROKEN_FN should stay in non_event_labels");
+    assert!(prog.get_label(fn_id).is_error);
+
+    assert!(
+        diags.iter().any(|w| w.message.contains("BROKEN_SUB") && w.message.contains("代入可能な変数")),
+        "expected Pass-2 error for BROKEN_SUB, got {diags:?}"
+    );
+    assert!(
+        diags.iter().any(|w| w.message.contains("BROKEN_FN") && w.message.contains("代入可能な変数")),
+        "expected Pass-2 error for BROKEN_FN, got {diags:?}"
+    );
+    assert!(
+        !diags.iter().any(|w| {
+            (w.message.contains("BROKEN_SUB") || w.message.contains("BROKEN_FN"))
+                && (w.message.contains("見つかりません") || w.message.contains("定義されていません"))
+        }),
+        "should not emit bogus missing/undefined diagnostic for errored labels: {diags:?}"
+    );
+}
