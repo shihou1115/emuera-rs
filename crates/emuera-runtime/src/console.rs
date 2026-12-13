@@ -1680,8 +1680,10 @@ impl RuntimeConsole for HeadlessConsole {
             (Some(p), cur) => *cur = Some(p.to_owned()),
             (None, cur) => *cur = None,
         }
-        self.function_name.clear();
-        self.function_name.push_str(function);
+        if self.function_name != function {
+            self.function_name.clear();
+            self.function_name.push_str(function);
+        }
     }
 
     fn output_log(

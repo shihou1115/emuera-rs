@@ -913,12 +913,12 @@ dependencies = [
  "emuera-core",
  "emuera-data",
  "fancy-regex",
- "flate2",
  "indexmap 2.14.2",
  "rustc-hash",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "zlib-rs",
 ]
 
 [[package]]

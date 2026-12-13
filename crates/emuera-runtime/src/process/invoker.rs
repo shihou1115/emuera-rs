@@ -43,8 +43,7 @@ impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
         } else {
             self.state.static_privates.get(frame.current_label, index)?
         };
-        data.offset(&[0]).ok()?;
-        data.ints.first().copied()
+        data.scalar_int()
     }
 
     fn current_local_slot(&self) -> u32 {
@@ -218,9 +217,9 @@ impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
         value: Value,
         env: &mut EvalEnv<'_>,
     ) -> Result<(), EmueraError> {
-        let pos = env.position.map(PositionRef::to_owned);
+        let pos = env.position;
         set_private_impl(self.state, self.program, env, name, slot, indices, value)
-            .map_err(|e| attach_pos(e, pos.as_ref().map(ScriptPosition::as_ref)))
+            .map_err(|e| attach_pos(e, pos))
     }
 
     fn plus_private_var(

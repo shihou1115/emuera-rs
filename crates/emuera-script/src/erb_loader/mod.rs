@@ -59,9 +59,12 @@ impl ErbLoader {
         search_subdirectory: bool,
         _sort_with_filename: bool,
     ) -> Result<Vec<PathBuf>, EmueraError> {
+        if !erb_dir.is_dir() {
+            return Ok(Vec::new());
+        }
         let mut files = Vec::new();
         collect_dir(erb_dir, search_subdirectory, &mut files)?;
-        files.sort_by(|a, b| emuera_core::compare_erb_paths_hash_priority(a, b, erb_dir));
+        files.sort_by_cached_key(|p| emuera_core::erb_path_sort_key(p, erb_dir));
         Ok(files)
     }
 
@@ -261,9 +264,6 @@ fn finalize_erb_program(
 }
 
 fn collect_dir(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<(), EmueraError> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
     let entries = fs::read_dir(dir)
         .map_err(|e| EmueraError::exe(format!("ディレクトリ走査失敗 {}: {e}", dir.display())))?;
     for entry in entries {

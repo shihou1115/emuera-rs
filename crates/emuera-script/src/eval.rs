@@ -217,10 +217,7 @@ fn stored_operand<'a>(
         Expr::Str(s) => Some(Ok(s)),
         Expr::Null => Some(Ok("")),
         Expr::Var(v) => {
-            let VarTarget::Builtin(code) = v.target else { return None };
-            if v.is_no_arg || !code.is_str() || code.is_calc()
-                || emuera_data::CsvNameTable::from_var_code(code).is_some() || v.args.len() > 4
-            {
+            if v.is_no_arg || v.args.len() > 4 {
                 return None;
             }
             let mut indices = [0; 4];
@@ -228,8 +225,17 @@ fn stored_operand<'a>(
                 let Expr::Int(index) = arg else { return None };
                 *slot = *index;
             }
-            Some(var_eval::stored_builtin_str(code, &indices[..v.args.len()], ctx))
+            var_eval::stored_str_at(v, &indices[..v.args.len()], ctx)
         }
+        _ => None,
+    }
+}
+
+#[inline]
+fn stored_literal(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Str(s) => Some(s),
+        Expr::Null => Some(""),
         _ => None,
     }
 }
@@ -244,11 +250,42 @@ fn string_order(
         if let Some(right) = stored_operand(rhs, ctx) {
             return Ok(left.cmp(right?));
         }
+        if let Expr::Var(v) = rhs
+            && !v.is_no_arg
+            && let Some(lit) = stored_literal(lhs)
+        {
+            let indices = var_eval::eval_var_indices(v, ctx)?;
+            return if let Some(right) = var_eval::stored_str_at(v, &indices, ctx) {
+                Ok(lit.cmp(right?))
+            } else {
+                Ok(lit.cmp(var_eval::get_var_str_at(v, &indices, ctx)?.as_str()))
+            };
+        }
+    }
+    if let Expr::Var(v) = lhs
+        && !v.is_no_arg
+        && matches!(rhs, Expr::Str(_) | Expr::Null)
+    {
+        let indices = var_eval::eval_var_indices(v, ctx)?;
+        let right = stored_literal(rhs).unwrap();
+        return if let Some(left) = var_eval::stored_str_at(v, &indices, ctx) {
+            Ok(left?.cmp(right))
+        } else {
+            Ok(var_eval::get_var_str_at(v, &indices, ctx)?.as_str().cmp(right))
+        };
     }
     // Evaluating the right operand can mutate the variable on the left.
     let left = comparison_str(lhs, ctx)?;
     if let Some(right) = stored_operand(rhs, ctx) {
         return Ok(left.as_ref().cmp(right?));
+    }
+    if let Expr::Var(v) = rhs && !v.is_no_arg {
+        let indices = var_eval::eval_var_indices(v, ctx)?;
+        return if let Some(right) = var_eval::stored_str_at(v, &indices, ctx) {
+            Ok(left.as_ref().cmp(right?))
+        } else {
+            Ok(left.as_ref().cmp(var_eval::get_var_str_at(v, &indices, ctx)?.as_str()))
+        };
     }
     Ok(left.cmp(&comparison_str(rhs, ctx)?))
 }

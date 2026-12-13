@@ -19,8 +19,7 @@ use crate::state::{
 };
 use crate::{exec_ops, system_proc};
 use emuera_core::{
-    Config, DiagnosticSink, EmueraError, PositionRef, RenameMap, ReplaceConfig, ScriptPosition,
-    Sfmt19937,
+    Config, DiagnosticSink, EmueraError, PositionRef, RenameMap, ReplaceConfig, Sfmt19937,
 };
 use emuera_data::{
     ConstantData, GameBase, UserDefCharaArray, UserDefScope, UserDefinedVarDef, UserDefinedVarStorage,
@@ -349,7 +348,7 @@ mod phase7_tests {
             id,
             "TEST",
             "TEST",
-            ScriptPosition::new("test.erb", 1),
+            emuera_core::ScriptPosition::new("test.erb", 1),
             0,
             false,
             false,

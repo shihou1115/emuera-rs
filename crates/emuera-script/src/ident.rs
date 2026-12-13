@@ -3,7 +3,7 @@ use crate::methods::id::{BUILTIN_METHODS, BuiltinMethodId};
 use crate::value::{Value, ValueType};
 use emuera_core::{Config, DefineMacro, EmueraError, MacroProvider, ScriptPosition};
 use emuera_data::{ConstantData, UserDefinedVarDef, VariableCode, VariableData};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 const BAD_SYMBOL_AS_IDENTIFIER: &[char] = &[
     '+', '-', '*', '/', '%', '=', '!', '<', '>', '|', '&', '^', '~', ' ', '　', '\t', '"', '(',
@@ -391,20 +391,20 @@ pub struct UserMethodSignature {
 pub struct IdentifierDictionary {
     ic_variable: bool,
     ic_function: bool,
-    name_dic: HashMap<String, DefinedNameType>,
-    builtin_methods: HashMap<String, BuiltinMethodId>,
+    name_dic: FxHashMap<String, DefinedNameType>,
+    builtin_methods: FxHashMap<String, BuiltinMethodId>,
     llm_enabled: bool,
     /// Emuera.NET's VARI / VARS statements are on (setting.json UseScopedVariableInstruction).
     scoped_var_instructions: bool,
     llm_exposed_vars: Vec<(String, String)>,
-    macros: HashMap<String, DefineMacro>,
+    macros: FxHashMap<String, DefineMacro>,
     user_global_vars: indexmap::IndexMap<String, UserDefinedVarDef, rustc_hash::FxBuildHasher>,
-    user_chara_vars: HashMap<String, (usize, UserDefinedVarDef)>,
-    user_methods: HashMap<String, UserMethodSignature>,
+    user_chara_vars: FxHashMap<String, (usize, UserDefinedVarDef)>,
+    user_methods: FxHashMap<String, UserMethodSignature>,
     local_slots: indexmap::IndexSet<String, rustc_hash::FxBuildHasher>,
-    private_dim_names: HashSet<String>,
-    disabled_names: HashSet<String>,
-    forbidden_vars: HashSet<VariableCode>,
+    private_dim_names: FxHashSet<String>,
+    disabled_names: FxHashSet<String>,
+    forbidden_vars: FxHashSet<VariableCode>,
 }
 
 impl IdentifierDictionary {
@@ -412,12 +412,12 @@ impl IdentifierDictionary {
         let ic_variable = config.ignore_case;
         let ic_function = config.ignore_case && !config.compati_function_noignore_case;
 
-        let mut name_dic = HashMap::new();
+        let mut name_dic = FxHashMap::default();
         for &w in RESERVED_WORDS {
             name_dic.insert(w.to_string(), DefinedNameType::Reserved);
         }
 
-        let mut builtin_methods = HashMap::with_capacity(BUILTIN_METHODS.len());
+        let mut builtin_methods = FxHashMap::with_capacity_and_hasher(BUILTIN_METHODS.len(), FxBuildHasher);
         for meta in BUILTIN_METHODS.iter().filter(|meta| !meta.id.is_llm_opt_in()) {
             let key = normalize_key(meta.name, ic_function);
             builtin_methods.insert(key.clone(), meta.id);
@@ -441,7 +441,7 @@ impl IdentifierDictionary {
                 .or_insert(DefinedNameType::SystemInstruction);
         }
 
-        let mut forbidden_vars = HashSet::new();
+        let mut forbidden_vars = FxHashSet::default();
         for code in VariableCode::all_defined() {
             if is_var_zero_length(code, constant) {
                 forbidden_vars.insert(code);
@@ -456,13 +456,13 @@ impl IdentifierDictionary {
             llm_enabled: false,
             scoped_var_instructions: config.use_scoped_variable_instruction,
             llm_exposed_vars: Vec::new(),
-            macros: HashMap::new(),
+            macros: FxHashMap::default(),
             user_global_vars: Default::default(),
-            user_chara_vars: HashMap::new(),
-            user_methods: HashMap::new(),
+            user_chara_vars: FxHashMap::default(),
+            user_methods: FxHashMap::default(),
             local_slots: Default::default(),
-            private_dim_names: HashSet::new(),
-            disabled_names: HashSet::new(),
+            private_dim_names: FxHashSet::default(),
+            disabled_names: FxHashSet::default(),
             forbidden_vars,
         }
     }

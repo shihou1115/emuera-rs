@@ -86,7 +86,14 @@ pub(super) fn private_ctx<'s, 'p>(
     })?;
     let label = frame.current_label;
     let linked = program.get_label(label).private_vars().get_index(slot as usize)
-        .filter(|(key, def)| same_name(&def.name, name) || same_name(key, name))
+        .filter(|(key, def)| {
+            if program.generation() == 0 {
+                debug_assert!(same_name(&def.name, name) || same_name(key, name));
+                true
+            } else {
+                same_name(&def.name, name) || same_name(key, name)
+            }
+        })
         .map(|(key, def)| (slot as usize, key.as_str(), def));
     let (index, key, def) = linked.or_else(|| find_private(program, idents, label, name)).ok_or_else(|| {
         EmueraError::code(format!("プライベート変数{name}の定義が見つかりません"))
@@ -99,8 +106,15 @@ pub(super) fn linked_int_scope(
     program: &Program, label: LabelId, name: &str, index: usize,
 ) -> Option<UserDefScope> {
     let (key, def) = program.get_label(label).private_vars().get_index(index)?;
-    (!def.is_ref && !def.is_const && !def.is_str && (same_name(&def.name, name) || same_name(key, name)))
-        .then_some(def.scope)
+    if def.is_ref || def.is_const || def.is_str {
+        return None;
+    }
+    if program.generation() == 0 {
+        debug_assert!(same_name(&def.name, name) || same_name(key, name));
+    } else if !same_name(&def.name, name) && !same_name(key, name) {
+        return None;
+    }
+    Some(def.scope)
 }
 
 pub(super) fn set_private_impl(

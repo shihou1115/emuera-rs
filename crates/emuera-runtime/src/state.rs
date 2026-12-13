@@ -190,6 +190,32 @@ impl PrivateSlot {
         })
     }
 
+    /// Reads slot `[0]` of a scalar/1D integer private without slice bounds overhead.
+    #[inline]
+    pub fn scalar_int(&self) -> Option<i64> {
+        if !self.is_str
+            && self.lengths.len() <= 1
+            && self.lengths.first().copied().unwrap_or(1) > 0
+        {
+            self.ints.first().copied()
+        } else {
+            None
+        }
+    }
+
+    /// Mutably borrows slot `[0]` of a scalar/1D integer private without slice bounds overhead.
+    #[inline]
+    pub fn scalar_int_mut(&mut self) -> Option<&mut i64> {
+        if !self.is_str
+            && self.lengths.len() <= 1
+            && self.lengths.first().copied().unwrap_or(1) > 0
+        {
+            self.ints.first_mut()
+        } else {
+            None
+        }
+    }
+
     pub fn set(&mut self, indices: &[i64], value: Value) -> Result<(), EmueraError> {
         let off = self.offset(indices)?;
         match (self.is_str, value) {
@@ -220,11 +246,11 @@ pub struct LoopStates(Vec<(usize, LoopRuntimeState)>);
 
 impl LoopStates {
     pub fn get(&self, head: &usize) -> Option<&LoopRuntimeState> {
-        self.0.iter().find(|(h, _)| h == head).map(|(_, s)| s)
+        self.0.iter().rev().find(|(h, _)| h == head).map(|(_, s)| s)
     }
 
     pub fn get_mut(&mut self, head: &usize) -> Option<&mut LoopRuntimeState> {
-        self.0.iter_mut().find(|(h, _)| h == head).map(|(_, s)| s)
+        self.0.iter_mut().rev().find(|(h, _)| h == head).map(|(_, s)| s)
     }
 
     pub fn insert(&mut self, head: usize, state: LoopRuntimeState) {
@@ -235,8 +261,28 @@ impl LoopStates {
     }
 
     pub fn remove(&mut self, head: &usize) -> Option<LoopRuntimeState> {
-        let index = self.0.iter().position(|(h, _)| h == head)?;
+        let index = self.0.iter().rposition(|(h, _)| h == head)?;
         Some(self.0.swap_remove(index).1)
+    }
+
+    #[inline]
+    pub fn position_rev(&self, head: usize) -> Option<usize> {
+        self.0.iter().rposition(|(h, _)| *h == head)
+    }
+
+    #[inline]
+    pub fn get_at(&self, index: usize) -> Option<&LoopRuntimeState> {
+        self.0.get(index).map(|(_, s)| s)
+    }
+
+    #[inline]
+    pub fn get_at_mut(&mut self, index: usize) -> Option<&mut LoopRuntimeState> {
+        self.0.get_mut(index).map(|(_, s)| s)
+    }
+
+    #[inline]
+    pub fn remove_at(&mut self, index: usize) -> LoopRuntimeState {
+        self.0.swap_remove(index).1
     }
 
     pub fn clear(&mut self) {

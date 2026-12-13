@@ -372,3 +372,76 @@ eraFL 0.4900 の再開・休憩・保存（最初の節と同じ手順、各6回
 
 - ピークコミット量が eraOCGⅡ・eraThe World・ShinEraTenseiP で 13〜26 MiB 増えた。読み込み中の一時的な量で、終了直前の私有メモリは減っている。原因は確かめていないが、関数本体を同時に圧縮するスレッドが増えたためと考えられる。
 - era悪魔でメイドでは、画像パスの確認を減らしたことで、読み込み直後の常駐量が約 3.5 MiB 増える。私有メモリの差は約 0.8 MiB で、同じ実行ファイルで経路だけを切り替えて確かめた。上の表では、ほかの変更と合わせて 92.1 → 85.7 MiB に減っている。
+
+
+## 読み込みと実行の高速化 第2ラウンド（2026-12-13）
+
+ベースライン: `compat/v0.2.1-variants` HEAD `72915b7`（`base.exe`、12,227,072 バイト）。実行ベンチマークは HDD の `fsync` によるばらつきを除くため、セーブ先を NVMe（`$env:FLBENCH_DIR=$env:TEMP` / `$env:TEMP`）へ複製して測定した。
+
+### 変更内容
+
+- **Step 1（`emuera-script` 圧縮本体の `zlib-rs` 化）**: `crates/emuera-script/src/program/packed.rs` を `flate2` から直接 `zlib-rs` `0.6.9`（`Cargo.toml`, `crates/emuera-script/Cargo.toml`）へ切替。`benchmark_games_keep_v017_save_bytes` のバイト一致を保つため `emuera-runtime` の `flate2`（`miniz_oxide`）は維持。`loadbench.py 3`（`base.exe` → `step1.exe`）の `erb_load_ms`: `sin` `877.7 → 797.5` (-9.1%)、`megaten` `750.7 → 726.9` (-3.2%)、`ocg` `802.6 → 785.0` (-2.2%)、`tw` `337.8 → 326.3` (-3.4%)、`fl` `155.7 → 148.9` (-4.4%)。
+- **Step 2（VM ホットパス・デバッグ判定）**: `const fn` `FunctionCode::flags`/`is_debug`/`instruction_meta`（`crates/emuera-script/src/instruction.rs`）、`Process::run` での `ExecEnv` 引き上げ（`driver.rs`）、単一 `get_label` + 早期スキップ `!node.is_error && node.code.is_debug() && !env.debug_mode` + `exec_non_flow_instruction_at(..., Some(pos))`（`exec.rs`, `exec_ops.rs`）、`HeadlessConsole::set_position` の同値チェックによる不要な `function_name` クリア・コピー回避（`console.rs`）。`flbench.py 4`（`step1.exe` → `step2.exe`）: 中央値 `1.249s → 1.152s`（-7.8%、最小 `1.238s → 1.142s`）。
+- **Step 4（プライベート変数エポックとループ走査）**: `refs.rs` の `Program::generation() == 0` 高速パス、`PrivateSlot::scalar_int`/`scalar_int_mut` + `LoopStates` 逆順走査（`state.rs`）、ゼロクローンの `set_private_var_at`（`invoker.rs`）、単一パスの `advance_loop`（`control.rs`）。`flbench.py 4`（`step2.exe` → `step4.exe`）: 中央値 `1.157s → 1.121s`（-3.1%、最小 `1.154s → 1.110s`）。
+- **Step 5A（`Blue Resort` 文字列・添字高速パス）**: `eval_var_indices` の 0/1/2 特殊化、ゼロアロケーションの `stored_str_at`、スタック `[i64; 4]` 添字バッファ + `find_chara`/`match_array`/`cmatch`/`find_element_regex` の `str_row_fast`、`fill_str` + `fill_var_row` の未確保スキップ（`var_eval.rs`, `character.rs`）、動的添字の `string_order`/`stored_operand`（`eval.rs`）。`blue` 3回（`step4.exe` → `step5a.exe`）: 中央値 `3.221s → 2.427s`（-24.7%、最小 `3.217s → 2.414s`、JSON 一致）；`flbench.py 4`: `1.120s → 1.093s`（-2.4%、最小 `1.115s → 1.091s`）。
+- **Step 5B（Windows での `ci_join` / `ci_path`）**: Windows NTFS での冗長な `exists()`/`read_dir()` 探索を省略（`crates/emuera-core/src/config.rs`、あわせて `not(windows)` 向け親ディレクトリ不在時の短絡）。`blue` 3回（`step5a.exe` → `step5b.exe`）: 中央値 `2.412s → 1.862s`（-22.8%、最小 `2.407s → 1.834s`、JSON 一致）；`loadbench.py 3`: `sin` `csv_load_ms` `99.1 → 94.0`。
+- **Step 6（`GETMILLISECOND`/`GETSECOND` のローカル時刻オフセットキャッシュ）**: `crates/emuera-script/src/methods/system.rs` にロックフリーの1秒単位 `AtomicU64` UTC オフセットキャッシュを導入。`eraFGO K plus` 3回（`step5b.exe` → `step6.exe`）: 実時間 `5.672s → 5.677s`、ビジーウェイトループ内実行ステップ数中央値 `41.49M → 97.82M`（2.36x、`sampler.py` 上の `ZwQuerySystemInformation` 割合 `30.0% → 0.0%`）。
+- **Step 7（ERB 探索と識別子辞書）**: `erb_path_sort_key` + `sort_by_cached_key` + トップレベル `is_dir` 判定（`stream.rs`, `erb_loader/mod.rs`）、`IdentifierDictionary` の `FxHashMap`/`FxHashSet` 化（`ident.rs`）。`loadbench.py 4` `erb_load_ms`（`step6.exe` → `step7.exe`）: `sin` `791.5 → 756.5` (-4.4%)、`megaten` `711.3 → 690.5` (-2.9%)、`ocg` `783.5 → 730.5` (-6.8%)、`tw` `323.3 → 316.5` (-2.1%)、`fl` `145.9 → 132.4` (-9.3%)、`akuma` `159.9 → 158.0` (-1.2%)、`blue` `247.9 → 219.0` (-11.7%)。
+
+### CLI
+
+#### `loadbench.py 5`（`base.exe` (`72915b7`) vs 最終 `emuera-cli.exe`）
+
+| データ | CSV 読み込み 前 → 後 | ERB 読み込み 前 → 後 | 実行 前 → 後 | 読み込み直後 前 → 後 | ピーク 前 → 後 |
+|---|---:|---:|---:|---:|---:|
+| `sin` | 93.4 → 91.9 | 827.1 → 750.4 (-9.3%) | 8.9 → 5.4 | 283.7 → 285.3 | 594.3 → 604.6 |
+| `megaten` | 133.2 → 122.7 | 750.4 → 686.9 (-8.5%) | 1.1 → 1.0 | 258.6 → 256.0 | 495.4 → 500.7 |
+| `ocg` | 22.0 → 20.4 | 802.0 → 736.0 (-8.2%) | 22.4 → 22.2 | 398.2 → 400.9 | 495.2 → 500.9 |
+| `tw` | 55.9 → 50.1 | 336.6 → 316.3 (-6.0%) | 483.0 → 480.4 | 123.9 → 124.4 | 282.0 → 282.5 |
+| `fl` | 30.5 → 27.1 | 147.5 → 133.4 (-9.6%) | 217.8 → 201.1 (-7.7%) | 80.0 → 80.2 | 202.9 → 203.4 |
+| `akuma` | 116.5 → 104.6 | 167.5 → 158.8 (-5.2%) | 92.1 → 88.0 | 85.6 → 85.3 | 220.0 → 220.6 |
+| `blue` | 68.5 → 64.8 | 253.6 → 219.8 (-13.3%) | 0.7 → 0.6 | 111.8 → 113.1 | 159.7 → 161.0 |
+
+単位: ms（読み込み直後・ピークは MiB）。
+
+#### `flbench.py 6`
+
+`$env:FLBENCH_DIR=$env:TEMP` で実行。
+
+| 指標 | 前 | 後 | 差分 |
+|---|---:|---:|---:|
+| 中央値 | 1.212s | 1.033s | -14.8% |
+| 最小 | 1.205s | 1.022s | -15.2% |
+
+JSON 標準出力は一致。`save06.sav` の展開済みペイロード（297,813 バイト）および 16 バイトヘッダは、2 バイトの秒タイムスタンプ（`"18:21:29"` vs `"18:21:31"`）を除き一致。
+
+#### 実セーブ 3 回交互比較
+
+`$env:TEMP`、`base.exe`（`72915b7`）vs 最終版。
+
+| ゲーム | 前 | 後 | 差分 | 最小（前 → 後） | ステップ数 | JSON |
+|---|---:|---:|---:|---:|---:|---|
+| ocg | 1.634s | 1.425s | -12.8% | 1.626s → 1.414s | 3,862,916 | 一致 |
+| blue | 3.236s | 1.769s | -45.3% | 3.205s → 1.766s | 12,796,330 | 一致 |
+| fgo | 5.721s | 5.649s | — | 5.716s → 5.648s | WaitInput | — |
+| akuma | 0.604s | 0.575s | -4.8% | 0.596s → 0.565s | WaitInput | — |
+| insch | 0.230s | 0.213s | -7.4% | 0.226s → 0.213s | 310,889 | 一致 |
+| tw | 1.437s | 1.347s | -6.3% | 1.434s → 1.341s | 991,719 | 一致 |
+| sin | 1.297s | 1.183s | -8.8% | 1.282s → 1.177s | 240,865 | 一致 |
+
+- `fgo`: WaitInput。ビジーウェイトステップ数 `41.71M–41.92M → 93.61M–98.54M`（約 2.3x steps/s スループット）。
+- `akuma`: WaitInput。非決定的なステップ数（`base.exe` 単独でも実行ごとに変動）。
+
+### 試して採用しなかったもの
+
+**Step 3（差し戻し）**: ゼロアロケーション複合代入 `mutate`（`eval_binary_int_op`, `plus_var_int`, 直接 `eval_int`/`set_var_int`）と `eval_env::with_eval_ctx` での単一 `get_label`。3 種のベンチマークすべてで誤差範囲内（中立）だったため差し戻し。
+
+| ベンチ | 前 | 後 | 差分 |
+|---|---:|---:|---:|
+| flbench.py 4 | 1.150s | 1.149s | -0.1% |
+| blue | 3.256s | 3.249s | -0.2% |
+| ocg | 1.635s | 1.641s | +0.4% |
+
+### 注意点
+
+第 2 ラウンド（Round 2）の数値は、セーブフォルダの配置先（`$env:TEMP` の NVMe とリポジトリ側 HDD）が異なるため、第 2 ラウンド以前（`6b2404a`/`72915b7` 以前）の Round 1 の数値と直接比較することはできない。必ず同じ表内の `base.exe`（`72915b7`）列と比較すること。

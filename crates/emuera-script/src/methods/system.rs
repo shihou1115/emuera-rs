@@ -3,9 +3,11 @@ use crate::eval::{eval_int, eval_str};
 use crate::methods::id::BuiltinMethodId;
 use crate::methods::{check_fixed_types, check_min_max, require_arg};
 use crate::value::{EvalContext, Value, ValueType};
-use chrono::{Datelike, Local, NaiveDate, Timelike};
+use chrono::{Datelike, Local, Timelike};
 use emuera_core::{EmueraError, ErbConfigValue, UseLanguage, encode_era_str};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn check_args(
     id: BuiltinMethodId,
@@ -121,8 +123,8 @@ pub fn eval(
                 now.second()
             )))
         }
-        BuiltinMethodId::GetMillisecond => Ok(Value::Int(ticks_since_0001().num_milliseconds())),
-        BuiltinMethodId::GetSecond => Ok(Value::Int(ticks_since_0001().num_seconds())),
+        BuiltinMethodId::GetMillisecond => Ok(Value::Int(ticks_since_0001_ms())),
+        BuiltinMethodId::GetSecond => Ok(Value::Int(ticks_since_0001_ms().div_euclid(1000))),
         BuiltinMethodId::GetConfig => {
             let key = eval_str(args[0].as_ref().unwrap(), ctx)?;
             match ctx.config.get_config_in_erb(ctx.replace, &key) {
@@ -214,13 +216,74 @@ pub fn eval(
     }
 }
 
-fn ticks_since_0001() -> chrono::TimeDelta {
-    let now = Local::now().naive_local();
-    let epoch = NaiveDate::from_ymd_opt(1, 1, 1)
-        .unwrap()
-        .and_hms_opt(0, 0, 0)
-        .unwrap();
-    now.signed_duration_since(epoch)
+const EPOCH_0001_TO_1970_MS: i64 = 62_135_596_800_000;
+const OFFSET_BITS: u32 = 24;
+const SECS_BITS: u32 = 39;
+const OFFSET_MIN: i64 = -(1 << (OFFSET_BITS - 1));
+const OFFSET_MAX: i64 = (1 << (OFFSET_BITS - 1)) - 1;
+const SECS_MIN: i64 = -(1 << (SECS_BITS - 1));
+const SECS_MAX: i64 = (1 << (SECS_BITS - 1)) - 1;
+const OFFSET_MASK: u64 = (1u64 << OFFSET_BITS) - 1;
+const SECS_MASK: u64 = (1u64 << SECS_BITS) - 1;
+const VALID_BIT: u64 = 1u64 << 63;
+
+// Cache local UTC offset per second: bit 63 = valid, bits 62..24 = unix_secs, bits 23..0 = offset_secs.
+static LOCAL_OFFSET_CACHE: AtomicU64 = AtomicU64::new(0);
+
+fn pack_offset_cache(unix_secs: i64, offset_secs: i64) -> Option<u64> {
+    if !(SECS_MIN..=SECS_MAX).contains(&unix_secs) || !(OFFSET_MIN..=OFFSET_MAX).contains(&offset_secs) {
+        return None;
+    }
+    Some(
+        VALID_BIT
+            | (((unix_secs as u64) & SECS_MASK) << OFFSET_BITS)
+            | ((offset_secs as u64) & OFFSET_MASK),
+    )
+}
+
+fn unpack_offset_cache(raw: u64) -> Option<(i64, i64)> {
+    if raw & VALID_BIT == 0 {
+        return None;
+    }
+    let unix_secs = ((raw << 1) as i64) >> (1 + OFFSET_BITS);
+    let offset_secs = ((raw << (64 - OFFSET_BITS)) as i64) >> (64 - OFFSET_BITS);
+    Some((unix_secs, offset_secs))
+}
+
+fn unix_secs_and_millis_at(now: SystemTime) -> (i64, i64) {
+    match now.duration_since(UNIX_EPOCH) {
+        Ok(d) => (
+            i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+            i64::from(d.subsec_millis()),
+        ),
+        Err(e) => {
+            let d = e.duration();
+            let s = i64::try_from(d.as_secs()).unwrap_or(i64::MAX);
+            let ms = i64::from(d.subsec_millis());
+            if ms == 0 {
+                (-s, 0)
+            } else {
+                (-s.saturating_add(1), 1000 - ms)
+            }
+        }
+    }
+}
+
+fn ticks_since_0001_ms() -> i64 {
+    let (unix_secs, subsec_millis) = unix_secs_and_millis_at(SystemTime::now());
+    let offset_secs = match unpack_offset_cache(LOCAL_OFFSET_CACHE.load(Ordering::Relaxed)) {
+        Some((cached_secs, cached_offset)) if cached_secs == unix_secs => cached_offset,
+        _ => {
+            let offset = i64::from(Local::now().offset().local_minus_utc());
+            if let Some(packed) = pack_offset_cache(unix_secs, offset) {
+                LOCAL_OFFSET_CACHE.store(packed, Ordering::Relaxed);
+            }
+            offset
+        }
+    };
+    EPOCH_0001_TO_1970_MS
+        .saturating_add(unix_secs.saturating_add(offset_secs).saturating_mul(1000))
+        .saturating_add(subsec_millis)
 }
 
 fn resolve_text_file_path(
@@ -254,5 +317,58 @@ fn opt_int(
     match args.get(idx).and_then(|a| a.as_ref()) {
         Some(e) => Ok(Some(eval_int(e, ctx)?)),
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+    use std::time::Duration;
+
+    #[test]
+    fn fast_clock_matches_chrono_local_within_second() {
+        let fast_ms = ticks_since_0001_ms();
+        let epoch = NaiveDate::from_ymd_opt(1, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let chrono_ms = Local::now()
+            .naive_local()
+            .signed_duration_since(epoch)
+            .num_milliseconds();
+        assert!(
+            (fast_ms - chrono_ms).abs() < 1000,
+            "fast_ms={fast_ms} chrono_ms={chrono_ms}"
+        );
+    }
+
+    #[test]
+    fn fast_clock_is_monotonic_across_rapid_calls() {
+        let mut prev = ticks_since_0001_ms();
+        for _ in 0..1000 {
+            let cur = ticks_since_0001_ms();
+            assert!(cur >= prev, "clock went backwards: prev={prev} cur={cur}");
+            prev = cur;
+        }
+    }
+
+    #[test]
+    fn offset_cache_bit_pack_round_trips() {
+        for &offset in &[-43_200, -1, 0, 32_400, 50_400] {
+            for &unix_secs in &[-100_000_000, -1, 0, 1, 1_765_555_200, SECS_MIN, SECS_MAX] {
+                let packed = pack_offset_cache(unix_secs, offset).expect("in range");
+                assert_eq!(unpack_offset_cache(packed), Some((unix_secs, offset)));
+            }
+        }
+        assert_eq!(unpack_offset_cache(0), None);
+        assert_eq!(
+            unix_secs_and_millis_at(UNIX_EPOCH - Duration::from_millis(1)),
+            (-1, 999)
+        );
+        assert_eq!(
+            unix_secs_and_millis_at(UNIX_EPOCH - Duration::from_millis(1000)),
+            (-1, 0)
+        );
     }
 }

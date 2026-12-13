@@ -693,44 +693,74 @@ pub fn resolve_game_dir(dir: &Path) -> PathBuf {
 /// names are case-insensitive, so games mix `CSV`/`csv`, `GameBase.csv`/`GAMEBASE.CSV`;
 /// on case-sensitive file systems (Linux) the exact name would not be found.
 pub fn ci_join(dir: &Path, name: &str) -> PathBuf {
-    let direct = dir.join(name);
-    if direct.exists() {
-        return direct;
+    #[cfg(windows)]
+    {
+        // Windows filesystems are case-insensitive; skip `exists()`/`read_dir()` probes on misses.
+        dir.join(name)
     }
-    std::fs::read_dir(dir)
-        .ok()
-        .and_then(|entries| {
-            entries.flatten().find(|entry| entry.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
-        })
-        .map_or(direct, |entry| entry.path())
+    #[cfg(not(windows))]
+    {
+        let direct = dir.join(name);
+        if direct.exists() {
+            return direct;
+        }
+        std::fs::read_dir(dir)
+            .ok()
+            .and_then(|entries| {
+                entries.flatten().find(|entry| entry.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            })
+            .map_or(direct, |entry| entry.path())
+    }
 }
 
 /// `base.join(rel)` with each component resolved by [`ci_join`], so a script's
 /// `csv\\Chara0.csv` finds `CSV/CHARA0.CSV` on a case-sensitive file system.
 pub fn ci_path(base: &Path, rel: &Path) -> PathBuf {
-    // When a path of plain names exists as written, so does each of its prefixes, and every
-    // component would resolve to itself: one existence check instead of one per component.
-    if rel.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
-        // Callers keep the result (every resource image's path): size it once, not by doubling.
-        let mut direct = PathBuf::with_capacity(base.as_os_str().len() + 1 + rel.as_os_str().len());
-        direct.push(base);
-        direct.extend(rel.components().filter(|c| matches!(c, std::path::Component::Normal(_))));
-        if direct.exists() {
-            return direct;
+    #[cfg(windows)]
+    {
+        let mut out = PathBuf::with_capacity(base.as_os_str().len() + 1 + rel.as_os_str().len());
+        out.push(base);
+        for c in rel.components() {
+            match c {
+                std::path::Component::Normal(name) => out.push(name),
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
         }
+        out
     }
-    let mut out = base.to_path_buf();
-    for c in rel.components() {
-        match c {
-            std::path::Component::Normal(name) => match name.to_str() {
-                Some(name) => out = ci_join(&out, name),
-                None => out.push(name),
-            },
-            std::path::Component::CurDir => {}
-            other => out.push(other.as_os_str()),
+    #[cfg(not(windows))]
+    {
+        // When a path of plain names exists as written, so does each of its prefixes, and every
+        // component would resolve to itself: one existence check instead of one per component.
+        if rel.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+            // Callers keep the result (every resource image's path): size it once, not by doubling.
+            let mut direct = PathBuf::with_capacity(base.as_os_str().len() + 1 + rel.as_os_str().len());
+            direct.push(base);
+            direct.extend(rel.components().filter(|c| matches!(c, std::path::Component::Normal(_))));
+            if direct.exists() {
+                return direct;
+            }
         }
+        let mut out = base.to_path_buf();
+        let mut parent_exists = true;
+        for c in rel.components() {
+            match c {
+                std::path::Component::Normal(name) => match name.to_str() {
+                    Some(name) if parent_exists => {
+                        out = ci_join(&out, name);
+                        if !out.exists() {
+                            parent_exists = false;
+                        }
+                    }
+                    _ => out.push(name),
+                },
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
     }
-    out
 }
 
 fn find_ci_file(dir: &Path, target: &str) -> Option<PathBuf> {

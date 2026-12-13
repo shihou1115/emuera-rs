@@ -120,6 +120,11 @@ impl<T> CharacterArrays<T> {
         Some(slot.value.get_or_init(|| self.expand(index)))
     }
 
+    /// Returns a stored slot only if already materialized, without expanding defaults.
+    pub fn get_loaded(&self, index: usize) -> Option<&T> {
+        self.slots.get(index)?.value.get()
+    }
+
     pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
         let shape = self.shape(index);
         let slot = self.slots.get_mut(index)?;

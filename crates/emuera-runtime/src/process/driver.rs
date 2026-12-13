@@ -234,9 +234,43 @@ impl Process {
         }
         let mut steps = 0u64;
         while steps < step_limit {
-            steps += 1;
-            self.total_steps += 1;
-            match self.step()? {
+            let result = if !self.state.script_end() && self.state.pending_input_kind.is_none() {
+                let mut inner_steps = 0u64;
+                let step_outcome = {
+                    let mut env = self.exec_env();
+                    loop {
+                        if steps + inner_steps >= step_limit
+                            || env.state.script_end()
+                            || env.state.pending_input_kind.is_some()
+                        {
+                            break Ok(StepResult::Continue);
+                        }
+                        inner_steps += 1;
+                        match step_env(&mut env) {
+                            Ok(StepResult::Continue) => {
+                                if !env.cbg_events.is_empty() {
+                                    break Ok(StepResult::Continue);
+                                }
+                            }
+                            Ok(other) => break Ok(other),
+                            Err(err) => break Err(err),
+                        }
+                    }
+                };
+                steps += inner_steps;
+                self.total_steps += inner_steps;
+                if !self.cbg_events.is_empty() {
+                    for snapshot in self.cbg_events.drain(..) {
+                        self.console.emit_cbg_changed(snapshot);
+                    }
+                }
+                step_outcome?
+            } else {
+                steps += 1;
+                self.total_steps += 1;
+                self.step()?
+            };
+            match result {
                 StepResult::Continue => {}
                 StepResult::WaitInput(req) => {
                     self.game.contents.compact_idle_graphics();

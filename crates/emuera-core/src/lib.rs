@@ -35,7 +35,7 @@ pub use rename::RenameMap;
 pub use rng::Sfmt19937;
 pub use stream::{
     EraStreamReader, StringStream, compare_erb_paths_hash_priority, discover_files,
-    discover_files_prioritized, split_era_lines,
+    discover_files_prioritized, erb_path_sort_key, split_era_lines,
 };
 
 pub use sound::SoundCommand;

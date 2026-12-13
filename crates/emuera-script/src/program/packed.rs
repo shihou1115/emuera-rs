@@ -12,10 +12,9 @@
 //! argument when the game reduces them on load) can't be rebuilt from text: they are kept as they
 //! are and moved into the decoded lines.
 
-use std::io::Read;
 use std::sync::OnceLock;
 
-use flate2::{Compress, Compression, FlushCompress, Status};
+use zlib_rs::{Deflate, DeflateFlush, Inflate, InflateFlush, Status, compress_bound};
 
 use super::{
     GotoLabelData, InstructionExtra, InstructionNode, InvalidLineData, LazyArg, LineKind, LogicalLine,
@@ -319,7 +318,7 @@ pub(crate) mod serde_body {
 /// Compressor and scratch buffers reused across [`PackedBody::pack`] calls on one thread,
 /// so the packed bytes are the only allocations a packing thread leaves behind.
 pub(crate) struct Packer {
-    compress: Compress,
+    compress: Deflate,
     ir: Vec<u8>,
     nos: Vec<u8>,
     out: Vec<u8>,
@@ -329,7 +328,7 @@ impl Packer {
     pub(crate) fn new() -> Self {
         // Level 3 packs a large variant noticeably faster than the default 6 for a few
         // percent more bytes.
-        Self { compress: Compress::new(Compression::new(3), false), ir: Vec::new(), nos: Vec::new(), out: Vec::new() }
+        Self { compress: Deflate::new(3, false, 15), ir: Vec::new(), nos: Vec::new(), out: Vec::new() }
     }
 }
 
@@ -425,28 +424,39 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn deflate(compress: &mut Compress, input: &[u8], out: &mut Vec<u8>) -> Box<[u8]> {
+fn deflate(compress: &mut Deflate, input: &[u8], out: &mut Vec<u8>) -> Box<[u8]> {
     compress.reset();
-    out.clear();
-    out.reserve(input.len() / 4 + 64);
+    let needed = compress_bound(input.len()).max(64);
+    if out.len() < needed {
+        out.resize(needed, 0);
+    }
     loop {
-        let consumed = usize::try_from(compress.total_in()).expect("deflate input");
-        match compress.compress_vec(&input[consumed..], out, FlushCompress::Finish) {
+        let in_pos = compress.total_in() as usize;
+        let out_pos = compress.total_out() as usize;
+        if out_pos == out.len() {
+            out.resize((out.len() * 2).max(64), 0);
+        }
+        match compress.compress(&input[in_pos..], &mut out[out_pos..], DeflateFlush::Finish) {
             Ok(Status::StreamEnd) => break,
-            Ok(_) => out.reserve(out.capacity().max(64)),
-            Err(e) => panic!("deflate failed: {e}"),
+            Ok(_) => continue,
+            Err(e) => panic!("deflate failed: {e:?}"),
         }
     }
-    Box::from(out.as_slice())
+    let written = compress.total_out() as usize;
+    Box::from(&out[..written])
 }
 
 fn inflate(input: &[u8], len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len);
-    flate2::read::DeflateDecoder::new(input)
-        .read_to_end(&mut out)
-        .expect("inflate packed body");
-    debug_assert_eq!(out.len(), len);
-    out
+    let mut out = vec![0u8; len];
+    let mut inf = Inflate::new(false, 15);
+    match inf.decompress(input, &mut out, InflateFlush::Finish) {
+        Ok(Status::StreamEnd) => {
+            assert_eq!(inf.total_out() as usize, len);
+            out
+        }
+        Ok(status) => panic!("inflate packed body incomplete: {status:?}"),
+        Err(e) => panic!("inflate packed body failed: {e:?}"),
+    }
 }
 
 #[cfg(test)]

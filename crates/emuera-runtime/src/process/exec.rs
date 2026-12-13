@@ -10,15 +10,15 @@ pub(crate) fn step_env(env: &mut ExecEnv<'_>) -> Result<StepResult, EmueraError>
     if env.state.current_frame().is_none() {
         return Ok(StepResult::Continue);
     }
-    let line_id = match env.state.current_line() {
-        Some(l) if l.index < program.get_label(l.label).lines().len() => l,
-        _ => {
-            function_end(env);
-            return Ok(StepResult::Continue);
-        }
+    let Some(line_id) = env.state.current_line() else {
+        function_end(env);
+        return Ok(StepResult::Continue);
     };
     let fl = program.get_label(line_id.label);
-    let line = &fl.lines()[line_id.index];
+    let Some(line) = fl.lines().get(line_id.index) else {
+        function_end(env);
+        return Ok(StepResult::Continue);
+    };
     // 性能: 位置と関数名は複製せず参照で渡す (毎ステップの確保を避ける)。
     let pos = PositionRef::new(fl.position.filename(), line.line_no);
     if let Some(frame) = env.state.current_frame() {
@@ -33,10 +33,16 @@ pub(crate) fn step_env(env: &mut ExecEnv<'_>) -> Result<StepResult, EmueraError>
         } else {
             inv.message.to_string()
         })),
-        LineKind::Instruction(node) => match instruction_arg(env, fl, node, pos) {
-            Ok(arg) => exec_instruction(env, line_id, node, arg, pos),
-            Err(e) => Err(e),
-        },
+        LineKind::Instruction(node) => {
+            if !node.is_error && node.code.is_debug() && !env.debug_mode {
+                shift(env)
+            } else {
+                match instruction_arg(env, fl, node, pos) {
+                    Ok(arg) => exec_instruction(env, line_id, node, arg, pos),
+                    Err(e) => Err(e),
+                }
+            }
+        }
     };
     result.map_err(|e| attach_pos(e, Some(pos)))
 }
@@ -132,12 +138,12 @@ pub(super) fn do_return(env: &mut ExecEnv<'_>, ret: i64) {
     }
 }
 
-pub(super) fn exec_instruction(
-    env: &mut ExecEnv<'_>,
+pub(super) fn exec_instruction<'p>(
+    env: &mut ExecEnv<'p>,
     line_id: LineId,
     node: &InstructionNode,
     arg: &InstructionArg,
-    pos: PositionRef<'_>,
+    pos: PositionRef<'p>,
 ) -> Result<StepResult, EmueraError> {
     use FunctionCode as C;
     if node.is_error {
@@ -761,7 +767,7 @@ pub(super) fn exec_instruction(
         // ---------------- everything else ----------------
         _ => {
             let _ = idx;
-            match exec_ops::exec_non_flow_instruction(env, code, arg)? {
+            match exec_ops::exec_non_flow_instruction_at(env, code, arg, Some(pos))? {
                 StepResult::Continue => shift(env),
                 StepResult::WaitInput(req) => Ok(StepResult::WaitInput(req)),
                 StepResult::Await { ms } => {
