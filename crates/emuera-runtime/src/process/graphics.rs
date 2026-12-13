@@ -28,7 +28,7 @@ pub(super) fn argb(value: i64) -> Result<u32, EmueraError> {
 }
 
 pub(super) fn graphics_size(contents: &ContentStore, id: i32) -> Option<(i32, i32)> {
-    contents.graphics(id)?.bitmap().map(|image| (image.width() as i32, image.height() as i32))
+    contents.graphics(id)?.size().map(|(w, h)| (w as i32, h as i32))
 }
 
 pub(super) fn in_image(x: i32, y: i32, (w, h): (i32, i32)) -> bool {
@@ -366,8 +366,8 @@ pub(super) fn cbg_view(cbg: &CbgState, contents: &ContentStore) -> CbgViewSnapsh
             let size = contents
                 .graphics(id)
                 .filter(|g| g.is_created() && entry.graphics_epoch.is_none_or(|e| g.epoch == e))
-                .and_then(|g| g.bitmap())
-                .map(|b| (b.width() as i32, b.height() as i32));
+                .and_then(|g| g.size())
+                .map(|(w, h)| (w as i32, h as i32));
             (CbgLayerKind::Graphics { id }, size, (0, 0))
         } else {
             let name = entry.sprite.clone().unwrap_or_default();

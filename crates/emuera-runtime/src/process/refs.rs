@@ -329,8 +329,9 @@ pub(super) fn ref_get(
                         let (i, j) = (chk(ix(r, 0), a.d0, name, 2)?, chk(ix(r, 1), a.d1, name, 3)?);
                         a.get(i, j).copied().unwrap_or(0)
                     } else if code.is_array_1d() {
-                        let a = &ch.data_integer_array[s];
-                        a[chk(ix(r, 0), a.len(), name, 2)?]
+                        let (len, value) = ch.data_integer_array.element_1d(s, ix(r, 0) as usize);
+                        chk(ix(r, 0), len, name, 2)?;
+                        value.copied().unwrap_or(0)
                     } else {
                         ch.data_integer[s]
                     })
@@ -361,8 +362,9 @@ pub(super) fn ref_get(
                     let j = chk(ix(r, 1), a.d1, name, 2)?;
                     a.get(i, j).copied().unwrap_or(0)
                 } else if code.is_array_1d() {
-                    let a = &vars.data_integer_array[s];
-                    a[chk(ix(r, 0), a.len(), name, 1)?]
+                    let (len, value) = vars.data_integer_array.element_1d(s, ix(r, 0) as usize);
+                    chk(ix(r, 0), len, name, 1)?;
+                    value.copied().unwrap_or(0)
                 } else {
                     vars.data_integer[s]
                 })
@@ -522,9 +524,9 @@ pub(super) fn ref_set(
                                 (chk(ix(r, 0), a.d0, name, 2)?, chk(ix(r, 1), a.d1, name, 3)?);
                             a.set(i, j, x);
                         } else if code.is_array_1d() {
-                            let a = &mut ch.data_integer_array[s];
-                            let i = chk(ix(r, 0), a.len(), name, 2)?;
-                            a[i] = x;
+                            let a = &mut ch.data_integer_array;
+                            let i = chk(ix(r, 0), a.element_1d(s, 0).0, name, 2)?;
+                            a.set_element_1d(s, i, x);
                         } else {
                             ch.data_integer[s] = x;
                         }
@@ -562,9 +564,9 @@ pub(super) fn ref_set(
                         let j = chk(ix(r, 1), a.d1, name, 2)?;
                         a.set(i, j, x);
                     } else if code.is_array_1d() {
-                        let a = &mut vars.data_integer_array[s];
-                        let i = chk(ix(r, 0), a.len(), name, 1)?;
-                        a[i] = x;
+                        let a = &mut vars.data_integer_array;
+                        let i = chk(ix(r, 0), a.element_1d(s, 0).0, name, 1)?;
+                        a.set_element_1d(s, i, x);
                     } else {
                         vars.data_integer[s] = x;
                     }

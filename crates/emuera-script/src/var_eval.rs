@@ -1125,9 +1125,9 @@ fn set_builtin_int(
             let i2 = check_bound(indices[2], a.d1, name, 3)?;
             a.set(i1, i2, value);
         } else if code.is_array_1d() {
-            let a = &mut ch.data_integer_array[code.slot_index()];
-            let i1 = check_bound(indices[1], a.len(), name, 2)?;
-            a[i1] = value;
+            let a = &mut ch.data_integer_array;
+            let i1 = check_bound(indices[1], a.element_1d(code.slot_index(), 0).0, name, 2)?;
+            a.set_element_1d(code.slot_index(), i1, value);
         } else {
             ch.data_integer[code.slot_index()] = value;
         }
@@ -1146,9 +1146,9 @@ fn set_builtin_int(
         let i1 = check_bound(indices[1], a.d1, name, 2)?;
         a.set(i0, i1, value);
     } else if code.is_array_1d() {
-        let a = &mut vars.data_integer_array[code.slot_index()];
-        let i0 = check_bound(indices[0], a.len(), name, 1)?;
-        a[i0] = value;
+        let a = &mut vars.data_integer_array;
+        let i0 = check_bound(indices[0], a.element_1d(code.slot_index(), 0).0, name, 1)?;
+        a.set_element_1d(code.slot_index(), i0, value);
     } else {
         vars.data_integer[code.slot_index()] = value;
     }

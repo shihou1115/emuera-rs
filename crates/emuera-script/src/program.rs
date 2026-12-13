@@ -640,9 +640,14 @@ impl FunctionLabel {
         }
     }
 
+    /// Whether [`Program::pack_bodies`] packs this body: at least [`packed::MIN_PACK_LINES`] lines.
+    pub(crate) fn is_packable(&self) -> bool {
+        self.packed.is_none() && self.lines.len() >= packed::MIN_PACK_LINES
+    }
+
     /// Packs a body of at least [`packed::MIN_PACK_LINES`] lines (see [`PackedBody`]).
     pub(crate) fn pack_body(&mut self, packer: &mut packed::Packer) {
-        if self.packed.is_some() || self.lines.len() < packed::MIN_PACK_LINES {
+        if !self.is_packable() {
             return;
         }
         let mut lines = std::mem::take(&mut self.lines);

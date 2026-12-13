@@ -1,3 +1,4 @@
+mod canvas;
 mod cbg;
 mod image_ops;
 mod resources;

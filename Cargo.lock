@@ -844,6 +844,7 @@ dependencies = [
  "ab_glyph",
  "emuera-core",
  "image",
+ "rustc-hash",
  "serde",
  "thiserror 2.0.21",
  "ttf-parser",

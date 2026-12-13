@@ -537,3 +537,64 @@ fn image_dir_swapped_for_link_after_load_is_not_followed() {
     assert_eq!(store.render_sprite_png("full", 0), None);
     assert_eq!(store.render_sprite_asset("full", 0), None);
 }
+
+/// A 512x512 picture (1 MiB) whose top half differs per `seed` and whose bottom half is shared.
+fn composed(store: &mut ContentStore, id: i32, seed: u32) {
+    let image = RgbaImage::from_fn(512, 512, |x, y| {
+        if y < 256 { Rgba([seed as u8, x as u8, y as u8, 255]) } else { Rgba([x as u8, 0, 9, (x ^ y) as u8]) }
+    });
+    store.graphics_mut(id).g_create_from_image(image);
+}
+
+#[test]
+fn idle_graphics_are_tiled_and_read_back_unchanged() {
+    let mut store = ContentStore::default();
+    for id in 0..20 {
+        composed(&mut store, id, id as u32);
+    }
+    store.insert_sprite("FACE", Sprite::SpriteG(SpriteG::new(store.graphics(7).unwrap(), Rect::new(0, 0, 512, 512))));
+    store.compact_idle_graphics();
+    let (decoded, _, _) = store.graphics_memory();
+    assert_eq!(decoded, 0, "20 MiB of pictures is over the idle budget");
+    assert!(store.sprite("FACE").unwrap().is_created(&store));
+    assert_eq!(store.graphics(3).unwrap().size(), Some((512, 512)));
+    assert_eq!(store.graphics_memory().0, 0, "existence and size checks do not decode");
+    assert_eq!(store.graphics(3).unwrap().g_get_color(5, 300), 0x0005_0009 | (u32::from(5u8 ^ 44) << 24));
+    assert_eq!(store.graphics(19).unwrap().g_get_color(1, 2), 0xff13_0102);
+    let png = read_png(store.render_sprite_png("FACE", 0).unwrap());
+    assert_eq!(png.get_pixel(4, 3), &Rgba([7, 4, 3, 255]));
+    // Drawing into a tiled picture decodes it; the next idle pass tiles the new pixels.
+    store.graphics_mut(4).g_set_color(0xff01_0203, 0, 0);
+    for id in 0..20 {
+        let _ = store.graphics(id).unwrap().bitmap();
+    }
+    store.compact_idle_graphics();
+    assert_eq!(store.graphics_memory().0, 0);
+    assert_eq!(store.graphics(4).unwrap().g_get_color(0, 0), 0xff01_0203);
+    assert_eq!(store.graphics(4).unwrap().g_get_color(1, 0), 0xff04_0100);
+}
+
+#[test]
+fn small_idle_graphics_stay_decoded() {
+    let mut store = ContentStore::default();
+    composed(&mut store, 0, 1);
+    store.compact_idle_graphics();
+    assert_eq!(store.graphics_memory().0, 512 * 512 * 4);
+}
+
+#[test]
+fn composing_many_pictures_tiles_all_but_the_one_being_drawn() {
+    let mut store = ContentStore::default();
+    for id in 0..100 {
+        composed(&mut store, id, id as u32);
+        store.graphics_mut(id).g_set_color(0xff00_0000 | id as u32, 0, 0);
+        // Checked every 16 writes: at most 8 more pictures than the 64 MiB budget.
+        assert!(store.graphics_memory().0 <= 72 << 20, "decoded pixels stay near the budget");
+    }
+    assert!(store.graphics_memory().1 > 0);
+    for id in 0..100 {
+        let image = store.graphics(id).unwrap();
+        assert_eq!(image.g_get_color(0, 0), 0xff00_0000 | id as u32);
+        assert_eq!(image.g_get_color(511, 511), u32::from_be_bytes([(511u32 ^ 511) as u8, 255, 0, 9]));
+    }
+}

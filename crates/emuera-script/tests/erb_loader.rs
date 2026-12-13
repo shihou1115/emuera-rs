@@ -71,7 +71,8 @@ fn reduce_all() -> ErbLoadOptions {
         debug_mode: false,
         analysis_mode: false,
         force_reduce_all: true,
-        keep_bodies_unpacked: false,
+        // These tests read the parsed arguments, which packing would drop.
+        keep_bodies_unpacked: true,
     }
 }
 

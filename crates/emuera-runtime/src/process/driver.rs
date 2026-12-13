@@ -239,6 +239,7 @@ impl Process {
             match self.step()? {
                 StepResult::Continue => {}
                 StepResult::WaitInput(req) => {
+                    self.game.contents.compact_idle_graphics();
                     self.console.on_wait_input(&req);
                     self.pending = Some(req.clone());
                     return Ok(RunOutcome::WaitInput(req));

@@ -1,4 +1,4 @@
-use crate::constant::{CharacterTemplate, ConstantData};
+use crate::constant::{CharacterTemplate, CompactIndexMap, ConstantData};
 use crate::var_code::{
     COUNT_CHARACTER_INTEGER, COUNT_CHARACTER_INTEGER_ARRAY_2D,
     COUNT_CHARACTER_STRING, COUNT_CHARACTER_STRING_ARRAY_2D,
@@ -170,6 +170,9 @@ impl<T: Default + Clone> CharacterArrays<Vec<T>> {
     }
 }
 
+/// Rows at least this long keep only their stored values while those end in the first half.
+const COMPACT_ROW_LEN: usize = 512;
+
 impl CharacterArrays<Vec<i64>> {
     /// Keep at most half a large row after loading. The shape still defines the
     /// length visible to ERB, and full-slice operations restore all trailing zeros.
@@ -177,7 +180,7 @@ impl CharacterArrays<Vec<i64>> {
         for (slot, shape) in self.slots.iter_mut().zip(self.shapes.iter()) {
             let ArrayShape::Int1D(len) = *shape else { continue };
             let Some(row) = slot.value.get() else { continue };
-            if len < 512 || row.len() != len {
+            if len < COMPACT_ROW_LEN || row.len() != len {
                 continue;
             }
             let used = row.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
@@ -186,6 +189,36 @@ impl CharacterArrays<Vec<i64>> {
                 slot.value.take();
             }
         }
+    }
+
+    /// Stores one element of a one-dimensional row (`index` within its length). A long row
+    /// that is not allocated grows only its stored prefix while the element is in its first
+    /// half, like a row compacted by [`Self::compact_zero_tails`]: games such as eraOCG set a
+    /// few `CFLAG`s of 10000 on each of 1600 characters.
+    pub fn set_element_1d(&mut self, slot: usize, index: usize, value: i64) {
+        let shape = self.shape(slot);
+        let row = &mut self.slots[slot];
+        if row.value.get().is_none()
+            && let ArrayShape::Int1D(len) = shape
+            && len >= COMPACT_ROW_LEN
+            && index < len / 2
+        {
+            match &mut row.prefix {
+                Some(prefix) if index < prefix.len() => prefix[index] = value,
+                _ if value == 0 => {}
+                Some(prefix) => {
+                    prefix.resize(index + 1, 0);
+                    prefix[index] = value;
+                }
+                None => {
+                    let mut prefix = vec![0; index + 1];
+                    prefix[index] = value;
+                    row.prefix = Some(Box::new(prefix));
+                }
+            }
+            return;
+        }
+        row.materialize_mut(shape, self.allocate)[index] = value;
     }
 
     /// The initialized part and logical length for binary encoding.
@@ -284,7 +317,9 @@ impl<T: PartialEq> PartialEq for CharacterArrays<T> {
                 (Some(a), Some(b)) => a == b,
                 (Some(a), None) => *a == other.expand(index),
                 (None, Some(b)) => self.expand(index) == *b,
-                (None, None) => self.shape(index) == other.shape(index) && a.prefix == b.prefix,
+                // Written prefixes may end in different runs of zeros.
+                (None, None) => self.shape(index) == other.shape(index)
+                    && (a.prefix == b.prefix || self.expand(index) == other.expand(index)),
             }
         })
     }
@@ -465,60 +500,35 @@ impl CharacterData {
         ch.data_string[VariableCode::NICKNAME.slot_index()] = tmpl.nickname.as_deref().map(str::to_owned);
         ch.data_string[VariableCode::MASTERNAME.slot_index()] = tmpl.mastername.as_deref().map(str::to_owned);
 
-        for (k, &v) in tmpl.maxbase.iter() {
-            if let Some(slot) = ch.data_integer_array[VariableCode::MAXBASE.slot_index()].get_mut(k) {
-                *slot = v;
-            }
-            if let Some(slot) = ch.data_integer_array[VariableCode::BASE.slot_index()].get_mut(k) {
-                *slot = v;
-            }
-        }
-        for (k, &v) in tmpl.mark.iter() {
-            if let Some(slot) = ch.data_integer_array[VariableCode::MARK.slot_index()].get_mut(k) {
-                *slot = v;
+        // Element writes leave long rows (CFLAG) unallocated past their last CSV value.
+        fn set(ints: &mut CharacterArrays<Vec<i64>>, code: VariableCode, values: &CompactIndexMap<i64>) {
+            let slot = code.slot_index();
+            let len = ints.element_1d(slot, 0).0;
+            for (k, &v) in values.iter().filter(|(k, _)| *k < len) {
+                ints.set_element_1d(slot, k, v);
             }
         }
-        for (k, &v) in tmpl.exp.iter() {
-            if let Some(slot) = ch.data_integer_array[VariableCode::EXP.slot_index()].get_mut(k) {
-                *slot = v;
-            }
-        }
-        for (k, &v) in tmpl.abl.iter() {
-            if let Some(slot) = ch.data_integer_array[VariableCode::ABL.slot_index()].get_mut(k) {
-                *slot = v;
-            }
-        }
-        for (k, &v) in tmpl.talent.iter() {
-            if let Some(slot) = ch.data_integer_array[VariableCode::TALENT.slot_index()].get_mut(k) {
-                *slot = v;
-            }
-        }
-
-        if replace.relation_def != 0 || !tmpl.relation.is_empty() {
-            let rel_arr = &mut ch.data_integer_array[VariableCode::RELATION.slot_index()];
+        let ints = &mut ch.data_integer_array;
+        set(ints, VariableCode::MAXBASE, &tmpl.maxbase);
+        set(ints, VariableCode::BASE, &tmpl.maxbase);
+        set(ints, VariableCode::MARK, &tmpl.mark);
+        set(ints, VariableCode::EXP, &tmpl.exp);
+        set(ints, VariableCode::ABL, &tmpl.abl);
+        set(ints, VariableCode::TALENT, &tmpl.talent);
+        if replace.relation_def != 0 {
+            let rel_arr = &mut ints[VariableCode::RELATION.slot_index()];
             rel_arr.fill(replace.relation_def);
             for (k, &v) in tmpl.relation.iter() {
                 if let Some(slot) = rel_arr.get_mut(k) {
                     *slot = v;
                 }
             }
+        } else {
+            set(ints, VariableCode::RELATION, &tmpl.relation);
         }
-
-        for (k, &v) in tmpl.cflag.iter() {
-            if let Some(slot) = ch.data_integer_array[VariableCode::CFLAG.slot_index()].get_mut(k) {
-                *slot = v;
-            }
-        }
-        for (k, &v) in tmpl.equip.iter() {
-            if let Some(slot) = ch.data_integer_array[VariableCode::EQUIP.slot_index()].get_mut(k) {
-                *slot = v;
-            }
-        }
-        for (k, &v) in tmpl.juel.iter() {
-            if let Some(slot) = ch.data_integer_array[VariableCode::JUEL.slot_index()].get_mut(k) {
-                *slot = v;
-            }
-        }
+        set(ints, VariableCode::CFLAG, &tmpl.cflag);
+        set(ints, VariableCode::EQUIP, &tmpl.equip);
+        set(ints, VariableCode::JUEL, &tmpl.juel);
         for (k, v) in tmpl.cstr.iter() {
             if let Some(slot) = ch.data_string_array[VariableCode::CSTR.slot_index()].get_mut(k) {
                 *slot = Some(v.as_ref().to_owned());
@@ -614,6 +624,35 @@ mod tests {
         rows[0][800] = 0;
         assert_eq!(rows.element_1d(0, 800).1, Some(&0));
         assert_ne!(rows, changed);
+    }
+
+    #[test]
+    fn element_writes_keep_long_rows_as_prefixes() {
+        let mut rows = CharacterArrays::<Vec<i64>>::default_1d(&[10000, 100, 10000]);
+        rows.set_element_1d(0, 0, 0);
+        assert_eq!(rows.unallocated_len_1d(0), Some(10000), "storing a default allocates nothing");
+        rows.set_element_1d(0, 300, 7);
+        rows.set_element_1d(0, 12, -1);
+        rows.set_element_1d(0, 4000, 0);
+        assert_eq!(rows.compact_prefix(0).map(|(prefix, len)| (prefix.len(), len)), Some((301, 10000)));
+        assert_eq!(rows.element_1d(0, 300), (10000, Some(&7)));
+        assert_eq!(rows.element_1d(0, 12), (10000, Some(&-1)));
+        assert_eq!(rows.element_1d(0, 9999), (10000, None));
+        // Short rows and the second half of long rows are allocated as before.
+        rows.set_element_1d(1, 3, 5);
+        assert!(rows.compact_prefix(1).is_none() && rows.unallocated_len_1d(1).is_none());
+        rows.set_element_1d(0, 5000, 2);
+        assert!(rows.compact_prefix(0).is_none());
+        assert_eq!((rows[0][300], rows[0][12], rows[0][5000], rows[0].len()), (7, -1, 2, 10000));
+        // Prefixes that differ only in trailing zeros hold the same row.
+        let mut a = CharacterArrays::<Vec<i64>>::default_1d(&[10000, 100, 10000]);
+        let mut b = a.clone();
+        a.set_element_1d(2, 40, 1);
+        a.set_element_1d(2, 40, 0);
+        b.set_element_1d(2, 3, 0);
+        assert_eq!(a, b);
+        b.set_element_1d(2, 40, 1);
+        assert_ne!(a, b);
     }
 
     #[test]

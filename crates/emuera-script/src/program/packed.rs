@@ -565,6 +565,28 @@ PRINTFORML {ARG} %ARGS%
     }
 
     #[test]
+    fn reduced_arguments_of_packed_bodies_are_built_again_from_their_text() {
+        let program = load(ErbLoadOptions { force_reduce_all: true, ..Default::default() });
+        let instructions = |label: &FunctionLabel| {
+            let buf = label.raw_arg_buf().to_owned();
+            label
+                .lines()
+                .iter()
+                .filter_map(LogicalLine::as_instruction)
+                .map(|n| (n.code, n.arg.get().cloned(), n.raw_arg(&buf).to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let main = instructions(&program.labels[0]);
+        let rebuilt = main.iter().filter(|(code, _, raw)| !code.is_link_checked() && !raw.is_empty());
+        assert!(rebuilt.clone().count() > 10);
+        assert!(rebuilt.clone().all(|(_, arg, _)| arg.is_none()), "parsed only to report errors at load");
+        assert!(main.iter().any(|(code, arg, _)| *code == FunctionCode::CALL && arg.is_some()), "linked");
+        // A body too short to pack keeps its arguments parsed, as before.
+        let sub = instructions(&program.labels[1]);
+        assert!(sub.iter().all(|(_, arg, raw)| arg.is_some() && raw.is_empty()), "{sub:?}");
+    }
+
+    #[test]
     fn packed_bodies_compare_without_line_numbers() {
         let pack = |shift: i32| {
             let mut program = load(ErbLoadOptions { keep_bodies_unpacked: true, ..Default::default() });

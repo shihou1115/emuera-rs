@@ -3,7 +3,7 @@ use std::{io::Cursor, path::Path};
 use emuera_core::EmueraError;
 use image::{ImageFormat, Rgba, RgbaImage};
 
-use crate::{ContentStore, MAX_IMAGE_SIZE, Rect, Sprite};
+use crate::{ContentStore, MAX_IMAGE_SIZE, Rect, Sprite, canvas::{Canvas, TileStore}};
 
 pub type ColorMatrix = [[f32; 5]; 5];
 
@@ -18,7 +18,7 @@ pub struct GraphicsImage {
     pub font_style: i32,
     /// EM+EE GDASHSTYLE (dash style, dash cap).
     pub dash: (i32, i32),
-    pub(crate) canvas: RgbaImage,
+    pub(crate) canvas: Canvas,
     created: bool,
 }
 
@@ -36,7 +36,7 @@ impl GraphicsImage {
             font: None,
             font_style: 0,
             dash: (0, 0),
-            canvas: RgbaImage::new(0, 0),
+            canvas: Canvas::new(RgbaImage::new(0, 0)),
             created: false,
         }
     }
@@ -47,11 +47,24 @@ impl GraphicsImage {
 
     /// Mutable pixels of a created image (EM+EE drawing primitives).
     pub fn bitmap_mut(&mut self) -> Option<&mut RgbaImage> {
-        self.created.then_some(&mut self.canvas)
+        self.created.then(|| self.canvas.get_mut())
     }
 
     pub fn bitmap(&self) -> Option<&RgbaImage> {
-        self.created.then_some(&self.canvas)
+        self.created.then(|| self.canvas.get())
+    }
+
+    /// `(width, height)` of a created image, without decoding pixels kept as tiles.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.created.then(|| self.canvas.dimensions())
+    }
+
+    pub(crate) fn decoded_bytes(&self) -> usize {
+        self.canvas.decoded_bytes()
+    }
+
+    pub(crate) fn compact(&mut self, tiles: &mut TileStore) {
+        self.canvas.compact(tiles);
     }
 
     pub fn g_create(&mut self, w: i32, h: i32) -> Result<(), EmueraError> {
@@ -65,7 +78,7 @@ impl GraphicsImage {
     pub fn g_create_from_image(&mut self, canvas: RgbaImage) {
         self.g_dispose();
         self.created = canvas.width() > 0 && canvas.height() > 0;
-        self.canvas = canvas;
+        self.canvas = Canvas::new(canvas);
     }
 
     pub fn g_dispose(&mut self) {
@@ -73,29 +86,30 @@ impl GraphicsImage {
     }
 
     pub fn g_clear(&mut self, argb: u32) {
-        for pixel in self.canvas.pixels_mut() {
+        for pixel in self.canvas.get_mut().pixels_mut() {
             *pixel = from_argb(argb);
         }
     }
 
     pub fn g_set_color(&mut self, argb: u32, x: i32, y: i32) {
-        if let Some(pixel) = self.canvas.get_pixel_mut_checked(x as u32, y as u32) {
+        if let Some(pixel) = self.canvas.get_mut().get_pixel_mut_checked(x as u32, y as u32) {
             *pixel = from_argb(argb);
         }
     }
 
     pub fn g_get_color(&self, x: i32, y: i32) -> u32 {
-        get_color(&self.canvas, i64::from(x), i64::from(y))
+        get_color(self.canvas.get(), i64::from(x), i64::from(y))
     }
 
     pub fn g_fill_rectangle(&mut self, rect: Rect, default_bg_argb: u32) {
-        let Some(rect) = rect.intersection(image_rect(&self.canvas)) else {
+        let Some(rect) = rect.intersection(dimensions_rect(self.canvas.dimensions())) else {
             return;
         };
         let source = from_argb(self.brush.unwrap_or(default_bg_argb)).0.map(unit);
+        let canvas = self.canvas.get_mut();
         for y in rect.y..rect.y + rect.h {
             for x in rect.x..rect.x + rect.w {
-                src_over(self.canvas.get_pixel_mut(x as u32, y as u32), source);
+                src_over(canvas.get_pixel_mut(x as u32, y as u32), source);
             }
         }
     }
@@ -107,7 +121,7 @@ impl GraphicsImage {
     }
 
     pub fn g_draw_self(&mut self, dest: Rect, source: Rect, cm: Option<&ColorMatrix>) {
-        let bitmap = self.canvas.clone();
+        let bitmap = self.canvas.get().clone();
         self.draw(&bitmap, dest, source, cm);
     }
 
@@ -125,15 +139,16 @@ impl GraphicsImage {
     }
 
     pub fn g_draw_g_with_mask(&mut self, src: &Self, mask: &Self, dest_x: i32, dest_y: i32) {
-        self.draw_mask(&src.canvas, &mask.canvas, dest_x, dest_y);
+        self.draw_mask(src.canvas.get(), mask.canvas.get(), dest_x, dest_y);
     }
 
     pub(crate) fn draw_mask(&mut self, src: &RgbaImage, mask: &RgbaImage, x: i32, y: i32) {
         let bounds = Rect::new(x, y, src.width().min(mask.width()) as i32,
             src.height().min(mask.height()) as i32);
-        let Some(area) = bounds.intersection(image_rect(&self.canvas)) else {
+        let Some(area) = bounds.intersection(dimensions_rect(self.canvas.dimensions())) else {
             return;
         };
+        let canvas = self.canvas.get_mut();
         for dy in area.y..area.y + area.h {
             for dx in area.x..area.x + area.w {
                 let sx = (i64::from(dx) - i64::from(x)) as u32;
@@ -144,7 +159,7 @@ impl GraphicsImage {
                 }
                 let m = u32::from(blue) + 1;
                 let src = src.get_pixel(sx, sy);
-                let dest = self.canvas.get_pixel_mut(dx as u32, dy as u32);
+                let dest = canvas.get_pixel_mut(dx as u32, dy as u32);
                 for channel in 0..4 {
                     dest[channel] = ((u32::from(src[channel]) * m
                         + u32::from(dest[channel]) * (256 - m)) >> 8) as u8;
@@ -154,12 +169,13 @@ impl GraphicsImage {
     }
 
     pub fn g_save_png(&self, path: impl AsRef<Path>) -> image::ImageResult<()> {
-        self.canvas.save_with_format(path, ImageFormat::Png)
+        self.canvas.get().save_with_format(path, ImageFormat::Png)
     }
 
     pub(crate) fn draw(&mut self, bitmap: &RgbaImage, dest: Rect, source: Rect, cm: Option<&ColorMatrix>) {
-        let Some(x_axis) = DrawAxis::new(dest.x, dest.w, source.x, source.w, self.canvas.width(), bitmap.width()) else { return };
-        let Some(y_axis) = DrawAxis::new(dest.y, dest.h, source.y, source.h, self.canvas.height(), bitmap.height()) else { return };
+        let (width, height) = self.canvas.dimensions();
+        let Some(x_axis) = DrawAxis::new(dest.x, dest.w, source.x, source.w, width, bitmap.width()) else { return };
+        let Some(y_axis) = DrawAxis::new(dest.y, dest.h, source.y, source.h, height, bitmap.height()) else { return };
         if dest.w == source.w && dest.h == source.h {
             self.draw_unscaled(bitmap, &x_axis, &y_axis, cm);
         } else {
@@ -169,6 +185,7 @@ impl GraphicsImage {
 
     /// Bicubic resampling with premultiplied alpha (GDI+ `HighQualityBicubic`).
     fn draw_resampled(&mut self, bitmap: &RgbaImage, x_axis: &DrawAxis, y_axis: &DrawAxis, cm: Option<&ColorMatrix>) {
+        let canvas = self.canvas.get_mut();
         for y in y_axis.start..y_axis.end {
             let Some(ys) = y_axis.sample(y) else { continue };
             for x in x_axis.start..x_axis.end {
@@ -196,7 +213,7 @@ impl GraphicsImage {
                 } else {
                     [0.0; 4]
                 };
-                src_over(self.canvas.get_pixel_mut(x, y), rgba);
+                src_over(canvas.get_pixel_mut(x, y), rgba);
             }
         }
     }
@@ -206,6 +223,7 @@ impl GraphicsImage {
     /// tap gives the same bytes 16x faster. Opaque pixels without a colour matrix are copied
     /// as is (`byte(unit(b)) == b`) and fully transparent ones change nothing.
     fn draw_unscaled(&mut self, bitmap: &RgbaImage, x_axis: &DrawAxis, y_axis: &DrawAxis, cm: Option<&ColorMatrix>) {
+        let canvas = self.canvas.get_mut();
         for y in y_axis.start..y_axis.end {
             let Some(sy) = y_axis.unscaled_source(y) else { continue };
             for x in x_axis.start..x_axis.end {
@@ -215,7 +233,7 @@ impl GraphicsImage {
                     match pixel[3] {
                         0 => continue,
                         255 => {
-                            *self.canvas.get_pixel_mut(x, y) = pixel;
+                            *canvas.get_pixel_mut(x, y) = pixel;
                             continue;
                         }
                         _ => {}
@@ -234,7 +252,7 @@ impl GraphicsImage {
                 } else {
                     [0.0; 4]
                 };
-                src_over(self.canvas.get_pixel_mut(x, y), rgba);
+                src_over(canvas.get_pixel_mut(x, y), rgba);
             }
         }
     }
@@ -354,8 +372,8 @@ pub(crate) fn get_color(bitmap: &RgbaImage, x: i64, y: i64) -> u32 {
     })
 }
 
-pub(crate) fn image_rect(bitmap: &RgbaImage) -> Rect {
-    Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32)
+fn dimensions_rect((width, height): (u32, u32)) -> Rect {
+    Rect::new(0, 0, width as i32, height as i32)
 }
 
 pub fn load_image_from_path(path: impl AsRef<Path>) -> image::ImageResult<RgbaImage> {

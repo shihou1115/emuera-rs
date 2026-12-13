@@ -3,9 +3,16 @@ use std::{cell::Cell, collections::{HashMap, VecDeque, hash_map::Entry}, fs, ops
 use emuera_core::{Config, DiagnosticSink, EmueraError, ScriptPosition, WarningLevel, decode_era_bytes};
 use image::RgbaImage;
 
-use crate::{ColorMatrix, GraphicsImage, MAX_IMAGE_SIZE, Rect, image_ops::{get_color, load_image_from_path, png}};
+use crate::{ColorMatrix, GraphicsImage, MAX_IMAGE_SIZE, Rect, canvas::TileStore, image_ops::{get_color, load_image_from_path, png}};
 
 const DEFAULT_IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Decoded graphics pixels allowed before scripts that draw are interrupted to tile them.
+const DECODED_GRAPHICS_BYTES: usize = 64 * 1024 * 1024;
+/// Decoded graphics pixels kept while the script waits for input, so a canvas redrawn every
+/// frame of a `TINPUT` animation is not tiled and decoded again each time.
+const IDLE_DECODED_GRAPHICS_BYTES: usize = 16 * 1024 * 1024;
+/// Graphics writes between checks of [`DECODED_GRAPHICS_BYTES`].
+const GRAPHICS_WRITES_PER_CHECK: u32 = 16;
 
 #[derive(Debug, Clone)]
 pub struct ConstImage {
@@ -144,10 +151,10 @@ pub struct SpriteG {
 
 impl SpriteG {
     pub fn new(graphics: &GraphicsImage, src_rect: Rect) -> Self {
-        let (max_w, max_h) = graphics.bitmap().map_or((MAX_IMAGE_SIZE, MAX_IMAGE_SIZE), |b| {
+        let (max_w, max_h) = graphics.size().map_or((MAX_IMAGE_SIZE, MAX_IMAGE_SIZE), |(w, h)| {
             (
-                i32::try_from(b.width()).unwrap_or(MAX_IMAGE_SIZE).max(MAX_IMAGE_SIZE),
-                i32::try_from(b.height()).unwrap_or(MAX_IMAGE_SIZE).max(MAX_IMAGE_SIZE),
+                i32::try_from(w).unwrap_or(MAX_IMAGE_SIZE).max(MAX_IMAGE_SIZE),
+                i32::try_from(h).unwrap_or(MAX_IMAGE_SIZE).max(MAX_IMAGE_SIZE),
             )
         });
         Self {
@@ -167,7 +174,8 @@ impl SpriteG {
     }
 
     pub fn is_created(&self, content: &ContentStore) -> bool {
-        self.source().bitmap(content).is_some()
+        content.graphics.get(&self.graphics_id)
+            .is_some_and(|image| image.epoch == self.graphics_epoch && image.is_created())
     }
 }
 
@@ -376,6 +384,9 @@ pub struct ContentStore {
     sprites: HashMap<String, Sprite>,
     encoded: SpriteCache,
     graphics: HashMap<i32, GraphicsImage>,
+    /// Tiles of the graphics that are not being drawn to (see `canvas`).
+    tiles: TileStore,
+    graphics_writes: u32,
     graphics_epoch: u64,
     asset_revision: u64,
     /// Fonts for GDRAWTEXT / GGETTEXTSIZE (game `font/` folder, then system fonts).
@@ -456,8 +467,53 @@ impl ContentStore {
     }
 
     pub fn graphics_mut(&mut self, id: i32) -> &mut GraphicsImage {
-        self.bump_revision();
+        self.note_graphics_write(id);
         self.graphics.entry(id).or_insert_with(|| GraphicsImage::with_epoch(id, self.graphics_epoch))
+    }
+
+    /// Scripts composing hundreds of pictures before their first input would otherwise hold all
+    /// of them decoded at once; past the budget, everything but the image written is tiled.
+    fn note_graphics_write(&mut self, id: i32) {
+        self.bump_revision();
+        self.graphics_writes += 1;
+        if self.graphics_writes >= GRAPHICS_WRITES_PER_CHECK {
+            self.graphics_writes = 0;
+            if self.decoded_graphics_bytes() > DECODED_GRAPHICS_BYTES {
+                self.compact_graphics_except(Some(id));
+            }
+        }
+    }
+
+    /// Call when the script stops for input: past a small budget, keeps the pixels of every
+    /// graphics image as shared tiles until they are used again. Only how they are held changes.
+    pub fn compact_idle_graphics(&mut self) {
+        if self.decoded_graphics_bytes() > IDLE_DECODED_GRAPHICS_BYTES {
+            self.compact_graphics_except(None);
+            // The freed pixels are not needed until the next input: give the pages back now.
+            emuera_core::reclaim_memory();
+        }
+    }
+
+    fn decoded_graphics_bytes(&self) -> usize {
+        self.graphics.values().map(GraphicsImage::decoded_bytes).sum()
+    }
+
+    fn compact_graphics_except(&mut self, keep: Option<i32>) {
+        for (id, image) in &mut self.graphics {
+            if Some(*id) != keep {
+                image.compact(&mut self.tiles);
+            }
+        }
+        self.tiles.prune();
+        self.graphics_writes = 0;
+    }
+
+    /// Bytes of graphics pixels currently decoded, how many tiles hold the rest, and the bytes
+    /// all the created images would take decoded.
+    #[doc(hidden)]
+    pub fn graphics_memory(&self) -> (usize, usize, usize) {
+        let pixels = self.graphics.values().filter_map(GraphicsImage::size).map(|(w, h)| w as usize * h as usize * 4);
+        (self.decoded_graphics_bytes(), self.tiles.len(), pixels.sum())
     }
 
     pub fn sprite(&self, name: &str) -> Option<&Sprite> {
@@ -535,7 +591,7 @@ impl ContentStore {
     }
 
     pub fn draw_graphics(&mut self, dest_id: i32, src_id: i32, dest: Rect, src: Rect, cm: Option<&ColorMatrix>) {
-        self.bump_revision();
+        self.note_graphics_write(dest_id);
         if dest_id == src_id {
             if let Some(image) = self.graphics.get_mut(&dest_id) {
                 image.g_draw_self(dest, src, cm);
@@ -546,10 +602,10 @@ impl ContentStore {
     }
 
     pub fn draw_graphics_with_mask(&mut self, dest_id: i32, src_id: i32, mask_id: i32, x: i32, y: i32) {
-        self.bump_revision();
+        self.note_graphics_write(dest_id);
         // Removing the target gives independent access to the other inputs.
         let Some(mut target) = self.graphics.remove(&dest_id) else { return };
-        let original = (dest_id == src_id || dest_id == mask_id).then(|| target.canvas.clone());
+        let original = (dest_id == src_id || dest_id == mask_id).then(|| target.canvas.get().clone());
         let bitmap = |id| {
             if id == dest_id { original.as_ref() } else { self.graphics.get(&id)?.bitmap() }
         };
@@ -560,7 +616,7 @@ impl ContentStore {
     }
 
     pub fn draw_sprite(&mut self, dest_id: i32, name: &str, dest: Rect, cm: Option<&ColorMatrix>, now_ms: u64) {
-        self.bump_revision();
+        self.note_graphics_write(dest_id);
         // Take the target out so the source bitmap can be borrowed instead of cloned (a sheet
         // image is often megabytes and games draw dozens of sprites per screen).
         let Some(mut target) = self.graphics.remove(&dest_id) else { return };
@@ -655,7 +711,7 @@ impl ContentStore {
             None if matches!(sprite, Sprite::SpriteF(_)) => return None,
             None => {}
         }
-        png(&target.canvas)
+        png(target.canvas.get())
     }
 
     /// Encodes the current bitmap of a created graphics slot.
@@ -676,6 +732,7 @@ impl ContentStore {
         self.graphics_epoch = self.graphics.values().map(|image| image.epoch)
             .fold(self.graphics_epoch, u64::max) + 1;
         self.graphics.clear();
+        self.tiles.prune();
     }
 
     pub fn load_contents(&mut self, game_dir: impl AsRef<Path>, config: &Config, diag: &mut DiagnosticSink) -> Result<(), EmueraError> {

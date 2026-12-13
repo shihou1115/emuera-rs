@@ -584,6 +584,28 @@ impl FunctionCode {
         lookup_instruction(name_upper)
     }
 
+    /// Arguments resolved against other labels when the program is linked (they cannot be
+    /// rebuilt from their text afterwards).
+    pub(crate) fn is_link_checked(self) -> bool {
+        matches!(
+            self,
+            Self::GOTO
+                | Self::TRYGOTO
+                | Self::TRYCGOTO
+                | Self::RETURNF
+                | Self::CALLEVENT
+                | Self::CALL
+                | Self::JUMP
+                | Self::TRYCALL
+                | Self::TRYJUMP
+                | Self::TRYCCALL
+                | Self::TRYCJUMP
+                | Self::CALLF
+                | Self::TRYCALLF
+                | Self::FUNC
+        )
+    }
+
     /// Declaration index, the inverse of [`Self::from_index`].
     pub(crate) fn index(self) -> u16 {
         self as u16

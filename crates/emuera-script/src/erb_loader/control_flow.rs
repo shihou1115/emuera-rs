@@ -4,7 +4,6 @@ use crate::instruction::{FunctionCode, match_close_name};
 use crate::program::{FunctionLabel, LabelId, LineKind, Program};
 use emuera_core::{Config, DiagnosticSink, DisplayWarningFlag, ScriptPosition, WarningLevel};
 use crate::ident::IdentifierDictionary;
-use super::pass3::is_link_checked_code;
 
 #[derive(Debug)]
 struct NestFrame {
@@ -534,7 +533,7 @@ pub(super) fn set_jump_to_label(
             };
             // Only these codes are linked below; skip the rest before cloning their argument
             // (IF/ENDIF/CASE... make up most lines of a large variant).
-            if node.is_error || !is_link_checked_code(node.code) {
+            if node.is_error || !node.code.is_link_checked() {
                 continue;
             }
             (fl.line_position(line_idx), node.code, node.arg.get().cloned())
