@@ -10,6 +10,7 @@ pub mod parallel;
 pub mod rename;
 pub mod rng;
 pub mod stream;
+mod text;
 
 pub use color::lookup_named_color;
 pub use config::{
@@ -38,3 +39,4 @@ pub use stream::{
 };
 
 pub use sound::SoundCommand;
+pub use text::same_name;

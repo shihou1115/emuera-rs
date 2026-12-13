@@ -486,6 +486,29 @@ pub fn convert_call_args(
     func_name: &str,
     config: &Config,
 ) -> Result<ConvertedCallArgs, EmueraError> {
+    Ok(call_arg_bindings(params, raw_args, func_name, config)?.bind_cloned(raw_args))
+}
+
+/// How each formal parameter of a call is bound, as checked by [`call_arg_bindings`].
+#[derive(Debug)]
+pub struct CallArgBindings(Vec<Binding>);
+
+#[derive(Debug)]
+enum Binding {
+    RefVar,
+    Expr,
+    AutoToStr,
+    Default(CallArgValue),
+}
+
+/// Checks `CALL`/`JUMP`/`TRY*` arguments against `params` without copying them; see
+/// [`convert_call_args`].
+pub fn call_arg_bindings(
+    params: &[FunctionParam],
+    raw_args: &[Option<Expr>],
+    func_name: &str,
+    config: &Config,
+) -> Result<CallArgBindings, EmueraError> {
     if raw_args.len() > params.len() {
         if params.is_empty() {
             return Err(EmueraError::code(format!(
@@ -500,10 +523,10 @@ pub fn convert_call_args(
         )));
     }
 
-    let mut values = Vec::with_capacity(params.len());
+    let mut bindings = Vec::with_capacity(params.len());
     for (idx, param) in params.iter().enumerate() {
         let arg_opt = raw_args.get(idx).and_then(|a| a.as_ref());
-        let val = match arg_opt {
+        let binding = match arg_opt {
             Some(arg_expr) => {
                 if param.is_ref {
                     let Expr::Var(arg_var) = arg_expr else {
@@ -518,14 +541,14 @@ pub fn convert_call_args(
                         param.ref_is_chara,
                         arg_var,
                     )?;
-                    CallArgValue::RefVar(arg_var.clone())
+                    Binding::RefVar
                 } else if arg_expr.value_type() == param.value_type() {
-                    CallArgValue::Expr(arg_expr.clone())
+                    Binding::Expr
                 } else if config.compati_func_arg_auto_convert
                     && param.value_type() == ValueType::Str
                     && arg_expr.value_type() == ValueType::Int
                 {
-                    CallArgValue::AutoToStr(arg_expr.clone())
+                    Binding::AutoToStr
                 } else {
                     return Err(EmueraError::code(format!(
                         "関数@{func_name}の第{}引数の型が一致しません",
@@ -535,15 +558,15 @@ pub fn convert_call_args(
             }
             None => {
                 if let Some(def) = &param.default_val {
-                    match def {
+                    Binding::Default(match def {
                         Value::Int(i) => CallArgValue::DefaultInt(*i),
                         Value::Str(s) => CallArgValue::DefaultStr(s.as_str().into()),
-                    }
+                    })
                 } else if !param.is_ref && config.compati_func_arg_optional {
-                    match param.value_type() {
+                    Binding::Default(match param.value_type() {
                         ValueType::Int => CallArgValue::DefaultInt(0),
                         ValueType::Str => CallArgValue::DefaultStr(Box::from("")),
-                    }
+                    })
                 } else {
                     return Err(EmueraError::code(format!(
                         "関数@{func_name}の第{}引数が省略されています",
@@ -552,12 +575,38 @@ pub fn convert_call_args(
                 }
             }
         };
-        values.push(val);
+        bindings.push(binding);
+    }
+    Ok(CallArgBindings(bindings))
+}
+
+impl CallArgBindings {
+    /// The converted arguments, copying them from `raw_args` (the ones the bindings were checked on).
+    pub fn bind_cloned(self, raw_args: &[Option<Expr>]) -> ConvertedCallArgs {
+        self.bind(|idx| raw_args.get(idx).and_then(Option::clone))
     }
 
-    Ok(ConvertedCallArgs {
-        values: values.into_boxed_slice(),
-    })
+    /// The converted arguments, moving them out of `raw_args` (the ones the bindings were checked on).
+    pub fn bind_moved(self, raw_args: Box<[Option<Expr>]>) -> ConvertedCallArgs {
+        let mut raw_args = raw_args.into_vec();
+        self.bind(|idx| raw_args.get_mut(idx).and_then(Option::take))
+    }
+
+    fn bind(self, mut arg: impl FnMut(usize) -> Option<Expr>) -> ConvertedCallArgs {
+        let values = self.0.into_iter().enumerate().map(|(idx, binding)| {
+            let checked = |expr: Option<Expr>| expr.expect("argument checked by call_arg_bindings");
+            match binding {
+                Binding::RefVar => match checked(arg(idx)) {
+                    Expr::Var(var) => CallArgValue::RefVar(var),
+                    _ => unreachable!("reference argument checked by call_arg_bindings"),
+                },
+                Binding::Expr => CallArgValue::Expr(checked(arg(idx))),
+                Binding::AutoToStr => CallArgValue::AutoToStr(checked(arg(idx))),
+                Binding::Default(value) => value,
+            }
+        });
+        ConvertedCallArgs { values: values.collect() }
+    }
 }
 
 /// Validates expression `#FUNCTION` / `#FUNCTIONS` call arguments against a registered signature

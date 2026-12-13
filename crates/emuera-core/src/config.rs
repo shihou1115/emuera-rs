@@ -708,6 +708,17 @@ pub fn ci_join(dir: &Path, name: &str) -> PathBuf {
 /// `base.join(rel)` with each component resolved by [`ci_join`], so a script's
 /// `csv\\Chara0.csv` finds `CSV/CHARA0.CSV` on a case-sensitive file system.
 pub fn ci_path(base: &Path, rel: &Path) -> PathBuf {
+    // When a path of plain names exists as written, so does each of its prefixes, and every
+    // component would resolve to itself: one existence check instead of one per component.
+    if rel.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+        // Callers keep the result (every resource image's path): size it once, not by doubling.
+        let mut direct = PathBuf::with_capacity(base.as_os_str().len() + 1 + rel.as_os_str().len());
+        direct.push(base);
+        direct.extend(rel.components().filter(|c| matches!(c, std::path::Component::Normal(_))));
+        if direct.exists() {
+            return direct;
+        }
+    }
     let mut out = base.to_path_buf();
     for c in rel.components() {
         match c {
@@ -1874,6 +1885,29 @@ fn parse_warning_flag(s: &str) -> Result<DisplayWarningFlag, EmueraError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ci_path_resolves_existing_and_missing_paths_like_each_component() {
+        let dir = make_temp_dir("ci_path");
+        std::fs::create_dir_all(dir.join("Sub").join("Deep")).unwrap();
+        std::fs::write(dir.join("Sub").join("Deep").join("File.TXT"), "x").unwrap();
+        let by_component = |rel: &str| {
+            let mut out = dir.clone();
+            for c in Path::new(rel).components() {
+                match c {
+                    std::path::Component::Normal(name) => out = ci_join(&out, name.to_str().unwrap()),
+                    std::path::Component::CurDir => {}
+                    other => out.push(other.as_os_str()),
+                }
+            }
+            out
+        };
+        for rel in ["Sub/Deep/File.TXT", "./Sub/./Deep/File.TXT", "Sub/Deep", "Sub/Missing/File.TXT", "Sub/Deep/none.txt", "sub/deep/file.txt", ""] {
+            assert_eq!(ci_path(&dir, Path::new(rel)), by_component(rel), "{rel}");
+        }
+        assert_eq!(ci_path(&dir, Path::new("./Sub/Deep/File.TXT")), dir.join("Sub").join("Deep").join("File.TXT"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn emee_config_values_round_trip() {

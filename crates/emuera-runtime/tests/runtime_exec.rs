@@ -622,6 +622,64 @@ QUIT
 }
 
 #[test]
+fn arraycopy_copies_globals_and_privates_of_every_shape() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+#DIM P1, 3
+#DIM DYNAMIC P1B, 8
+#DIM DYNAMIC P2, 3, 4
+#DIM DYNAMIC P2S, 2, 4
+#DIM DYNAMIC P2W, 3, 5
+#DIMS DYNAMIC PS, 6
+FOR LOCAL, 0, 5
+    G1:LOCAL = LOCAL + 10
+NEXT
+FOR LOCAL, 0, 3
+    FOR LOCAL:1, 0, 4
+        G2:LOCAL:(LOCAL:1) = LOCAL * 10 + LOCAL:1
+    NEXT
+NEXT
+GS:0 '= "a"
+GS:2 '= "c"
+ARRAYCOPY "G1", "P1"
+FLAG:0 = P1:0 * 100 + P1:1 * 10 + P1:2
+P1B:7 = 99
+ARRAYCOPY "G1", "P1B"
+FLAG:1 = P1B:4 * 1000 + P1B:5 * 100 + P1B:7
+ARRAYCOPY "G2", "P2"
+FLAG:2 = P2:2:3 * 100 + P2:1:2
+ARRAYCOPY "G2", "P2S"
+FLAG:3 = P2S:1:3
+P2W:0:4 = 77
+ARRAYCOPY "G2", "P2W"
+FLAG:4 = P2W:2:3 * 100 + P2W:0:4
+PS:5 '= "z"
+PS:1 '= "x"
+ARRAYCOPY "GS", "PS"
+FLAG:5 = (PS:0 == "a") + (PS:1 == "") * 2 + (PS:2 == "c") * 4 + (PS:5 == "z") * 8
+P1B:6 = 5
+ARRAYCOPY "UNTOUCHED", "P1B"
+FLAG:6 = P1B:0 + P1B:4 + P1B:6 * 10 + P1B:7 * 100
+ARRAYCOPY "INIT", "P1"
+FLAG:7 = P1:0 * 100 + P1:1 * 10 + P1:2
+P2:0:0 = 555
+ARRAYCOPY "P2", "G2"
+FLAG:8 = G2:0:0 * 100 + G2:2:3
+ARRAYCOPY "P1", "P1B"
+FLAG:9 = P1B:2 * 10 + P1B:7 * 1000 + P1B:3
+ARRAYCOPY "P2", "P2S"
+FLAG:10 = P2S:0:0 * 100 + P2S:1:3
+QUIT
+"#,
+        "#DIM G1, 5\n#DIM G2, 3, 4\n#DIMS GS, 4\n#DIM UNTOUCHED, 6\n#DIM INIT, 3 = 1, 2, 3\n",
+        false,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 11), [1122, 14099, 2312, 13, 2377, 15, 9950, 123, 55523, 99030, 55513]);
+}
+
+#[test]
 fn strform_resolves_private_variables_in_the_current_method() {
     let (_root, _saves, mut process) = fixture(
         r#"@SYSTEM_TITLE

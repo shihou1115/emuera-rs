@@ -2,12 +2,12 @@
 
 use crate::exec_ops::{ints, position};
 use crate::process::{ExecEnv, StepResult};
-use crate::state::ResolvedRefTarget;
+use crate::state::{PrivateSlot, ResolvedRefTarget};
 use emuera_core::EmueraError;
 use emuera_data::{CsvNameTable, VariableCode};
-use emuera_script::var_eval::{get_var_int_at, get_var_str_at, var_lengths};
+use emuera_script::var_eval::{get_var_int_at, get_var_str_at, user_global_block, var_lengths};
 use emuera_script::{
-    VarLengths,
+    EvalContext, VarLengths,
     eval_expr, eval_int, eval_str, set_var_int_at, set_var_str_at, Expr, FunctionCode,
     InstructionArg, ResolvedVariable, SortOrder, Value, ValueType, VarTarget, VariableRef,
 };
@@ -44,7 +44,9 @@ impl Operand {
             ResolvedRefTarget::Local { code, key } => {
                 VarTarget::Local { code, slot: u32::MAX, sub_key: Some(key.into_boxed_str()) }
             }
-            ResolvedRefTarget::UserGlobal { name } => VarTarget::UserGlobal { name: name.into_boxed_str(), slot: u32::MAX },
+            ResolvedRefTarget::UserGlobal { name } => {
+                VarTarget::UserGlobal { slot: env.idents.user_global_slot(&name), name: name.into_boxed_str() }
+            }
             ResolvedRefTarget::UserChara { name, slot, chara } => {
                 if !var.is_chara {
                     let chara_idx = if chara == usize::MAX {
@@ -142,10 +144,36 @@ impl Operand {
         }
     }
 
-    fn row_at(&self, index: usize) -> Vec<i64> {
+    /// Runs `f` with access to the elements of this operand's storage, which is looked up once
+    /// for the whole loop instead of once per element. Writes through it skip [`Self::write_at`]'s
+    /// `WINDOW_TITLE` case, which is a scalar and has no elements to loop over.
+    fn with_elements<R>(
+        &self,
+        env: &mut ExecEnv<'_>,
+        f: impl FnOnce(&mut Elements<'_, '_>) -> Result<R, EmueraError>,
+    ) -> Result<R, EmueraError> {
+        match &self.private {
+            Some(ResolvedRefTarget::StaticPrivate { label, name }) => {
+                f(&mut Elements::Private(env.ensure_static_private_slot(*label, name)?))
+            }
+            Some(ResolvedRefTarget::UserPrivate { frame_depth, name }) => {
+                f(&mut Elements::Private(env.get_private_slot_mut(*frame_depth, name).ok_or_else(missing_private)?))
+            }
+            _ => env.with_eval_ctx(position(env), |ctx| f(&mut Elements::Var(&self.var, ctx))),
+        }
+    }
+
+    /// The elements of `range` in the row of [`Self::indices`].
+    fn read_row(&self, env: &mut ExecEnv<'_>, range: std::ops::Range<usize>) -> Result<Vec<Value>, EmueraError> {
         let mut indices = self.indices.clone();
-        *indices.last_mut().expect("array has an index") = index as i64;
-        indices
+        self.with_elements(env, |elements| {
+            range
+                .map(|index| {
+                    *indices.last_mut().expect("array has an index") = index as i64;
+                    elements.get(&indices)
+                })
+                .collect()
+        })
     }
 
     fn default_value(&self) -> Value {
@@ -166,15 +194,90 @@ impl Operand {
 
     fn write_row(&self, env: &mut ExecEnv<'_>, start: i64, values: Vec<Value>) -> Result<(), EmueraError> {
         let range = range(start, Some(values.len() as i64), self.row_len(env)?)?;
-        for (index, value) in range.clone().zip(&values) {
-            self.validate_write(value)?;
-            self.read_at(env, &self.row_at(index))?;
+        let mut indices = self.indices.clone();
+        self.with_elements(env, |elements| {
+            for (index, value) in range.clone().zip(&values) {
+                self.validate_write(value)?;
+                *indices.last_mut().expect("array has an index") = index as i64;
+                elements.get(&indices)?;
+            }
+            for (index, value) in range.zip(values) {
+                *indices.last_mut().expect("array has an index") = index as i64;
+                elements.set(&indices, value)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Elements of one operand's storage (see [`Operand::with_elements`]).
+enum Elements<'a, 'c> {
+    Private(&'a mut PrivateSlot),
+    Var(&'a VariableRef, &'a mut EvalContext<'c>),
+}
+
+impl Elements<'_, '_> {
+    fn get(&mut self, indices: &[i64]) -> Result<Value, EmueraError> {
+        match self {
+            Self::Private(slot) => slot.get(indices),
+            Self::Var(var, ctx) => match var.value_type {
+                ValueType::Int => Ok(Value::Int(get_var_int_at(var, indices, ctx)?)),
+                ValueType::Str => Ok(Value::Str(get_var_str_at(var, indices, ctx)?)),
+            },
         }
-        for (index, value) in range.zip(values) {
-            self.write_at(env, &self.row_at(index), value)?;
+    }
+
+    fn set(&mut self, indices: &[i64], value: Value) -> Result<(), EmueraError> {
+        match self {
+            Self::Private(slot) => slot.set(indices, value),
+            Self::Var(var, ctx) => match value {
+                Value::Int(n) => set_var_int_at(var, indices, n, ctx),
+                Value::Str(s) => set_var_str_at(var, indices, s, ctx),
+            },
+        }
+    }
+
+    /// The elements inside `lengths` in row-major order, as [`Self::get`] reads them one by one;
+    /// `None` when there is no shortcut for this storage.
+    fn block(&mut self, lengths: &[usize]) -> Option<Vec<Value>> {
+        match self {
+            Self::Private(slot) => {
+                let n = private_prefix(slot, lengths)?;
+                Some(if slot.is_str {
+                    slot.strs[..n].iter().map(|s| Value::Str(s.clone().unwrap_or_default())).collect()
+                } else {
+                    slot.ints[..n].iter().map(|&v| Value::Int(v)).collect()
+                })
+            }
+            Self::Var(var, ctx) => user_global_block(var, lengths, ctx),
+        }
+    }
+
+    /// Stores `values` over the elements inside `lengths` (row-major) when every one would pass
+    /// `valid` and [`Self::set`] would take it; otherwise hands them back untouched.
+    fn set_block(&mut self, lengths: &[usize], values: Vec<Value>, valid: impl Fn(&Value) -> bool) -> Result<(), Vec<Value>> {
+        let Self::Private(slot) = self else { return Err(values) };
+        let Some(n) = private_prefix(slot, lengths) else { return Err(values) };
+        let is_str = slot.is_str;
+        if values.len() != n || !values.iter().all(|v| valid(v) && matches!(v, Value::Str(_)) == is_str) {
+            return Err(values);
+        }
+        for (i, value) in values.into_iter().enumerate() {
+            match value {
+                Value::Int(v) => slot.ints[i] = v,
+                Value::Str(s) => slot.strs[i] = Some(s),
+            }
         }
         Ok(())
     }
+}
+
+/// How many leading flat elements of `slot` the region `lengths` covers, when that region is a
+/// row-major prefix of the slot (same shape except a shorter or equal first extent).
+fn private_prefix(slot: &PrivateSlot, lengths: &[usize]) -> Option<usize> {
+    let [first, rest @ ..] = lengths else { return None };
+    let [slot_first, slot_rest @ ..] = slot.lengths.as_slice() else { return None };
+    (first <= slot_first && rest == slot_rest).then(|| lengths.iter().product())
 }
 
 fn missing_private() -> EmueraError {
@@ -188,7 +291,7 @@ pub(crate) fn named_var(env: &mut ExecEnv<'_>, name: &str) -> Result<VariableRef
     let (target, is_str, is_const, is_calc, is_chara, is_ref, dims) = match resolved {
         ResolvedVariable::Builtin(code) => (VarTarget::Builtin(code), code.is_str(), code.is_unchangeable(), code.is_calc(), code.is_chara(), false, code.dimensions()),
         ResolvedVariable::Local(code) => (VarTarget::Local { code, slot: u32::MAX, sub_key: key.map(Into::into) }, code.is_str(), false, false, false, false, 1),
-        ResolvedVariable::UserGlobal(def) => (VarTarget::UserGlobal { name: def.name.into_boxed_str(), slot: u32::MAX }, def.is_str, def.is_const, false, false, def.is_ref, def.lengths.len() as u8),
+        ResolvedVariable::UserGlobal(def) => (VarTarget::UserGlobal { slot: env.idents.user_global_slot(&def.name), name: def.name.into_boxed_str() }, def.is_str, def.is_const, false, false, def.is_ref, def.lengths.len() as u8),
         ResolvedVariable::UserChara { slot, def } => (VarTarget::UserChara { name: def.name.into_boxed_str(), slot: slot as u32 }, def.is_str, def.is_const, false, true, def.is_ref, def.lengths.len() as u8),
         ResolvedVariable::UserPrivate(def) => (VarTarget::UserPrivate { name: def.name.into_boxed_str(), slot: u32::MAX }, def.is_str, def.is_const, false, def.chara_data, def.is_ref, def.lengths.len() as u8),
     };
@@ -397,13 +500,16 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
             } else {
                 let offset = usize::from(dst.var.is_chara);
                 let mut indices = dst.indices.clone();
-                for_each_index(&lengths[..lengths.len()-1], |prefix| {
-                    indices[offset..offset + prefix.len()].copy_from_slice(prefix);
-                    for i in bounds.clone() {
-                        *indices.last_mut().unwrap() = i as i64;
-                        dst.write_at(env, &indices, value.clone())?;
-                    }
-                    Ok(())
+                dst.with_elements(env, |elements| {
+                    for_each_index(&lengths[..lengths.len() - 1], |prefix| {
+                        indices[offset..offset + prefix.len()].copy_from_slice(prefix);
+                        for i in bounds.clone() {
+                            *indices.last_mut().unwrap() = i as i64;
+                            dst.validate_write(&value)?;
+                            elements.set(&indices, value.clone())?;
+                        }
+                        Ok(())
+                    })
                 })?;
             }
         }
@@ -429,10 +535,14 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
             let bounds = range(start, Some(end.saturating_sub(start)), len)?;
             let mut indices = dst.indices.clone();
             if indices.len() > 1 { indices[1] = index; }
-            for i in bounds {
-                indices[0] = i as i64;
-                dst.write_at(env, &indices, value.clone())?;
-            }
+            dst.with_elements(env, |elements| {
+                for i in bounds {
+                    indices[0] = i as i64;
+                    dst.validate_write(&value)?;
+                    elements.set(&indices, value.clone())?;
+                }
+                Ok(())
+            })?;
         }
         ArrayShift(ash) => {
             let dst = Operand::resolve(env, &ash.var)?;
@@ -449,7 +559,7 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
             let len = dst.row_len(env)?;
             let count = count.map(|n| n.min((len as i64).saturating_sub(start)));
             let bounds = range(start, count, len)?;
-            let mut values = bounds.clone().map(|i| dst.read_at(env, &dst.row_at(i))).collect::<Result<Vec<_>, _>>()?;
+            let mut values = dst.read_row(env, bounds.clone())?;
             let amount = usize::try_from(shift.unsigned_abs()).unwrap_or(usize::MAX).min(values.len());
             let len = values.len();
             if shift < 0 {
@@ -470,7 +580,7 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
             }
             let count = count.min((len as i64).saturating_sub(start));
             let bounds = range(start, Some(count), len)?;
-            let mut values = (bounds.end..len).map(|i| dst.read_at(env, &dst.row_at(i))).collect::<Result<Vec<_>, _>>()?;
+            let mut values = dst.read_row(env, bounds.end..len)?;
             values.resize(len - bounds.start, dst.default_value());
             dst.write_row(env, start, values)?;
         }
@@ -485,7 +595,7 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
                 check_sort_locale(name)?;
             }
             let bounds = range(start, count, dst.row_len(env)?)?;
-            let mut values = bounds.map(|i| dst.read_at(env, &dst.row_at(i))).collect::<Result<Vec<_>, _>>()?;
+            let mut values = dst.read_row(env, bounds)?;
             if locale.is_some() {
                 values.sort_by(|a, b| {
                     let cmp = match (a, b) {
@@ -523,16 +633,19 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
                 indices[1] = ma.index.unwrap_or(0);
             }
             let mut found = vec![0];
-            for i in start..end {
-                if op.var.is_chara {
-                    indices[0] = i;
-                } else if let Some(last) = indices.last_mut() {
-                    *last = i;
+            op.with_elements(env, |elements| {
+                for i in start..end {
+                    if op.var.is_chara {
+                        indices[0] = i;
+                    } else if let Some(last) = indices.last_mut() {
+                        *last = i;
+                    }
+                    if elements.get(&indices)? == value {
+                        found.push(i);
+                    }
                 }
-                if op.read_at(env, &indices)? == value {
-                    found.push(i);
-                }
-            }
+                Ok(())
+            })?;
             let count = found.len() as i64 - 1;
             found[0] = count;
             // RESULT に入りきらない分は件数だけ数える。
@@ -552,12 +665,30 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
             }
             let overlap: Vec<_> = a.iter().zip(b.iter()).map(|(&a, &b)| a.min(b)).collect();
             let mut values = Vec::new();
-            for_each_index(&overlap, |idx| {
-                values.push(src.read_at(env, idx)?);
-                Ok(())
+            src.with_elements(env, |elements| {
+                if overlap.contains(&0) {
+                    return Ok(());
+                }
+                if let Some(block) = elements.block(&overlap) {
+                    values = block;
+                    return Ok(());
+                }
+                for_each_index(&overlap, |idx| {
+                    values.push(elements.get(idx)?);
+                    Ok(())
+                })
             })?;
-            let mut values = values.into_iter();
-            for_each_index(&overlap, |idx| dst.write_at(env, idx, values.next().unwrap()))?;
+            dst.with_elements(env, |elements| {
+                let Err(values) = elements.set_block(&overlap, values, |value| dst.validate_write(value).is_ok()) else {
+                    return Ok(());
+                };
+                let mut values = values.into_iter();
+                for_each_index(&overlap, |idx| {
+                    let value = values.next().expect("one value per index");
+                    dst.validate_write(&value)?;
+                    elements.set(idx, value)
+                })
+            })?;
         }
         Split(sp) => {
             let (src, sep) = env.with_eval_ctx(pos, |ctx| Ok::<_, EmueraError>((eval_str(&sp.src, ctx)?, eval_str(&sp.sep, ctx)?)))?;

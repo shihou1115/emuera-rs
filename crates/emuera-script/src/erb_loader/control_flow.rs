@@ -1,4 +1,4 @@
-use crate::argument::{InstructionArg, convert_call_args};
+use crate::argument::{CallArgBindings, InstructionArg, call_arg_bindings};
 use crate::ast::Expr;
 use crate::instruction::{FunctionCode, match_close_name};
 use crate::program::{FunctionLabel, LabelId, LineKind, Program};
@@ -519,231 +519,170 @@ pub(super) fn set_jump_to_label(
     diag: &mut DiagnosticSink,
     drop_linked_goto_arg: bool,
 ) {
-    let line_len = program.labels[label_id.0].lines.len();
-    let method_ret_type = program.labels[label_id.0].method_return_type;
-    let goto_labels = program.labels[label_id.0].goto_labels();
-    let goto_map = (!goto_labels.is_empty()).then(|| goto_labels.clone());
-
-    for line_idx in 0..line_len {
-        let (pos, code, arg_opt) = {
-            let fl = &program.labels[label_id.0];
-            let line = &fl.lines[line_idx];
-            let Some(node) = line.as_instruction() else {
-                continue;
-            };
-            // Only these codes are linked below; skip the rest before cloning their argument
-            // (IF/ENDIF/CASE... make up most lines of a large variant).
-            if node.is_error || !node.code.is_link_checked() {
-                continue;
-            }
-            (fl.line_position(line_idx), node.code, node.arg.get().cloned())
-        };
-
-        let Some(arg) = arg_opt else {
+    for line_idx in 0..program.labels[label_id.0].lines.len() {
+        // Decide from borrowed arguments first: cloning each linked argument to edit the line
+        // afterwards was most of this pass.
+        let Some(link) = link_of(program, label_id, line_idx, config, idents, drop_linked_goto_arg) else {
             continue;
         };
-
-        match code {
-            FunctionCode::GOTO | FunctionCode::TRYGOTO | FunctionCode::TRYCGOTO => {
-                if let InstructionArg::Goto {
-                    label,
-                    is_form: false,
-                } = arg
-                    && let Expr::Str(target_name) = *label
+        let fl = &mut program.labels[label_id.0];
+        let pos = matches!(link, Link::Error(_) | Link::NotFound(_)).then(|| fl.line_position(line_idx));
+        let Some(node) = fl.lines[line_idx].as_instruction_mut() else { continue };
+        match link {
+            Link::Line { target, drop_arg } => {
+                node.set_jump_to_line(Some(target));
+                if drop_arg {
+                    node.arg.set(InstructionArg::Void);
+                }
+            }
+            Link::Label { target, bindings, clear_args } => {
+                node.set_jump_to_label(Some(target));
+                if let Some(bindings) = bindings
+                    && let Some(InstructionArg::Call(call)) = node.arg.get_mut()
                 {
-                    let target_key = idents.norm_func(&target_name);
-                    if let Some(&target_idx) = goto_map.as_ref().and_then(|labels| labels.get(&target_key)) {
-                        let target_ok = !program.labels[label_id.0]
-                            .lines
-                            .get(target_idx)
-                            .is_some_and(|l| l.is_error());
-                        if let Some(node) =
-                            program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                        {
-                            node.set_jump_to_line(Some(target_idx));
-                            if drop_linked_goto_arg && target_ok {
-                                node.arg.set(InstructionArg::Void);
-                            }
-                        }
-                    } else if code == FunctionCode::GOTO {
-                        let msg = format!("ジャンプ先ラベル\"${target_name}\"が見つかりません");
-                        diag.warn(&msg, Some(pos), WarningLevel::Error);
-                        if let Some(node) =
-                            program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                        {
-                            node.mark_error(msg);
-                        }
-                    }
+                    call.converted = Some(if clear_args {
+                        bindings.bind_moved(std::mem::take(&mut call.args))
+                    } else {
+                        bindings.bind_cloned(&call.args)
+                    });
                 }
             }
-            FunctionCode::RETURNF => {
-                let Some(expected_ty) = method_ret_type else {
-                    let msg = "#FUNCTION指定のない関数でRETURNFが使用されています";
-                    diag.warn(msg, Some(pos), WarningLevel::Error);
-                    if let Some(node) =
-                        program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                    {
-                        node.mark_error(msg);
-                    }
-                    continue;
-                };
-                if let InstructionArg::ReturnF(Some(expr)) = &arg
-                    && expr.value_type() != expected_ty
-                {
-                    let msg = format!(
-                        "RETURNFの戻り値の型が関数の型({expected_ty:?})と一致しません"
-                    );
-                    diag.warn(&msg, Some(pos), WarningLevel::Error);
-                    if let Some(node) =
-                        program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                    {
-                        node.mark_error(msg);
-                    }
+            Link::Event(key) => node.set_jump_to_event(Some(key)),
+            Link::Error(msg) => {
+                diag.warn(&msg, pos, WarningLevel::Error);
+                node.mark_error(msg);
+            }
+            Link::NotFound(msg) => {
+                if let Some(pos) = pos {
+                    warn_with_flag(diag, config.function_not_found_warning, msg, pos);
                 }
             }
-            FunctionCode::CALLEVENT => {
-                if let InstructionArg::CallEvent { sub_name } = &arg {
-                    let key = idents.norm_func(sub_name);
-                    if program.event_labels.contains_key(&key) {
-                        if let Some(node) =
-                            program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                        {
-                            node.set_jump_to_event(Some(key));
-                        }
-                    } else if !idents.is_event_label_name(sub_name) {
-                        let msg =
-                            format!("CALLEVENTの対象\"{sub_name}\"はイベント関数ではありません");
-                        diag.warn(&msg, Some(pos), WarningLevel::Error);
-                        if let Some(node) =
-                            program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                        {
-                            node.mark_error(msg);
-                        }
-                    }
-                }
-            }
-            FunctionCode::CALL
-            | FunctionCode::JUMP
-            | FunctionCode::TRYCALL
-            | FunctionCode::TRYJUMP
-            | FunctionCode::TRYCCALL
-            | FunctionCode::TRYCJUMP
-            | FunctionCode::CALLF
-            | FunctionCode::TRYCALLF => {
-                let is_callf = matches!(code, FunctionCode::CALLF | FunctionCode::TRYCALLF);
-                if let InstructionArg::Call(call_arg) = &arg
-                    && !call_arg.is_form
-                    && let Expr::Str(target_name) = &call_arg.name
-                {
-                    let args = &call_arg.args;
-                    let key = idents.norm_func(target_name);
-                    if let Some(target_id) = program.non_event_labels.get(&key).copied() {
-                        let target_fn = &program.labels[target_id.0];
-                        let is_target_method = target_fn.method_return_type.is_some();
-                        if is_callf && !is_target_method {
-                            let msg = format!(
-                                "{}の対象@{target_name}が#FUNCTION/#FUNCTIONS関数ではありません",
-                                code.canonical_name()
-                            );
-                            diag.warn(&msg, Some(pos), WarningLevel::Error);
-                            if let Some(node) =
-                                program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                            {
-                                node.mark_error(msg);
-                            }
-                            continue;
-                        }
-                        if !is_callf && is_target_method {
-                            let msg = format!(
-                                "関数@{target_name}は#FUNCTION指定されているためCALLでは呼び出せません"
-                            );
-                            diag.warn(&msg, Some(pos), WarningLevel::Error);
-                            if let Some(node) =
-                                program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                            {
-                                node.mark_error(msg);
-                            }
-                            continue;
-                        }
-                        if !target_fn.is_error {
-                            match convert_call_args(&target_fn.params, args, target_name, config) {
-                                Ok(converted) => {
-                                    if let Some(node) = program.labels[label_id.0].lines[line_idx]
-                                        .as_instruction_mut()
-                                    {
-                                        node.set_jump_to_label(Some(target_id));
-                                        if let Some(InstructionArg::Call(call_mut)) =
-                                            node.arg.get_mut()
-                                        {
-                                            call_mut.converted = Some(converted);
-                                            if !is_callf {
-                                                call_mut.args = Box::new([]);
-                                            }
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    let msg = e.to_string();
-                                    diag.warn(&msg, Some(pos), WarningLevel::Error);
-                                    if let Some(node) = program.labels[label_id.0].lines[line_idx]
-                                        .as_instruction_mut()
-                                    {
-                                        node.mark_error(msg);
-                                    }
-                                }
-                            }
-                        } else if let Some(node) =
-                            program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                        {
-                            node.set_jump_to_label(Some(target_id));
-                        }
-                    } else if !is_callf
-                        && config.compati_call_event
-                        && program.event_labels.contains_key(&key)
-                    {
-                        if let Some(node) =
-                            program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                        {
-                            node.set_jump_to_event(Some(key));
-                        }
-                    } else if !code.is_try() {
-                        warn_with_flag(
-                            diag,
-                            config.function_not_found_warning,
-                            format!("呼び出し先関数@{target_name}が見つかりません"),
-                            pos,
-                        );
-                    }
-                }
-            }
-            FunctionCode::FUNC => {
-                if let InstructionArg::Call(call_arg) = &arg
-                    && let Expr::StrForm(sf) = &call_arg.name
-                    && sf.parts.is_empty()
-                {
-                    let args = &call_arg.args;
-                    let target_name = sf.literals.join("");
-                    let key = idents.norm_func(&target_name);
-                    if let Some(target_id) = program.non_event_labels.get(&key).copied() {
-                        let target_fn = &program.labels[target_id.0];
-                        if target_fn.method_return_type.is_none()
-                            && !target_fn.is_error
-                            && let Ok(converted) =
-                                convert_call_args(&target_fn.params, args, &target_name, config)
-                            && let Some(node) =
-                                program.labels[label_id.0].lines[line_idx].as_instruction_mut()
-                        {
-                            node.set_jump_to_label(Some(target_id));
-                            if let Some(InstructionArg::Call(call_mut)) = node.arg.get_mut() {
-                                call_mut.converted = Some(converted);
-                                call_mut.args = Box::new([]);
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
+    }
+}
+
+/// What [`set_jump_to_label`] does to one line.
+enum Link {
+    /// `GOTO` to a `$label` line, dropping the argument once linked.
+    Line { target: usize, drop_arg: bool },
+    /// Call of a non-event function, whose converted arguments replace the call arguments
+    /// (`clear_args`) or sit beside them.
+    Label { target: LabelId, bindings: Option<CallArgBindings>, clear_args: bool },
+    Event(String),
+    /// Marks the line as an error.
+    Error(String),
+    /// A warning according to `FunctionNotFoundWarning`.
+    NotFound(String),
+}
+
+fn link_of(
+    program: &Program,
+    label_id: LabelId,
+    line_idx: usize,
+    config: &Config,
+    idents: &IdentifierDictionary,
+    drop_linked_goto_arg: bool,
+) -> Option<Link> {
+    let fl = &program.labels[label_id.0];
+    let node = fl.lines[line_idx].as_instruction()?;
+    // Only these codes are linked (IF/ENDIF/CASE... make up most lines of a large variant).
+    if node.is_error || !node.code.is_link_checked() {
+        return None;
+    }
+    let arg = node.arg.get()?;
+    let code = node.code;
+    match code {
+        FunctionCode::GOTO | FunctionCode::TRYGOTO | FunctionCode::TRYCGOTO => {
+            let InstructionArg::Goto { label, is_form: false } = arg else { return None };
+            let Expr::Str(target_name) = &**label else { return None };
+            let target_key = idents.norm_func(target_name);
+            if let Some(&target) = fl.goto_labels().get(&target_key) {
+                let target_ok = !fl.lines.get(target).is_some_and(|l| l.is_error());
+                Some(Link::Line { target, drop_arg: drop_linked_goto_arg && target_ok })
+            } else {
+                (code == FunctionCode::GOTO)
+                    .then(|| Link::Error(format!("ジャンプ先ラベル\"${target_name}\"が見つかりません")))
+            }
+        }
+        FunctionCode::RETURNF => {
+            let Some(expected_ty) = fl.method_return_type else {
+                return Some(Link::Error("#FUNCTION指定のない関数でRETURNFが使用されています".into()));
+            };
+            match arg {
+                InstructionArg::ReturnF(Some(expr)) if expr.value_type() != expected_ty => Some(Link::Error(format!(
+                    "RETURNFの戻り値の型が関数の型({expected_ty:?})と一致しません"
+                ))),
+                _ => None,
+            }
+        }
+        FunctionCode::CALLEVENT => {
+            let InstructionArg::CallEvent { sub_name } = arg else { return None };
+            let key = idents.norm_func(sub_name);
+            if program.event_labels.contains_key(&key) {
+                Some(Link::Event(key))
+            } else {
+                (!idents.is_event_label_name(sub_name))
+                    .then(|| Link::Error(format!("CALLEVENTの対象\"{sub_name}\"はイベント関数ではありません")))
+            }
+        }
+        FunctionCode::CALL
+        | FunctionCode::JUMP
+        | FunctionCode::TRYCALL
+        | FunctionCode::TRYJUMP
+        | FunctionCode::TRYCCALL
+        | FunctionCode::TRYCJUMP
+        | FunctionCode::CALLF
+        | FunctionCode::TRYCALLF => {
+            let is_callf = matches!(code, FunctionCode::CALLF | FunctionCode::TRYCALLF);
+            let InstructionArg::Call(call_arg) = arg else { return None };
+            let Expr::Str(target_name) = &call_arg.name else { return None };
+            if call_arg.is_form {
+                return None;
+            }
+            let key = idents.norm_func(target_name);
+            if let Some(target) = program.non_event_labels.get(&key).copied() {
+                let target_fn = &program.labels[target.0];
+                let is_target_method = target_fn.method_return_type.is_some();
+                if is_callf && !is_target_method {
+                    return Some(Link::Error(format!(
+                        "{}の対象@{target_name}が#FUNCTION/#FUNCTIONS関数ではありません",
+                        code.canonical_name()
+                    )));
+                }
+                if !is_callf && is_target_method {
+                    return Some(Link::Error(format!(
+                        "関数@{target_name}は#FUNCTION指定されているためCALLでは呼び出せません"
+                    )));
+                }
+                if target_fn.is_error {
+                    return Some(Link::Label { target, bindings: None, clear_args: false });
+                }
+                Some(match call_arg_bindings(&target_fn.params, &call_arg.args, target_name, config) {
+                    Ok(bindings) => Link::Label { target, bindings: Some(bindings), clear_args: !is_callf },
+                    Err(e) => Link::Error(e.to_string()),
+                })
+            } else if !is_callf && config.compati_call_event && program.event_labels.contains_key(&key) {
+                Some(Link::Event(key))
+            } else {
+                (!code.is_try()).then(|| Link::NotFound(format!("呼び出し先関数@{target_name}が見つかりません")))
+            }
+        }
+        FunctionCode::FUNC => {
+            let InstructionArg::Call(call_arg) = arg else { return None };
+            let Expr::StrForm(sf) = &call_arg.name else { return None };
+            if !sf.parts.is_empty() {
+                return None;
+            }
+            let target_name = sf.literals.join("");
+            let target = program.non_event_labels.get(&idents.norm_func(&target_name)).copied()?;
+            let target_fn = &program.labels[target.0];
+            if target_fn.method_return_type.is_some() || target_fn.is_error {
+                return None;
+            }
+            let bindings = call_arg_bindings(&target_fn.params, &call_arg.args, &target_name, config).ok()?;
+            Some(Link::Label { target, bindings: Some(bindings), clear_args: true })
+        }
+        _ => None,
     }
 }
 

@@ -197,7 +197,9 @@ pub(super) fn apply_parsed_source(
     let mut cur_label: Option<LabelId> = None;
     let mut cur_lines: Vec<LogicalLine> = Vec::new();
     let mut cur_raw_buf = String::new();
-    let mut rng = Sfmt19937::from_seed(0);
+    // Every file starts from a freshly seeded generator; copying one is much cheaper than seeding.
+    static SEEDED_RNG: std::sync::LazyLock<Sfmt19937> = std::sync::LazyLock::new(|| Sfmt19937::from_seed(0));
+    let mut rng = SEEDED_RNG.clone();
     let mut console = HeadlessConsoleQuery::default();
     let mut warnings = pre.warnings.into_iter();
     let mut emitted = 0;

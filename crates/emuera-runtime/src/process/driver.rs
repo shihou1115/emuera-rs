@@ -266,8 +266,10 @@ impl Process {
         } else {
             self.exec_script_step()
         };
-        for snapshot in self.cbg_events.drain(..) {
-            self.console.emit_cbg_changed(snapshot);
+        if !self.cbg_events.is_empty() {
+            for snapshot in self.cbg_events.drain(..) {
+                self.console.emit_cbg_changed(snapshot);
+            }
         }
         result
     }

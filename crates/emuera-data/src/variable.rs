@@ -447,7 +447,7 @@ impl UserVarStore {
 
     fn index(&self, slot: u32, name: &str) -> Option<usize> {
         let index = slot as usize;
-        if self.slots.get(index).is_some_and(|(key, _)| key.as_ref() == name) {
+        if self.slots.get(index).is_some_and(|(key, _)| emuera_core::same_name(key, name)) {
             Some(index)
         } else {
             self.names.get(name).copied()
@@ -464,7 +464,10 @@ impl UserVarStore {
     }
 
     pub fn untouched_default_len(&self, index: u32, key: &str, string: bool) -> Option<usize> {
-        let slot = &self.slots[self.index(index, key)?].1;
+        Self::untouched_len(&self.slots[self.index(index, key)?].1, string)
+    }
+
+    fn untouched_len(slot: &UserStorageSlot, string: bool) -> Option<usize> {
         if slot.value.get().is_some() {
             return None;
         }
@@ -473,6 +476,17 @@ impl UserVarStore {
             InitialRow::String(n, values) if string && values.is_empty() => Some(*n),
             _ => None,
         }
+    }
+
+    /// For a read: `Err(len)` while the variable is still an all-default row of the requested
+    /// type (what `untouched_default_len` reports), otherwise its storage (as `get_slot`), with
+    /// one name lookup for both.
+    pub fn read_slot(&self, slot: u32, name: &str, string: bool) -> Option<Result<&UserDefinedVarStorage, usize>> {
+        let slot = &self.slots[self.index(slot, name)?].1;
+        Some(match Self::untouched_len(slot, string) {
+            Some(len) => Err(len),
+            None => Ok(slot.value()),
+        })
     }
 }
 

@@ -1341,8 +1341,24 @@ impl ConstantData {
             config.search_subdirectory,
             config.sort_with_filename,
         )?;
-        for (rel_name, full_path) in csv_paths {
-            self.load_character_data_file(&full_path, &rel_name, config, diag)?;
+        // Opening and decoding the files takes most of the time on variants with thousands of
+        // them (eraMegaten: 2298): do that on worker threads and parse them here in file order.
+        let lang = config.use_language;
+        let mut first_err = None;
+        emuera_core::parallel::for_each_ordered(
+            &csv_paths,
+            |(rel_name, full_path)| EraStreamReader::open(full_path, Some(rel_name), lang, false),
+            |index, reader| {
+                if first_err.is_none()
+                    && let Err(e) = reader
+                        .and_then(|reader| self.load_character_data_file(reader, &csv_paths[index].0, config, diag))
+                {
+                    first_err = Some(e);
+                }
+            },
+        );
+        if let Some(e) = first_err {
+            return Err(e);
         }
 
         if config.compati_callname {
@@ -1391,12 +1407,11 @@ impl ConstantData {
 
     fn load_character_data_file(
         &mut self,
-        csv_path: &Path,
+        mut reader: EraStreamReader,
         csv_name: &str,
         config: &Config,
         diag: &mut DiagnosticSink,
     ) -> Result<(), EmueraError> {
-        let mut reader = EraStreamReader::open(csv_path, Some(csv_name), config.use_language, false)?;
         let lex_opts = LexOptions {
             system_allow_full_space: config.system_allow_full_space,
             ..LexOptions::default()
@@ -1968,8 +1983,21 @@ fn read_indexed_names(
 }
 
 fn try_csv_int64(raw: &str) -> Option<i64> {
-    if raw.is_empty() {
+    // Plain decimal digits (nearly every CSV value) parse directly; a radix prefix or an exponent
+    // goes through the lexer. Like the lexer, anything after the number is ignored.
+    let (sign, unsigned) = match raw.as_bytes().first()? {
+        b'-' => (-1i64, &raw[1..]),
+        b'+' => (1, &raw[1..]),
+        _ => (1, raw),
+    };
+    let digits = unsigned.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
         return None;
+    }
+    let next = unsigned.as_bytes().get(digits);
+    let radix_prefix = digits == 1 && unsigned.starts_with('0') && matches!(next, Some(b'x' | b'X' | b'b' | b'B'));
+    if !radix_prefix && !matches!(next, Some(b'e' | b'E' | b'p' | b'P')) {
+        return unsigned[..digits].parse::<i64>().ok().map(|v| v.wrapping_mul(sign));
     }
     let mut st = StringStream::new(raw);
     let mut sign = 1i64;
@@ -1991,6 +2019,31 @@ fn try_csv_int64(raw: &str) -> Option<i64> {
 #[cfg(test)]
 mod var_ext_tests {
     use super::*;
+
+    #[test]
+    fn csv_integers_parse_like_the_lexer() {
+        fn by_lexer(raw: &str) -> Option<i64> {
+            let mut st = StringStream::new(raw);
+            let mut sign = 1i64;
+            if st.current() == '+' {
+                st.shift_next();
+            } else if st.current() == '-' {
+                sign = -1;
+                st.shift_next();
+            }
+            if !st.current().is_ascii_digit() {
+                return None;
+            }
+            LexicalAnalyzer::read_int64(&mut st, false).ok().map(|v| v.wrapping_mul(sign))
+        }
+        for raw in [
+            "", "+", "-", "0", "7", "-12", "+34", "0012", "12abc", "5 ", "12 34", "1e3", "2E2", "3p2", "5e",
+            "0x1F", "-0x10", "0b101", "0b102", "00x5", "0e5", "9223372036854775807", "9223372036854775808",
+            "-9223372036854775808", "99999999999999999999", "１２", "12３", "x12", " 12", "-+1", "1.5",
+        ] {
+            assert_eq!(try_csv_int64(raw), by_lexer(raw), "{raw:?}");
+        }
+    }
 
     #[test]
     fn loads_optional_sorted_varext_files() {

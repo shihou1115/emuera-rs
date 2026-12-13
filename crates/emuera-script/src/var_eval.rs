@@ -388,15 +388,14 @@ pub fn get_var_int_at(
             Ok(row.and_then(|v| v.get(idx)).copied().unwrap_or(0))
         }
         VarTarget::UserGlobal { name, slot } => {
-            if let Some(len) = ctx.vars.user_def_storage.untouched_default_len(*slot, name, false) {
-                check_bound(indices[0], len, name, 1)?;
-                return Ok(0);
-            }
-            let storage = ctx
-                .vars
-                .user_def_storage
-                .get_slot(*slot, name)
-                .ok_or_else(|| EmueraError::exe(format!("未登録変数: {name}")))?;
+            let storage = match ctx.vars.user_def_storage.read_slot(*slot, name, false) {
+                Some(Ok(storage)) => storage,
+                Some(Err(len)) => {
+                    check_bound(indices[0], len, name, 1)?;
+                    return Ok(0);
+                }
+                None => return Err(EmueraError::exe(format!("未登録変数: {name}"))),
+            };
             match storage {
                 UserDefinedVarStorage::Int1D(v) => {
                     let i0 = check_bound(indices[0], v.len(), name, 1)?;
@@ -464,6 +463,54 @@ pub fn get_var_str(var: &VariableRef, ctx: &mut EvalContext<'_>) -> Result<Strin
     get_var_str_at(var, &indices, ctx)
 }
 
+/// Every element of a user global array inside `lengths` (one extent per dimension), in
+/// row-major order: what `get_var_int_at` / `get_var_str_at` read index by index, with one
+/// lookup. `None` for other targets, shapes or storage kinds (read those one at a time).
+pub fn user_global_block(var: &VariableRef, lengths: &[usize], ctx: &EvalContext<'_>) -> Option<Vec<Value>> {
+    let VarTarget::UserGlobal { name, slot } = &var.target else { return None };
+    let string = var.value_type == crate::value::ValueType::Str;
+    let text = |s: &Option<String>| Value::Str(s.clone().unwrap_or_default());
+    let fits = |dims: &[usize]| dims.len() == lengths.len() && lengths.iter().zip(dims).all(|(n, d)| n <= d);
+    let mut out = Vec::with_capacity(lengths.iter().product());
+    match ctx.vars.user_def_storage.read_slot(*slot, name, string)? {
+        Err(len) => {
+            let &[n] = lengths else { return None };
+            if n > len { return None; }
+            out.resize(n, if string { Value::Str(String::new()) } else { Value::Int(0) });
+        }
+        Ok(storage) => match storage {
+            UserDefinedVarStorage::Int1D(v) if !string && fits(&[v.len()]) => out.extend(v[..lengths[0]].iter().map(|&n| Value::Int(n))),
+            UserDefinedVarStorage::Str1D(v) if string && fits(&[v.len()]) => out.extend(v[..lengths[0]].iter().map(text)),
+            UserDefinedVarStorage::Int2D(a) if !string && fits(&[a.d0, a.d1]) => {
+                for i0 in 0..lengths[0] {
+                    out.extend((0..lengths[1]).map(|i1| Value::Int(*a.get(i0, i1).unwrap())));
+                }
+            }
+            UserDefinedVarStorage::Str2D(a) if string && fits(&[a.d0, a.d1]) => {
+                for i0 in 0..lengths[0] {
+                    out.extend((0..lengths[1]).map(|i1| text(a.get(i0, i1).unwrap())));
+                }
+            }
+            UserDefinedVarStorage::Int3D(a) if !string && fits(&[a.d0, a.d1, a.d2]) => {
+                for i0 in 0..lengths[0] {
+                    for i1 in 0..lengths[1] {
+                        out.extend((0..lengths[2]).map(|i2| Value::Int(*a.get(i0, i1, i2).unwrap())));
+                    }
+                }
+            }
+            UserDefinedVarStorage::Str3D(a) if string && fits(&[a.d0, a.d1, a.d2]) => {
+                for i0 in 0..lengths[0] {
+                    for i1 in 0..lengths[1] {
+                        out.extend((0..lengths[2]).map(|i2| text(a.get(i0, i1, i2).unwrap())));
+                    }
+                }
+            }
+            _ => return None,
+        },
+    }
+    Some(out)
+}
+
 pub fn get_var_str_at(
     var: &VariableRef,
     indices: &[i64],
@@ -486,15 +533,14 @@ pub fn get_var_str_at(
                 .to_string())
         }
         VarTarget::UserGlobal { name, slot } => {
-            if let Some(len) = ctx.vars.user_def_storage.untouched_default_len(*slot, name, true) {
-                check_bound(indices[0], len, name, 1)?;
-                return Ok(String::new());
-            }
-            let storage = ctx
-                .vars
-                .user_def_storage
-                .get_slot(*slot, name)
-                .ok_or_else(|| EmueraError::exe(format!("未登録変数: {name}")))?;
+            let storage = match ctx.vars.user_def_storage.read_slot(*slot, name, true) {
+                Some(Ok(storage)) => storage,
+                Some(Err(len)) => {
+                    check_bound(indices[0], len, name, 1)?;
+                    return Ok(String::new());
+                }
+                None => return Err(EmueraError::exe(format!("未登録変数: {name}"))),
+            };
             match storage {
                 UserDefinedVarStorage::Str1D(v) => {
                     let i0 = check_bound(indices[0], v.len(), name, 1)?;
@@ -898,7 +944,7 @@ fn find_private_def<'a>(
 ) -> Option<&'a emuera_data::UserDefinedVarDef> {
     let defs = ctx.private_var_defs?;
     if let Some((key, def)) = defs.get_index(slot as usize)
-        && (key == name || def.name == name)
+        && (emuera_core::same_name(&def.name, name) || emuera_core::same_name(key, name))
     {
         return Some(def);
     }

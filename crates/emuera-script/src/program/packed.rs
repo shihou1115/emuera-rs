@@ -170,6 +170,21 @@ impl PackedBody {
         }
     }
 
+    /// Allocates the packed bytes and kept arguments again on the calling thread (box the
+    /// result there too).
+    pub(crate) fn rehome(mut self) -> Self {
+        let body = &mut self;
+        body.instructions = Box::from(&*body.instructions);
+        body.line_nos = Box::from(&*body.line_nos);
+        if !body.args.is_empty() {
+            let args = std::mem::take(&mut body.args).into_vec();
+            let mut moved = Vec::with_capacity(args.len());
+            moved.extend(args);
+            body.args = moved.into_boxed_slice();
+        }
+        self
+    }
+
     pub(crate) fn unpacked(&self) -> &UnpackedBody {
         self.unpacked.get_or_init(|| self.unpack())
     }

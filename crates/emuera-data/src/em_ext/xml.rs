@@ -82,8 +82,32 @@ pub(crate) fn is_xml_char(ch: char) -> bool {
     matches!(ch, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
 }
 
+/// Same answer as `text.chars().all(is_xml_char)`, a byte at a time: a `str` holds no
+/// surrogates, so only C0 controls other than tab and newlines, and U+FFFE/U+FFFF (EF BF BE/BF)
+/// fall outside the XML character range.
+fn all_xml_chars(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let suspect = |b: u8| (b < 0x20) & (b != b'\t') & (b != b'\n') & (b != b'\r') | (b == 0xEF);
+    let mut chunks = bytes.chunks(32);
+    let mut start = 0;
+    chunks.all(|chunk| {
+        let clean = !chunk.iter().fold(false, |any, &b| any | suspect(b));
+        let ok = clean || chunk.iter().enumerate().all(|(offset, &b)| match b {
+            b'\t' | b'\n' | b'\r' => true,
+            0..0x20 => false,
+            0xEF => {
+                let at = start + offset;
+                !(bytes.get(at + 1) == Some(&0xBF) && bytes.get(at + 2).is_some_and(|&next| next >= 0xBE))
+            }
+            _ => true,
+        });
+        start += chunk.len();
+        ok
+    })
+}
+
 fn check_chars(text: &str) -> Result<(), XmlError> {
-    if text.chars().all(is_xml_char) {
+    if all_xml_chars(text) {
         Ok(())
     } else {
         Err(XmlError::new("invalid XML character"))
@@ -98,6 +122,12 @@ fn name_start(ch: char) -> bool {
 }
 
 pub(crate) fn check_name(name: &str) -> Result<(), XmlError> {
+    if let [first, rest @ ..] = name.as_bytes()
+        && (first.is_ascii_alphabetic() || matches!(first, b':' | b'_'))
+        && rest.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.'))
+    {
+        return Ok(());
+    }
     let mut chars = name.chars();
     if chars.next().is_some_and(name_start) && chars.all(|ch| {
         name_start(ch) || matches!(ch, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
@@ -124,8 +154,12 @@ impl EmXmlDoc {
     fn parse_nodes(xml: &str, allow_decl: bool) -> Result<Self, XmlError> {
         check_chars(xml)?;
         let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
-        let xml = xml.replace("\r\n", "\n").replace('\r', "\n");
-        let mut reader = Reader::from_str(&xml);
+        let normalized;
+        let xml = if xml.contains('\r') {
+            normalized = xml.replace("\r\n", "\n").replace('\r', "\n");
+            normalized.as_str()
+        } else { xml };
+        let mut reader = Reader::from_str(xml);
         reader.config_mut().enable_all_checks(true);
         let mut doc = Self::new();
         let mut parent = 0;
@@ -816,5 +850,30 @@ mod tests {
         assert_eq!(doc.add_node("/", false, 0, "<x/>", &[]).unwrap(), 1);
         assert!(doc.add_node("/", false, 0, "<y/>", &[]).is_err());
         assert_eq!(doc.outer_xml((0, None)), "<x />");
+    }
+
+    #[test]
+    fn byte_checks_match_the_char_rules() {
+        let pieces = ["a", " ", "\t", "\n", "\r", "\u{0}", "\u{1f}", "\u{7f}", "あ", "\u{ff5e}", "\u{fffd}", "\u{fffe}",
+            "\u{ffff}", "\u{10000}", "\u{10ffff}", "\u{e000}", "\u{d7ff}", "\u{efbf}", "\u{ef}", "ï¿", "-", ".", "0", ":", "_",
+            "\u{b7}", "\u{300}", "\u{2040}", "\u{c0}", "\u{d7}"];
+        let mut texts = Vec::new();
+        for a in pieces {
+            for b in pieces {
+                texts.push(format!("{a}{b}"));
+                for pad in [29, 30, 31, 32, 61] {
+                    texts.push(format!("{}{a}{b}", "x".repeat(pad)));
+                }
+            }
+        }
+        for text in &texts {
+            assert_eq!(all_xml_chars(text), text.chars().all(is_xml_char), "{text:?}");
+            let mut chars = text.chars();
+            let slow = chars.next().is_some_and(name_start) && chars.all(|ch| {
+                name_start(ch) || matches!(ch, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
+            });
+            assert_eq!(check_name(text).is_ok(), slow, "{text:?}");
+        }
+        assert!(all_xml_chars("") && check_name("").is_err());
     }
 }

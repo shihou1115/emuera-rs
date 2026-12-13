@@ -184,22 +184,59 @@ impl GraphicsImage {
     }
 
     /// Bicubic resampling with premultiplied alpha (GDI+ `HighQualityBicubic`).
+    ///
+    /// Every destination pixel blends 4x4 source taps. The column taps are worked out once per
+    /// destination column and each source pixel the taps read is converted (colour matrix,
+    /// premultiplied alpha) once, not once per tap: the blend does the same float operations in
+    /// the same order as converting every tap on the spot, so the bytes do not change.
     fn draw_resampled(&mut self, bitmap: &RgbaImage, x_axis: &DrawAxis, y_axis: &DrawAxis, cm: Option<&ColorMatrix>) {
+        // Every tap is clamped into `low..=high`, so slots indexed from `low` cover them all.
+        let mut column_slot = vec![usize::MAX; (x_axis.high - x_axis.low + 1) as usize];
+        let mut used_columns = Vec::new();
+        let columns: Vec<Option<[(usize, f32); 4]>> = (x_axis.start..x_axis.end)
+            .map(|x| {
+                x_axis.sample(x).map(|taps| {
+                    taps.map(|(sx, wx)| {
+                        let slot = &mut column_slot[(i64::from(sx) - x_axis.low) as usize];
+                        if *slot == usize::MAX {
+                            *slot = used_columns.len();
+                            used_columns.push(sx);
+                        }
+                        (*slot, wx)
+                    })
+                })
+            })
+            .collect();
+        let premultiplied_row = |sy: u32| -> Box<[[f32; 4]]> {
+            used_columns
+                .iter()
+                .map(|&sx| {
+                    let tap = apply_color_matrix(*bitmap.get_pixel(sx, sy), cm);
+                    let a = tap[3];
+                    [tap[0] * a, tap[1] * a, tap[2] * a, a]
+                })
+                .collect()
+        };
+        let mut rows: Vec<Option<Box<[[f32; 4]]>>> = vec![None; (y_axis.high - y_axis.low + 1) as usize];
+        let row_slot = |sy: u32| (i64::from(sy) - y_axis.low) as usize;
         let canvas = self.canvas.get_mut();
         for y in y_axis.start..y_axis.end {
             let Some(ys) = y_axis.sample(y) else { continue };
-            for x in x_axis.start..x_axis.end {
-                let Some(xs) = x_axis.sample(x) else { continue };
+            for (sy, _) in ys {
+                rows[row_slot(sy)].get_or_insert_with(|| premultiplied_row(sy));
+            }
+            let ys = ys.map(|(sy, wy)| (rows[row_slot(sy)].as_deref().unwrap_or_default(), wy));
+            for (x, xs) in (x_axis.start..x_axis.end).zip(&columns) {
+                let Some(xs) = xs else { continue };
                 let mut premul = [0.0f32; 4];
-                for (sy, wy) in ys {
-                    for (sx, wx) in xs {
+                for &(row, wy) in &ys {
+                    for &(column, wx) in xs {
                         let weight = wx * wy;
-                        let tap = apply_color_matrix(*bitmap.get_pixel(sx, sy), cm);
-                        let a = tap[3];
-                        premul[0] += tap[0] * a * weight;
-                        premul[1] += tap[1] * a * weight;
-                        premul[2] += tap[2] * a * weight;
-                        premul[3] += a * weight;
+                        let tap = row[column];
+                        premul[0] += tap[0] * weight;
+                        premul[1] += tap[1] * weight;
+                        premul[2] += tap[2] * weight;
+                        premul[3] += tap[3] * weight;
                     }
                 }
                 let alpha = premul[3].clamp(0.0, 1.0);
@@ -223,11 +260,12 @@ impl GraphicsImage {
     /// tap gives the same bytes 16x faster. Opaque pixels without a colour matrix are copied
     /// as is (`byte(unit(b)) == b`) and fully transparent ones change nothing.
     fn draw_unscaled(&mut self, bitmap: &RgbaImage, x_axis: &DrawAxis, y_axis: &DrawAxis, cm: Option<&ColorMatrix>) {
+        let columns: Vec<Option<u32>> = (x_axis.start..x_axis.end).map(|x| x_axis.unscaled_source(x)).collect();
         let canvas = self.canvas.get_mut();
         for y in y_axis.start..y_axis.end {
             let Some(sy) = y_axis.unscaled_source(y) else { continue };
-            for x in x_axis.start..x_axis.end {
-                let Some(sx) = x_axis.unscaled_source(x) else { continue };
+            for (x, &sx) in (x_axis.start..x_axis.end).zip(&columns) {
+                let Some(sx) = sx else { continue };
                 let pixel = *bitmap.get_pixel(sx, sy);
                 if cm.is_none() {
                     match pixel[3] {
@@ -423,15 +461,82 @@ mod draw_tests {
         }
     }
 
-    #[test]
-    fn unscaled_fast_path_matches_bicubic_resampling_bit_for_bit() {
-        let tint: ColorMatrix = [
+    /// What `draw_resampled` did before it cached the converted taps: converts each tap on the spot.
+    fn resample_tap_by_tap(image: &mut GraphicsImage, bitmap: &RgbaImage, x_axis: &DrawAxis, y_axis: &DrawAxis, cm: Option<&ColorMatrix>) {
+        let canvas = image.canvas.get_mut();
+        for y in y_axis.start..y_axis.end {
+            let Some(ys) = y_axis.sample(y) else { continue };
+            for x in x_axis.start..x_axis.end {
+                let Some(xs) = x_axis.sample(x) else { continue };
+                let mut premul = [0.0f32; 4];
+                for (sy, wy) in ys {
+                    for (sx, wx) in xs {
+                        let weight = wx * wy;
+                        let tap = apply_color_matrix(*bitmap.get_pixel(sx, sy), cm);
+                        let a = tap[3];
+                        premul[0] += tap[0] * a * weight;
+                        premul[1] += tap[1] * a * weight;
+                        premul[2] += tap[2] * a * weight;
+                        premul[3] += a * weight;
+                    }
+                }
+                let alpha = premul[3].clamp(0.0, 1.0);
+                let rgba = if alpha > 0.0 {
+                    [
+                        (premul[0] / alpha).clamp(0.0, 1.0),
+                        (premul[1] / alpha).clamp(0.0, 1.0),
+                        (premul[2] / alpha).clamp(0.0, 1.0),
+                        alpha,
+                    ]
+                } else {
+                    [0.0; 4]
+                };
+                src_over(canvas.get_pixel_mut(x, y), rgba);
+            }
+        }
+    }
+
+    fn tint() -> ColorMatrix {
+        [
             [0.5, 0.1, 0.0, 0.0, 0.0],
             [0.2, 0.7, 0.1, 0.0, 0.0],
             [0.0, 0.3, 0.9, 0.0, 0.0],
             [0.0, 0.0, 0.0, 0.6, 0.0],
             [0.05, 0.0, 0.1, 0.0, 1.0],
+        ]
+    }
+
+    #[test]
+    fn cached_taps_resample_bit_for_bit_like_tap_by_tap() {
+        let tint = tint();
+        let cases = [
+            (Rect::new(2, 3, 30, 25), Rect::new(1, 2, 20, 15)),     // enlarged
+            (Rect::new(4, 1, 13, 9), Rect::new(0, 0, 32, 28)),      // shrunk
+            (Rect::new(-7, -4, 50, 11), Rect::new(3, 5, 17, 19)),   // stretched one way, squeezed the other
+            (Rect::new(30, 2, -24, 20), Rect::new(2, 1, 25, 22)),   // mirrored
+            (Rect::new(5, 5, 40, 40), Rect::new(-6, -3, 30, 30)),   // source partly outside
+            (Rect::new(20, 18, 30, 30), Rect::new(4, 4, 20, 20)),   // clipped by the canvas
         ];
+        for (seed, (dest, source)) in cases.into_iter().enumerate() {
+            let src = noise(32, 28, seed as u32 + 1);
+            for cm in [None, Some(&tint)] {
+                let base = noise(36, 30, seed as u32 + 100);
+                let mut cached = GraphicsImage::new(0);
+                cached.g_create_from_image(base.clone());
+                let mut tap_by_tap = GraphicsImage::new(0);
+                tap_by_tap.g_create_from_image(base);
+                cached.draw(&src, dest, source, cm);
+                let x_axis = DrawAxis::new(dest.x, dest.w, source.x, source.w, 36, 32).unwrap();
+                let y_axis = DrawAxis::new(dest.y, dest.h, source.y, source.h, 30, 28).unwrap();
+                resample_tap_by_tap(&mut tap_by_tap, &src, &x_axis, &y_axis, cm);
+                assert!(cached.canvas == tap_by_tap.canvas, "case {seed} cm={}", cm.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn unscaled_fast_path_matches_bicubic_resampling_bit_for_bit() {
+        let tint = tint();
         let cases = [
             (Rect::new(3, 2, 20, 15), Rect::new(1, 4, 20, 15)),
             (Rect::new(-5, -3, 30, 30), Rect::new(0, 0, 30, 30)),
@@ -449,7 +554,7 @@ mod draw_tests {
                 fast.draw(&src, dest, source, cm);
                 let x_axis = DrawAxis::new(dest.x, dest.w, source.x, source.w, 36, 32).unwrap();
                 let y_axis = DrawAxis::new(dest.y, dest.h, source.y, source.h, 30, 28).unwrap();
-                slow.draw_resampled(&src, &x_axis, &y_axis, cm);
+                resample_tap_by_tap(&mut slow, &src, &x_axis, &y_axis, cm);
                 assert!(fast.canvas == slow.canvas, "case {seed} cm={}", cm.is_some());
             }
         }

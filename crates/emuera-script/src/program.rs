@@ -1077,9 +1077,7 @@ impl Program {
     /// Packs the bodies of all labels on worker threads (see [`PackedBody`]).
     pub fn pack_bodies(&mut self) {
         const CHUNK: usize = 64;
-        // Every thread keeps allocator pages of its own after it ends: on large variants four
-        // threads pack about as fast as eight and leave less memory committed.
-        const MAX_WORKERS: usize = 4;
+        const MAX_WORKERS: usize = 8;
         let workers = emuera_core::parallel::worker_count(self.labels.len().div_ceil(CHUNK), MAX_WORKERS);
         if workers <= 1 {
             let mut packer = packed::Packer::new();
@@ -1103,6 +1101,14 @@ impl Program {
                 });
             }
         });
+        // Each worker's allocator pages would keep the packed bytes it made, every page partly
+        // used once the worker is gone (Sin: 27 MiB more after loading than with four
+        // workers): allocate them again here so those pages empty out.
+        for label in &mut self.labels {
+            if let Some(packed) = label.packed.take() {
+                label.packed = Some(Box::new(packed.rehome()));
+            }
+        }
     }
 
     /// Groups loaded labels into event buckets and non-event map, handling overloads, `#ONLY`/`#PRI`/`#LATER`,
