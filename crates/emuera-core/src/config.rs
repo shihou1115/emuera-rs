@@ -693,33 +693,74 @@ pub fn resolve_game_dir(dir: &Path) -> PathBuf {
 /// names are case-insensitive, so games mix `CSV`/`csv`, `GameBase.csv`/`GAMEBASE.CSV`;
 /// on case-sensitive file systems (Linux) the exact name would not be found.
 pub fn ci_join(dir: &Path, name: &str) -> PathBuf {
-    let direct = dir.join(name);
-    if direct.exists() {
-        return direct;
+    #[cfg(windows)]
+    {
+        // Windows filesystems are case-insensitive; skip `exists()`/`read_dir()` probes on misses.
+        dir.join(name)
     }
-    std::fs::read_dir(dir)
-        .ok()
-        .and_then(|entries| {
-            entries.flatten().find(|entry| entry.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
-        })
-        .map_or(direct, |entry| entry.path())
+    #[cfg(not(windows))]
+    {
+        let direct = dir.join(name);
+        if direct.exists() {
+            return direct;
+        }
+        std::fs::read_dir(dir)
+            .ok()
+            .and_then(|entries| {
+                entries.flatten().find(|entry| entry.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            })
+            .map_or(direct, |entry| entry.path())
+    }
 }
 
 /// `base.join(rel)` with each component resolved by [`ci_join`], so a script's
 /// `csv\\Chara0.csv` finds `CSV/CHARA0.CSV` on a case-sensitive file system.
 pub fn ci_path(base: &Path, rel: &Path) -> PathBuf {
-    let mut out = base.to_path_buf();
-    for c in rel.components() {
-        match c {
-            std::path::Component::Normal(name) => match name.to_str() {
-                Some(name) => out = ci_join(&out, name),
-                None => out.push(name),
-            },
-            std::path::Component::CurDir => {}
-            other => out.push(other.as_os_str()),
+    #[cfg(windows)]
+    {
+        let mut out = PathBuf::with_capacity(base.as_os_str().len() + 1 + rel.as_os_str().len());
+        out.push(base);
+        for c in rel.components() {
+            match c {
+                std::path::Component::Normal(name) => out.push(name),
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
         }
+        out
     }
-    out
+    #[cfg(not(windows))]
+    {
+        // When a path of plain names exists as written, so does each of its prefixes, and every
+        // component would resolve to itself: one existence check instead of one per component.
+        if rel.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+            // Callers keep the result (every resource image's path): size it once, not by doubling.
+            let mut direct = PathBuf::with_capacity(base.as_os_str().len() + 1 + rel.as_os_str().len());
+            direct.push(base);
+            direct.extend(rel.components().filter(|c| matches!(c, std::path::Component::Normal(_))));
+            if direct.exists() {
+                return direct;
+            }
+        }
+        let mut out = base.to_path_buf();
+        let mut parent_exists = true;
+        for c in rel.components() {
+            match c {
+                std::path::Component::Normal(name) => match name.to_str() {
+                    Some(name) if parent_exists => {
+                        out = ci_join(&out, name);
+                        if !out.exists() {
+                            parent_exists = false;
+                        }
+                    }
+                    _ => out.push(name),
+                },
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
 }
 
 fn find_ci_file(dir: &Path, target: &str) -> Option<PathBuf> {
@@ -1715,6 +1756,8 @@ impl Config {
             ConfigCode::ZipSaveData => ErbConfigValue::Int(i64::from(self.zip_save_data)),
             ConfigCode::MoneyFirst => ErbConfigValue::Int(i64::from(replace.money_first)),
             ConfigCode::WindowX => ErbConfigValue::Int(self.window_x as i64),
+            // EE v55 exposes the configured height, independent of CLIENTHEIGHT().
+            ConfigCode::WindowY => ErbConfigValue::Int(self.window_y as i64),
             ConfigCode::PrintCPerLine => ErbConfigValue::Int(self.print_c_per_line as i64),
             ConfigCode::PrintCLength => ErbConfigValue::Int(self.print_c_length as i64),
             ConfigCode::FontSize => ErbConfigValue::Int(self.font_size as i64),
@@ -1754,6 +1797,8 @@ pub struct SettingJson {
     pub use_button_focus_background_color: bool,
     pub use_new_random: bool,
     pub use_scoped_variable_instruction: bool,
+    #[serde(rename = "UseRenameInCharaCSV")]
+    pub use_rename_in_chara_csv: bool,
     /// VVII 版 Emuera.NET 独自のキー (EE の setting.json には無いもの) が書かれているか。
     #[serde(skip)]
     pub emuera_net_vvii: bool,
@@ -1874,6 +1919,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ci_path_resolves_existing_and_missing_paths_like_each_component() {
+        let dir = make_temp_dir("ci_path");
+        std::fs::create_dir_all(dir.join("Sub").join("Deep")).unwrap();
+        std::fs::write(dir.join("Sub").join("Deep").join("File.TXT"), "x").unwrap();
+        let by_component = |rel: &str| {
+            let mut out = dir.clone();
+            for c in Path::new(rel).components() {
+                match c {
+                    std::path::Component::Normal(name) => out = ci_join(&out, name.to_str().unwrap()),
+                    std::path::Component::CurDir => {}
+                    other => out.push(other.as_os_str()),
+                }
+            }
+            out
+        };
+        for rel in ["Sub/Deep/File.TXT", "./Sub/./Deep/File.TXT", "Sub/Deep", "Sub/Missing/File.TXT", "Sub/Deep/none.txt", "sub/deep/file.txt", ""] {
+            assert_eq!(ci_path(&dir, Path::new(rel)), by_component(rel), "{rel}");
+        }
+        assert_eq!(ci_path(&dir, Path::new("./Sub/Deep/File.TXT")), dir.join("Sub").join("Deep").join("File.TXT"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn emee_config_values_round_trip() {
         let dir = make_temp_dir("emee");
         let path = dir.join("emuera.config");
@@ -1960,11 +2028,16 @@ mod tests {
             use_button_focus_background_color: true,
             use_new_random: true,
             use_scoped_variable_instruction: false,
+            use_rename_in_chara_csv: false,
             emuera_net_vvii: false,
         });
         assert!(diag.warnings().is_empty());
         std::fs::write(&path, r#"{"UseNewRandom":true,"FontAntialias":1}"#).unwrap();
         assert!(SettingJson::load_from_dir(&dir, &mut diag).emuera_net_vvii);
+        std::fs::write(&path, r#"{"UseRenameInCharaCSV":true}"#).unwrap();
+        let rename_setting = SettingJson::load_from_dir(&dir, &mut diag);
+        assert!(rename_setting.use_rename_in_chara_csv);
+        assert!(rename_setting.emuera_net_vvii);
         std::fs::write(&path, "{]").unwrap();
         assert_eq!(SettingJson::load_from_dir(&dir, &mut diag), SettingJson::default());
         assert_eq!(diag.warnings().len(), 1);
@@ -2145,6 +2218,9 @@ mod tests {
         assert!(!diag.has_warnings());
         assert_eq!(cfg.window_x, 940);
         assert_eq!(cfg.window_y, 620);
+        for key in ["ウィンドウ高さ", "WindowY"] {
+            assert_eq!(cfg.get_config_in_erb(&ReplaceConfig::default(), key), Ok(ErbConfigValue::Int(620)));
+        }
         assert_eq!(cfg.font_size, 17);
         assert_eq!(cfg.line_height, 17);
         assert!(cfg.set_window_pos);

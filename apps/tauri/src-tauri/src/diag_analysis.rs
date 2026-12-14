@@ -258,6 +258,7 @@ fn classify_message(message: &str) -> MessageDetail<'_> {
         .or_else(|| message.strip_prefix("関数\"@").or_else(|| message.strip_prefix("式中関数\"@"))
             .and_then(|s| s.strip_suffix("\"が見つかりません")))
         .or_else(|| message.strip_prefix('"').and_then(|s| s.strip_suffix("\"は定義された関数ではありません")))
+        .or_else(|| message.strip_prefix("指定された関数名\"@").and_then(|s| s.strip_suffix("\"は存在しません")))
     {
         (UnknownFunction, Some(name), Usage::Call)
     } else if let Some((name, _)) = [
@@ -270,10 +271,11 @@ fn classify_message(message: &str) -> MessageDetail<'_> {
     {
         (UnknownIdentifier, Some(name.trim()), Usage::Value)
     } else if message.contains("引数") && [
-        "が多すぎます", "が少なすぎます", "引数の数が正しくありません", "引数が必要です",
+        "が多すぎます", "が少なすぎます", "引数の数が正しくありません", "引数の数が間違っています", "引数が必要です",
         "個でなければなりません", "引数が不足しています", "余分な引数があります",
     ].iter().any(|part| message.contains(part)) {
         if let Some((name, _)) = message.split_once("関数の引数")
+            .or_else(|| message.split_once("関数:引数"))
             .or_else(|| message.split_once("関数には少なくとも")) {
             (ArgumentCount, Some(name), Usage::Call)
         } else if let Some(name) = message.strip_prefix("関数@")
@@ -292,6 +294,9 @@ fn classify_message(message: &str) -> MessageDetail<'_> {
             "はEmueraの変数名として使われています", "はマクロに使用されています",
             "は既にマクロ名に使用されています", "は参照型関数名に使用されています",
             "は参照型関数の名称に使用されています",
+            "はEmueraの変数で使われています", "はEmueraの変数もしくは命令で使われています",
+            "はEmueraの式中関数を上書きします", "はEmueraの式中関数名として使われています",
+            "はEmueraの予約語と衝突しています。Emuera専用構文の構文解析に支障をきたす恐れがあります",
         ].iter().find_map(|suffix| s.strip_suffix(suffix)))
     {
         (NameConflict, Some(name), Usage::Value)
@@ -1291,29 +1296,35 @@ struct ControlFlowMessage<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ControlFlowKind {
-    /// "IFに対応するENDIFがありません" (reported on the opener).
+    /// "IFに対応するENDIFが見つかりません" (reported on the opener; older builds said "がありません").
     Unclosed,
     /// "対応するIFのないENDIFです" (reported on the closer / middle keyword).
     Orphan,
-    /// "ループ外でBREAKが使用されています", "ELSEの後にELSEIFが置かれています"…
+    /// "REPEAT, FOR, WHILE, DOの中以外でBREAK文が使われました", "ELSEの後にELSEIFが置かれています"…
     Misplaced,
 }
 
 fn control_flow_message(message: &str) -> Option<ControlFlowMessage<'_>> {
     let message = message.trim();
     if let Some((opener, rest)) = message.split_once("に対応する")
-        && rest.ends_with("がありません")
+        && (rest.ends_with("が見つかりません") || rest.ends_with("がありません"))
         && is_identifier(opener)
     {
         return Some(ControlFlowMessage { keyword: opener, kind: ControlFlowKind::Unclosed });
     }
     if let Some(rest) = message.strip_prefix("対応する")
-        && let Some((_, keyword)) = rest.strip_suffix("です").and_then(|r| r.split_once("のない"))
+        && let Some((_, keyword)) = rest
+            .strip_suffix("文です")
+            .and_then(|r| r.split_once("の無い"))
+            .or_else(|| rest.strip_suffix("です").and_then(|r| r.split_once("のない")))
         && is_identifier(keyword)
     {
         return Some(ControlFlowMessage { keyword, kind: ControlFlowKind::Orphan });
     }
-    let misplaced = message.strip_prefix("ループ外で").and_then(|r| r.strip_suffix("が使用されています"))
+    let misplaced = message.strip_prefix("REPEAT, FOR, WHILE, DOの中以外で")
+        .and_then(|r| r.strip_suffix("文が使われました"))
+        .or_else(|| ["IF～ENDIFの外で", "SELECTCASE～ENDSELECTの外で"].iter()
+            .find_map(|p| message.strip_prefix(p)).and_then(|r| r.strip_suffix("文が使われました")))
         .or_else(|| ["ELSEの後に", "CASEELSEの後に"].iter()
             .find_map(|p| message.strip_prefix(p)).and_then(|r| r.strip_suffix("が置かれています")));
     misplaced.filter(|keyword| is_identifier(keyword))

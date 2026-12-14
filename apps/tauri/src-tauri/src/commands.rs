@@ -464,8 +464,12 @@ pub async fn submit_primitive_input(
     modifiers: Option<i64>,
     x: Option<i64>,
     y: Option<i64>,
+    button_int: Option<i64>,
+    button_str: Option<String>,
 ) -> SessionResult<StepBatch> {
-    let batch = host.call_await(move |s| Ok(s.submit_primitive_input(kind, key_or_button, modifiers, x, y))).await?;
+    let batch = host
+        .call_await(move |s| Ok(s.submit_primitive_input(kind, key_or_button, modifiers, x, y, button_int, button_str)))
+        .await?;
     sync_batch_title(&window, &batch.events);
     Ok(batch)
 }

@@ -31,6 +31,13 @@ pub(super) fn attach_pos(e: EmueraError, pos: Option<PositionRef<'_>>) -> Emuera
             message,
             position: Some(pos.to_owned()),
         },
+        EmueraError::Unexpected {
+            message,
+            position: None,
+        } => EmueraError::Unexpected {
+            message,
+            position: Some(pos.to_owned()),
+        },
         EmueraError::IdentifierNotFound {
             name,
             message,
@@ -110,14 +117,14 @@ pub(super) fn convert_kana(text: String, mode: i64) -> String {
 pub(super) fn node_at(program: &Program, label: LabelId, index: usize) -> Option<&InstructionNode> {
     program
         .get_label(label)
-        .lines
+        .lines()
         .get(index)
         .and_then(|l| l.as_instruction())
 }
 
 pub(super) fn line_pos(program: &Program, label: LabelId, index: usize) -> Option<PositionRef<'_>> {
     let fl = program.labels.get(label.0)?;
-    let line = fl.lines.get(index)?;
+    let line = fl.lines().get(index)?;
     Some(PositionRef::new(fl.position.filename(), line.line_no))
 }
 

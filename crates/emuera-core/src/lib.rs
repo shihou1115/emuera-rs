@@ -3,6 +3,7 @@ pub mod color;
 pub mod config;
 pub mod encoding;
 pub mod error;
+pub mod html_text;
 pub mod key_macro;
 pub mod lang;
 pub mod lexer;
@@ -10,6 +11,7 @@ pub mod parallel;
 pub mod rename;
 pub mod rng;
 pub mod stream;
+mod text;
 
 pub use color::lookup_named_color;
 pub use config::{
@@ -34,7 +36,8 @@ pub use rename::RenameMap;
 pub use rng::Sfmt19937;
 pub use stream::{
     EraStreamReader, StringStream, compare_erb_paths_hash_priority, discover_files,
-    discover_files_prioritized, split_era_lines,
+    discover_files_prioritized, erb_path_sort_key, split_era_lines,
 };
 
 pub use sound::SoundCommand;
+pub use text::{dotnet_double_to_string, same_name};

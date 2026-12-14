@@ -123,7 +123,7 @@ impl Process {
         let mut result = String::from("*実行中の行\n");
         if let Some(line) = self.state.current_line()
             && let Some(label) = self.game.program.labels.get(line.label.0)
-            && let Some(instruction) = label.lines.get(line.index)
+            && let Some(instruction) = label.lines().get(line.index)
         {
             let _ = writeln!(
                 result,

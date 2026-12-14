@@ -584,31 +584,409 @@ impl FunctionCode {
         lookup_instruction(name_upper)
     }
 
-    pub fn meta(self) -> InstructionMeta {
+    /// Arguments resolved against other labels when the program is linked (they cannot be
+    /// rebuilt from their text afterwards).
+    pub(crate) fn is_link_checked(self) -> bool {
+        matches!(
+            self,
+            Self::GOTO
+                | Self::TRYGOTO
+                | Self::TRYCGOTO
+                | Self::RETURNF
+                | Self::CALLEVENT
+                | Self::CALL
+                | Self::JUMP
+                | Self::TRYCALL
+                | Self::TRYJUMP
+                | Self::TRYCCALL
+                | Self::TRYCJUMP
+                | Self::CALLF
+                | Self::TRYCALLF
+                | Self::FUNC
+        )
+    }
+
+    /// Declaration index, the inverse of [`Self::from_index`].
+    pub(crate) fn index(self) -> u16 {
+        self as u16
+    }
+
+    /// The code declared at `index`, if any (the table is built once from the serde variant indices).
+    pub(crate) fn from_index(index: u16) -> Option<Self> {
+        static ALL: std::sync::LazyLock<Box<[FunctionCode]>> = std::sync::LazyLock::new(|| {
+            use serde::de::IntoDeserializer;
+            (0u32..)
+                .map_while(|i| {
+                    let de: serde::de::value::U32Deserializer<serde::de::value::Error> =
+                        i.into_deserializer();
+                    FunctionCode::deserialize(de).ok()
+                })
+                .collect()
+        });
+        ALL.get(usize::from(index)).copied()
+    }
+
+    pub const fn meta(self) -> InstructionMeta {
         instruction_meta(self)
     }
 
-    pub fn canonical_name(self) -> &'static str {
+    pub const fn canonical_name(self) -> &'static str {
         self.meta().canonical_name
     }
 
-    pub fn flags(self) -> InstructionFlags {
-        self.meta().flags
+    pub const fn flags(self) -> InstructionFlags {
+        use FunctionCode as C;
+        use InstructionFlags as F;
+
+        const MS: F = F::METHOD_SAFE;
+        const FC: F = F::FLOW_CONTROL;
+        const PT: F = F::PARTIAL;
+        const SF: F = F::SIF_FORBIDDEN;
+        const DB: F = F::DEBUG_FUNC;
+        const FSA: F = F::FORCE_SETARG;
+        const EX: F = F::EXTENDED;
+
+        match self {
+            C::Null
+            | C::PRINTW
+            | C::PRINTVW
+            | C::PRINTSW
+            | C::PRINTFORMW
+            | C::PRINTFORMSW
+            | C::WAIT
+            | C::INPUT
+            | C::QUIT
+            | C::BEGIN
+            | C::SAVEGAME
+            | C::LOADGAME
+            // C# registers OUTPUTLOG with argb[VOID] and no flags (not METHOD_SAFE).
+            | C::OUTPUTLOG => F::NONE,
+
+            C::PRINT
+            | C::PRINTL
+            | C::PRINTV
+            | C::PRINTVL
+            | C::PRINTS
+            | C::PRINTSL
+            | C::PRINTFORM
+            | C::PRINTFORML
+            | C::PRINTFORMS
+            | C::PRINTFORMSL
+            | C::PRINTC
+            | C::PRINTLC
+            | C::PRINTFORMC
+            | C::PRINTFORMLC
+            | C::PRINT_ABL
+            | C::PRINT_TALENT
+            | C::PRINT_MARK
+            | C::PRINT_EXP
+            | C::PRINT_PALAM
+            | C::PRINT_ITEM
+            | C::PRINT_SHOPITEM
+            | C::DRAWLINE
+            | C::BAR
+            | C::BARL
+            | C::TIMES
+            | C::UPCHECK
+            | C::ADDCHARA
+            | C::ADDSPCHARA
+            | C::ADDDEFCHARA
+            | C::DELCHARA
+            | C::PUTFORM => MS,
+
+            C::PRINTN
+            | C::PRINTVN
+            | C::PRINTSN
+            | C::PRINTFORMN
+            | C::PRINTFORMSN
+            | C::INPUTANY
+            | C::BINPUT
+            | C::BINPUTS
+            | C::ONEBINPUT
+            | C::ONEBINPUTS
+            | C::PRINTKW
+            | C::PRINTVKW
+            | C::PRINTSKW
+            | C::PRINTFORMKW
+            | C::PRINTFORMSKW
+            | C::PRINTDW
+            | C::PRINTVDW
+            | C::PRINTSDW
+            | C::PRINTFORMDW
+            | C::PRINTFORMSDW
+            | C::INPUTS
+            | C::TINPUT
+            | C::TINPUTS
+            | C::TONEINPUT
+            | C::TONEINPUTS
+            | C::TWAIT
+            | C::WAITANYKEY
+            | C::FORCEWAIT
+            | C::ONEINPUT
+            | C::ONEINPUTS
+            | C::AWAIT
+            | C::LOADDATA
+            | C::CALLTRAIN
+            | C::STOPCALLTRAIN
+            | C::DOTRAIN
+            | C::FORCEKANA
+            | C::SKIPDISP
+            | C::QUIT_AND_RESTART
+            | C::FORCE_QUIT
+            | C::FORCE_QUIT_AND_RESTART
+            | C::FORCE_BEGIN
+            | C::UPDATECHECK
+            | C::CALLSHARP
+            | C::INPUTMOUSEKEY
+            | C::LLM_CHAT
+            | C::LLM_STREAM
+            | C::LLM_JSON
+            | C::LLM_CANCEL
+            | C::LLM_MEM_ADD
+            | C::LLM_MEM_SEARCH
+            | C::LLM_HISTORY_ADD
+            | C::LLM_HISTORY_CLEAR
+            | C::LLM_HISTORY_POP
+            | C::LLM_IMAGE => EX,
+
+            C::RETURN | C::JUMP | C::CALL => FC.or(FSA),
+
+            C::RETURNFORM
+            | C::TRYJUMP
+            | C::TRYCALL
+            | C::JUMPFORM
+            | C::CALLFORM
+            | C::TRYJUMPFORM
+            | C::TRYCALLFORM
+            | C::CALLEVENT => FC.or(EX).or(FSA),
+
+            C::PRINTDATAW
+            | C::PRINTDATAKW
+            | C::PRINTDATADW
+            | C::TRYCJUMP
+            | C::TRYCCALL
+            | C::TRYCJUMPFORM
+            | C::TRYCCALLFORM
+            | C::TRYCALLLIST
+            | C::TRYJUMPLIST => FC.or(SF).or(EX).or(FSA),
+
+            C::CONTINUE | C::BREAK | C::RESTART | C::GOTO => MS.or(FC).or(FSA),
+
+            C::SIF | C::IF | C::REPEAT => MS.or(FC).or(SF).or(FSA),
+
+            C::ELSE | C::ELSEIF | C::ENDIF | C::REND => MS.or(FC).or(PT).or(SF).or(FSA),
+
+            C::THROW => MS.or(FC).or(EX),
+
+            C::RETURNF
+            | C::CALLF
+            | C::CALLFORMF
+            | C::TRYCALLF
+            | C::TRYCALLFORMF
+            | C::TRYGOTO
+            | C::GOTOFORM
+            | C::TRYGOTOFORM => MS.or(FC).or(EX).or(FSA),
+
+            C::PRINTDATA
+            | C::PRINTDATAL
+            | C::PRINTDATAK
+            | C::PRINTDATAKL
+            | C::PRINTDATAD
+            | C::PRINTDATADL
+            | C::SELECTCASE
+            | C::FOR
+            | C::WHILE
+            | C::DO
+            | C::DATALIST
+            | C::STRDATA
+            | C::NOSKIP
+            | C::TRYCGOTO
+            | C::TRYCGOTOFORM
+            | C::TRYGOTOLIST => MS.or(FC).or(SF).or(EX).or(FSA),
+
+            C::CASE
+            | C::CASEELSE
+            | C::ENDSELECT
+            | C::NEXT
+            | C::WEND
+            | C::LOOP
+            | C::DATA
+            | C::DATAFORM
+            | C::ENDDATA
+            | C::ENDLIST
+            | C::ENDNOSKIP
+            | C::CATCH
+            | C::ENDCATCH
+            | C::FUNC
+            | C::ENDFUNC => MS.or(FC).or(PT).or(SF).or(EX).or(FSA),
+
+            C::DEBUGPRINT
+            | C::DEBUGPRINTL
+            | C::DEBUGPRINTFORM
+            | C::DEBUGPRINTFORML
+            | C::DEBUGCLEAR
+            | C::ASSERT => MS.or(EX).or(DB),
+
+            C::Set
+            | C::Method
+            | C::SKIPLOG
+            | C::HTML_PRINT_ISLAND
+            | C::HTML_PRINT_ISLAND_CLEAR
+            | C::TOOLTIP_SETFONT
+            | C::TOOLTIP_SETFONTSIZE
+            | C::TOOLTIP_CUSTOM
+            | C::TOOLTIP_FORMAT
+            | C::TOOLTIP_IMG
+            | C::SETBGIMAGE
+            | C::REMOVEBGIMAGE
+            | C::CLEARBGIMAGE
+            | C::PRINTK
+            | C::PRINTKL
+            | C::PRINTVK
+            | C::PRINTVKL
+            | C::PRINTSK
+            | C::PRINTSKL
+            | C::PRINTFORMK
+            | C::PRINTFORMKL
+            | C::PRINTFORMSK
+            | C::PRINTFORMSKL
+            | C::PRINTD
+            | C::PRINTDL
+            | C::PRINTVD
+            | C::PRINTVDL
+            | C::PRINTSD
+            | C::PRINTSDL
+            | C::PRINTFORMD
+            | C::PRINTFORMDL
+            | C::PRINTFORMSD
+            | C::PRINTFORMSDL
+            | C::PRINTSINGLE
+            | C::PRINTSINGLEV
+            | C::PRINTSINGLES
+            | C::PRINTSINGLEFORM
+            | C::PRINTSINGLEFORMS
+            | C::PRINTSINGLEK
+            | C::PRINTSINGLEVK
+            | C::PRINTSINGLESK
+            | C::PRINTSINGLEFORMK
+            | C::PRINTSINGLEFORMSK
+            | C::PRINTSINGLED
+            | C::PRINTSINGLEVD
+            | C::PRINTSINGLESD
+            | C::PRINTSINGLEFORMD
+            | C::PRINTSINGLEFORMSD
+            | C::PRINTCK
+            | C::PRINTLCK
+            | C::PRINTFORMCK
+            | C::PRINTFORMLCK
+            | C::PRINTCD
+            | C::PRINTLCD
+            | C::PRINTFORMCD
+            | C::PRINTFORMLCD
+            | C::PRINTBUTTON
+            | C::PRINTBUTTONC
+            | C::PRINTBUTTONLC
+            | C::PRINTPLAIN
+            | C::PRINTPLAINFORM
+            | C::CLEARLINE
+            | C::REUSELASTLINE
+            | C::CUPCHECK
+            | C::ADDVOIDCHARA
+            | C::SAVEDATA
+            | C::DELDATA
+            | C::SAVEGLOBAL
+            | C::LOADGLOBAL
+            | C::RESETDATA
+            | C::RESETGLOBAL
+            | C::STRLEN
+            | C::STRLENFORM
+            | C::STRLENU
+            | C::STRLENFORMU
+            | C::SWAPCHARA
+            | C::COPYCHARA
+            | C::ADDCOPYCHARA
+            | C::SPLIT
+            | C::SETCOLOR
+            | C::SETCOLORBYNAME
+            | C::RESETCOLOR
+            | C::SETBGCOLOR
+            | C::SETBGCOLORBYNAME
+            | C::RESETBGCOLOR
+            | C::FONTBOLD
+            | C::FONTITALIC
+            | C::FONTREGULAR
+            | C::SORTCHARA
+            | C::FONTSTYLE
+            | C::ALIGNMENT
+            | C::CUSTOMDRAWLINE
+            | C::DRAWLINEFORM
+            | C::CLEARTEXTBOX
+            | C::SETFONT
+            | C::SWAP
+            | C::RANDOMIZE
+            | C::DUMPRAND
+            | C::INITRAND
+            | C::REDRAW
+            | C::SETBIT
+            | C::CLEARBIT
+            | C::INVERTBIT
+            | C::DELALLCHARA
+            | C::PICKUPCHARA
+            | C::VARSET
+            | C::CVARSET
+            | C::RESET_STAIN
+            | C::ARRAYSHIFT
+            | C::ARRAYREMOVE
+            | C::ARRAYSORT
+            | C::ARRAYSORTLOCALE
+            | C::MATCHALL
+            | C::ARRAYCOPY
+            | C::VARI
+            | C::VARS
+            | C::PLAYSOUND
+            | C::STOPSOUND
+            | C::PLAYBGM
+            | C::STOPBGM
+            | C::SETSOUNDVOLUME
+            | C::SETBGMVOLUME
+            | C::BITMAP_CACHE_ENABLE
+            | C::SAVEVAR
+            | C::LOADVAR
+            | C::SAVECHARA
+            | C::LOADCHARA
+            | C::REF
+            | C::REFBYNAME
+            | C::HTML_PRINT
+            | C::HTML_TAGSPLIT
+            | C::PRINT_IMG
+            | C::PRINT_RECT
+            | C::PRINT_SPACE
+            | C::TOOLTIP_SETCOLOR
+            | C::TOOLTIP_SETDELAY
+            | C::TOOLTIP_SETDURATION
+            | C::VARSIZE
+            | C::GETTIME
+            | C::POWER
+            | C::PRINTCPERLINE
+            | C::SAVENOS
+            | C::ENCODETOUNI
+            | C::DT_COLUMN_OPTIONS => MS.or(EX),
+        }
     }
 
-    pub fn arg_kind(self) -> ArgKind {
+    pub const fn arg_kind(self) -> ArgKind {
         self.meta().arg_kind
     }
 
-    pub fn is_method_safe(self) -> bool {
+    pub const fn is_method_safe(self) -> bool {
         self.flags().contains(InstructionFlags::METHOD_SAFE)
     }
 
-    pub fn is_flow_control(self) -> bool {
+    pub const fn is_flow_control(self) -> bool {
         self.flags().contains(InstructionFlags::FLOW_CONTROL)
     }
 
-    pub fn is_wait_input(self) -> bool {
+    pub const fn is_wait_input(self) -> bool {
         matches!(
             self,
             Self::WAIT
@@ -633,20 +1011,61 @@ impl FunctionCode {
         )
     }
 
-    pub fn is_partial(self) -> bool {
+    pub const fn is_partial(self) -> bool {
         self.flags().contains(InstructionFlags::PARTIAL)
     }
 
-    pub fn is_sif_forbidden(self) -> bool {
+    pub const fn is_sif_forbidden(self) -> bool {
         self.flags().contains(InstructionFlags::SIF_FORBIDDEN)
     }
 
-    pub fn is_debug(self) -> bool {
-        self.flags().contains(InstructionFlags::DEBUG_FUNC)
+    pub const fn is_debug(self) -> bool {
+        matches!(
+            self,
+            Self::DEBUGPRINT
+                | Self::DEBUGPRINTL
+                | Self::DEBUGPRINTFORM
+                | Self::DEBUGPRINTFORML
+                | Self::DEBUGCLEAR
+                | Self::ASSERT
+        )
     }
 
-    pub fn is_force_set_arg(self) -> bool {
+    pub const fn is_force_set_arg(self) -> bool {
         self.flags().contains(InstructionFlags::FORCE_SETARG)
+    }
+
+    /// C# `IS_PRINT` instructions other than the PRINTDATA and INPUT families: Process skips
+    /// them outright while skipPrint is on (their arguments are not evaluated).
+    pub fn is_skipped_while_skipping_print(self) -> bool {
+        use FunctionCode as C;
+        matches!(
+            self,
+            C::PRINT | C::PRINTL | C::PRINTW | C::PRINTV | C::PRINTVL | C::PRINTVW
+                | C::PRINTS | C::PRINTSL | C::PRINTSW
+                | C::PRINTFORM | C::PRINTFORML | C::PRINTFORMW
+                | C::PRINTFORMS | C::PRINTFORMSL | C::PRINTFORMSW
+                | C::PRINTK | C::PRINTKL | C::PRINTKW | C::PRINTVK | C::PRINTVKL | C::PRINTVKW
+                | C::PRINTSK | C::PRINTSKL | C::PRINTSKW
+                | C::PRINTFORMK | C::PRINTFORMKL | C::PRINTFORMKW
+                | C::PRINTFORMSK | C::PRINTFORMSKL | C::PRINTFORMSKW
+                | C::PRINTD | C::PRINTDL | C::PRINTDW | C::PRINTVD | C::PRINTVDL | C::PRINTVDW
+                | C::PRINTSD | C::PRINTSDL | C::PRINTSDW
+                | C::PRINTFORMD | C::PRINTFORMDL | C::PRINTFORMDW
+                | C::PRINTFORMSD | C::PRINTFORMSDL | C::PRINTFORMSDW
+                | C::PRINTSINGLE | C::PRINTSINGLEV | C::PRINTSINGLES
+                | C::PRINTSINGLEFORM | C::PRINTSINGLEFORMS
+                | C::PRINTSINGLEK | C::PRINTSINGLEVK | C::PRINTSINGLESK
+                | C::PRINTSINGLEFORMK | C::PRINTSINGLEFORMSK
+                | C::PRINTSINGLED | C::PRINTSINGLEVD | C::PRINTSINGLESD
+                | C::PRINTSINGLEFORMD | C::PRINTSINGLEFORMSD
+                | C::PRINTC | C::PRINTLC | C::PRINTFORMC | C::PRINTFORMLC
+                | C::PRINTCK | C::PRINTLCK | C::PRINTFORMCK | C::PRINTFORMLCK
+                | C::PRINTCD | C::PRINTLCD | C::PRINTFORMCD | C::PRINTFORMLCD
+                | C::BAR | C::BARL
+                | C::WAIT | C::FORCEWAIT | C::WAITANYKEY | C::TWAIT
+                | C::CLEARLINE | C::REUSELASTLINE
+        )
     }
 
     pub fn is_print_data(self) -> bool {
@@ -1107,369 +1526,362 @@ pub fn match_close_name(open: FunctionCode) -> &'static str {
         FunctionCode::DATALIST => "ENDLIST",
         FunctionCode::STRDATA => "ENDDATA",
         c if c.is_print_data() => "ENDDATA",
-        c if c.is_try_c() => "ENDCATCH",
+        c if c.is_try_c() => "CATCH",
+        FunctionCode::CATCH => "ENDCATCH",
         c if c.is_try_list() => "ENDFUNC",
         _ => "END",
     }
 }
 
-pub fn instruction_meta(code: FunctionCode) -> InstructionMeta {
+pub const fn instruction_meta(code: FunctionCode) -> InstructionMeta {
     use ArgKind as A;
     use FunctionCode as C;
-    use InstructionFlags as F;
 
-    const MS: F = F::METHOD_SAFE;
-    const FC: F = F::FLOW_CONTROL;
-    const PT: F = F::PARTIAL;
-    const SF: F = F::SIF_FORBIDDEN;
-    const DB: F = F::DEBUG_FUNC;
-    const FSA: F = F::FORCE_SETARG;
-    const EX: F = F::EXTENDED;
+    let (canonical_name, arg_kind) = match code {
+        C::Null => ("", A::Void),
+        C::Set => ("SET", A::SpSet),
+        C::Method => ("METHOD", A::SpMethod),
 
-    let m = |name: &'static str, flags: F, arg_kind: A| InstructionMeta {
-        code,
-        canonical_name: name,
-        flags,
-        arg_kind,
-    };
+        C::PRINT => ("PRINT", A::StrRaw),
+        C::PRINTL => ("PRINTL", A::StrRaw),
+        C::PRINTW => ("PRINTW", A::StrRaw),
+        C::PRINTV => ("PRINTV", A::SpPrintV),
+        C::PRINTVL => ("PRINTVL", A::SpPrintV),
+        C::PRINTVW => ("PRINTVW", A::SpPrintV),
+        C::PRINTS => ("PRINTS", A::StrExpression),
+        C::PRINTSL => ("PRINTSL", A::StrExpression),
+        C::PRINTSW => ("PRINTSW", A::StrExpression),
+        C::PRINTFORM => ("PRINTFORM", A::FormStr),
+        C::PRINTFORML => ("PRINTFORML", A::FormStr),
+        C::PRINTFORMW => ("PRINTFORMW", A::FormStr),
+        C::PRINTN => ("PRINTN", A::StrRaw),
+        C::PRINTVN => ("PRINTVN", A::SpPrintV),
+        C::PRINTSN => ("PRINTSN", A::StrExpression),
+        C::PRINTFORMN => ("PRINTFORMN", A::FormStr),
+        C::PRINTFORMSN => ("PRINTFORMSN", A::StrExpression),
+        C::INPUTANY => ("INPUTANY", A::Void),
+        C::BINPUT => ("BINPUT", A::SpInput),
+        C::BINPUTS => ("BINPUTS", A::SpInputS),
+        C::ONEBINPUT => ("ONEBINPUT", A::SpInput),
+        C::ONEBINPUTS => ("ONEBINPUTS", A::SpInputS),
+        C::SKIPLOG => ("SKIPLOG", A::IntExpression),
+        C::HTML_PRINT_ISLAND => ("HTML_PRINT_ISLAND", A::SpHtmlPrint),
+        C::HTML_PRINT_ISLAND_CLEAR => ("HTML_PRINT_ISLAND_CLEAR", A::IntExpressionNullable),
+        C::TOOLTIP_SETFONT => ("TOOLTIP_SETFONT", A::StrExpression),
+        C::TOOLTIP_SETFONTSIZE => ("TOOLTIP_SETFONTSIZE", A::IntExpression),
+        C::TOOLTIP_CUSTOM => ("TOOLTIP_CUSTOM", A::IntExpression),
+        C::TOOLTIP_FORMAT => ("TOOLTIP_FORMAT", A::IntExpression),
+        C::TOOLTIP_IMG => ("TOOLTIP_IMG", A::IntExpression),
+        C::SETBGIMAGE => ("SETBGIMAGE", A::SpSetBgImage),
+        C::REMOVEBGIMAGE => ("REMOVEBGIMAGE", A::SpRemoveBgImage),
+        C::CLEARBGIMAGE => ("CLEARBGIMAGE", A::Void),
+        C::PRINTFORMS => ("PRINTFORMS", A::StrExpression),
+        C::PRINTFORMSL => ("PRINTFORMSL", A::StrExpression),
+        C::PRINTFORMSW => ("PRINTFORMSW", A::StrExpression),
 
-    match code {
-        C::Null => m("", F::NONE, A::Void),
-        C::Set => m("SET", MS.or(EX), A::SpSet),
-        C::Method => m("METHOD", MS.or(EX), A::SpMethod),
+        C::PRINTK => ("PRINTK", A::StrRaw),
+        C::PRINTKL => ("PRINTKL", A::StrRaw),
+        C::PRINTKW => ("PRINTKW", A::StrRaw),
+        C::PRINTVK => ("PRINTVK", A::SpPrintV),
+        C::PRINTVKL => ("PRINTVKL", A::SpPrintV),
+        C::PRINTVKW => ("PRINTVKW", A::SpPrintV),
+        C::PRINTSK => ("PRINTSK", A::StrExpression),
+        C::PRINTSKL => ("PRINTSKL", A::StrExpression),
+        C::PRINTSKW => ("PRINTSKW", A::StrExpression),
+        C::PRINTFORMK => ("PRINTFORMK", A::FormStr),
+        C::PRINTFORMKL => ("PRINTFORMKL", A::FormStr),
+        C::PRINTFORMKW => ("PRINTFORMKW", A::FormStr),
+        C::PRINTFORMSK => ("PRINTFORMSK", A::StrExpression),
+        C::PRINTFORMSKL => ("PRINTFORMSKL", A::StrExpression),
+        C::PRINTFORMSKW => ("PRINTFORMSKW", A::StrExpression),
 
-        C::PRINT => m("PRINT", MS, A::StrRaw),
-        C::PRINTL => m("PRINTL", MS, A::StrRaw),
-        C::PRINTW => m("PRINTW", F::NONE, A::StrRaw),
-        C::PRINTV => m("PRINTV", MS, A::SpPrintV),
-        C::PRINTVL => m("PRINTVL", MS, A::SpPrintV),
-        C::PRINTVW => m("PRINTVW", F::NONE, A::SpPrintV),
-        C::PRINTS => m("PRINTS", MS, A::StrExpression),
-        C::PRINTSL => m("PRINTSL", MS, A::StrExpression),
-        C::PRINTSW => m("PRINTSW", F::NONE, A::StrExpression),
-        C::PRINTFORM => m("PRINTFORM", MS, A::FormStr),
-        C::PRINTFORML => m("PRINTFORML", MS, A::FormStr),
-        C::PRINTFORMW => m("PRINTFORMW", F::NONE, A::FormStr),
-        C::PRINTN => m("PRINTN", EX, A::StrRaw),
-        C::PRINTVN => m("PRINTVN", EX, A::SpPrintV),
-        C::PRINTSN => m("PRINTSN", EX, A::StrExpression),
-        C::PRINTFORMN => m("PRINTFORMN", EX, A::FormStr),
-        C::PRINTFORMSN => m("PRINTFORMSN", EX, A::StrExpression),
-        C::INPUTANY => m("INPUTANY", EX, A::Void),
-        C::BINPUT => m("BINPUT", EX, A::SpInput),
-        C::BINPUTS => m("BINPUTS", EX, A::SpInputS),
-        C::ONEBINPUT => m("ONEBINPUT", EX, A::SpInput),
-        C::ONEBINPUTS => m("ONEBINPUTS", EX, A::SpInputS),
-        C::SKIPLOG => m("SKIPLOG", MS.or(EX), A::IntExpression),
-        C::HTML_PRINT_ISLAND => m("HTML_PRINT_ISLAND", MS.or(EX), A::SpHtmlPrint),
-        C::HTML_PRINT_ISLAND_CLEAR => m("HTML_PRINT_ISLAND_CLEAR", MS.or(EX), A::Void),
-        C::TOOLTIP_SETFONT => m("TOOLTIP_SETFONT", MS.or(EX), A::StrExpression),
-        C::TOOLTIP_SETFONTSIZE => m("TOOLTIP_SETFONTSIZE", MS.or(EX), A::IntExpression),
-        C::TOOLTIP_CUSTOM => m("TOOLTIP_CUSTOM", MS.or(EX), A::IntExpression),
-        C::TOOLTIP_FORMAT => m("TOOLTIP_FORMAT", MS.or(EX), A::IntExpression),
-        C::TOOLTIP_IMG => m("TOOLTIP_IMG", MS.or(EX), A::IntExpression),
-        C::SETBGIMAGE => m("SETBGIMAGE", MS.or(EX), A::SpSetBgImage),
-        C::REMOVEBGIMAGE => m("REMOVEBGIMAGE", MS.or(EX), A::SpRemoveBgImage),
-        C::CLEARBGIMAGE => m("CLEARBGIMAGE", MS.or(EX), A::Void),
-        C::PRINTFORMS => m("PRINTFORMS", MS, A::StrExpression),
-        C::PRINTFORMSL => m("PRINTFORMSL", MS, A::StrExpression),
-        C::PRINTFORMSW => m("PRINTFORMSW", F::NONE, A::StrExpression),
+        C::PRINTD => ("PRINTD", A::StrRaw),
+        C::PRINTDL => ("PRINTDL", A::StrRaw),
+        C::PRINTDW => ("PRINTDW", A::StrRaw),
+        C::PRINTVD => ("PRINTVD", A::SpPrintV),
+        C::PRINTVDL => ("PRINTVDL", A::SpPrintV),
+        C::PRINTVDW => ("PRINTVDW", A::SpPrintV),
+        C::PRINTSD => ("PRINTSD", A::StrExpression),
+        C::PRINTSDL => ("PRINTSDL", A::StrExpression),
+        C::PRINTSDW => ("PRINTSDW", A::StrExpression),
+        C::PRINTFORMD => ("PRINTFORMD", A::FormStr),
+        C::PRINTFORMDL => ("PRINTFORMDL", A::FormStr),
+        C::PRINTFORMDW => ("PRINTFORMDW", A::FormStr),
+        C::PRINTFORMSD => ("PRINTFORMSD", A::StrExpression),
+        C::PRINTFORMSDL => ("PRINTFORMSDL", A::StrExpression),
+        C::PRINTFORMSDW => ("PRINTFORMSDW", A::StrExpression),
 
-        C::PRINTK => m("PRINTK", MS.or(EX), A::StrRaw),
-        C::PRINTKL => m("PRINTKL", MS.or(EX), A::StrRaw),
-        C::PRINTKW => m("PRINTKW", EX, A::StrRaw),
-        C::PRINTVK => m("PRINTVK", MS.or(EX), A::SpPrintV),
-        C::PRINTVKL => m("PRINTVKL", MS.or(EX), A::SpPrintV),
-        C::PRINTVKW => m("PRINTVKW", EX, A::SpPrintV),
-        C::PRINTSK => m("PRINTSK", MS.or(EX), A::StrExpression),
-        C::PRINTSKL => m("PRINTSKL", MS.or(EX), A::StrExpression),
-        C::PRINTSKW => m("PRINTSKW", EX, A::StrExpression),
-        C::PRINTFORMK => m("PRINTFORMK", MS.or(EX), A::FormStr),
-        C::PRINTFORMKL => m("PRINTFORMKL", MS.or(EX), A::FormStr),
-        C::PRINTFORMKW => m("PRINTFORMKW", EX, A::FormStr),
-        C::PRINTFORMSK => m("PRINTFORMSK", MS.or(EX), A::StrExpression),
-        C::PRINTFORMSKL => m("PRINTFORMSKL", MS.or(EX), A::StrExpression),
-        C::PRINTFORMSKW => m("PRINTFORMSKW", EX, A::StrExpression),
+        C::PRINTSINGLE => ("PRINTSINGLE", A::StrRaw),
+        C::PRINTSINGLEV => ("PRINTSINGLEV", A::SpPrintV),
+        C::PRINTSINGLES => ("PRINTSINGLES", A::StrExpression),
+        C::PRINTSINGLEFORM => ("PRINTSINGLEFORM", A::FormStr),
+        C::PRINTSINGLEFORMS => ("PRINTSINGLEFORMS", A::StrExpression),
+        C::PRINTSINGLEK => ("PRINTSINGLEK", A::StrRaw),
+        C::PRINTSINGLEVK => ("PRINTSINGLEVK", A::SpPrintV),
+        C::PRINTSINGLESK => ("PRINTSINGLESK", A::StrExpression),
+        C::PRINTSINGLEFORMK => ("PRINTSINGLEFORMK", A::FormStr),
+        C::PRINTSINGLEFORMSK => ("PRINTSINGLEFORMSK", A::StrExpression),
+        C::PRINTSINGLED => ("PRINTSINGLED", A::StrRaw),
+        C::PRINTSINGLEVD => ("PRINTSINGLEVD", A::SpPrintV),
+        C::PRINTSINGLESD => ("PRINTSINGLESD", A::StrExpression),
+        C::PRINTSINGLEFORMD => ("PRINTSINGLEFORMD", A::FormStr),
+        C::PRINTSINGLEFORMSD => ("PRINTSINGLEFORMSD", A::StrExpression),
 
-        C::PRINTD => m("PRINTD", MS.or(EX), A::StrRaw),
-        C::PRINTDL => m("PRINTDL", MS.or(EX), A::StrRaw),
-        C::PRINTDW => m("PRINTDW", EX, A::StrRaw),
-        C::PRINTVD => m("PRINTVD", MS.or(EX), A::SpPrintV),
-        C::PRINTVDL => m("PRINTVDL", MS.or(EX), A::SpPrintV),
-        C::PRINTVDW => m("PRINTVDW", EX, A::SpPrintV),
-        C::PRINTSD => m("PRINTSD", MS.or(EX), A::StrExpression),
-        C::PRINTSDL => m("PRINTSDL", MS.or(EX), A::StrExpression),
-        C::PRINTSDW => m("PRINTSDW", EX, A::StrExpression),
-        C::PRINTFORMD => m("PRINTFORMD", MS.or(EX), A::FormStr),
-        C::PRINTFORMDL => m("PRINTFORMDL", MS.or(EX), A::FormStr),
-        C::PRINTFORMDW => m("PRINTFORMDW", EX, A::FormStr),
-        C::PRINTFORMSD => m("PRINTFORMSD", MS.or(EX), A::StrExpression),
-        C::PRINTFORMSDL => m("PRINTFORMSDL", MS.or(EX), A::StrExpression),
-        C::PRINTFORMSDW => m("PRINTFORMSDW", EX, A::StrExpression),
+        C::PRINTC => ("PRINTC", A::StrRaw),
+        C::PRINTLC => ("PRINTLC", A::StrRaw),
+        C::PRINTFORMC => ("PRINTFORMC", A::FormStr),
+        C::PRINTFORMLC => ("PRINTFORMLC", A::FormStr),
+        C::PRINTCK => ("PRINTCK", A::StrRaw),
+        C::PRINTLCK => ("PRINTLCK", A::StrRaw),
+        C::PRINTFORMCK => ("PRINTFORMCK", A::FormStr),
+        C::PRINTFORMLCK => ("PRINTFORMLCK", A::FormStr),
+        C::PRINTCD => ("PRINTCD", A::StrRaw),
+        C::PRINTLCD => ("PRINTLCD", A::StrRaw),
+        C::PRINTFORMCD => ("PRINTFORMCD", A::FormStr),
+        C::PRINTFORMLCD => ("PRINTFORMLCD", A::FormStr),
 
-        C::PRINTSINGLE => m("PRINTSINGLE", MS.or(EX), A::StrRaw),
-        C::PRINTSINGLEV => m("PRINTSINGLEV", MS.or(EX), A::SpPrintV),
-        C::PRINTSINGLES => m("PRINTSINGLES", MS.or(EX), A::StrExpression),
-        C::PRINTSINGLEFORM => m("PRINTSINGLEFORM", MS.or(EX), A::FormStr),
-        C::PRINTSINGLEFORMS => m("PRINTSINGLEFORMS", MS.or(EX), A::StrExpression),
-        C::PRINTSINGLEK => m("PRINTSINGLEK", MS.or(EX), A::StrRaw),
-        C::PRINTSINGLEVK => m("PRINTSINGLEVK", MS.or(EX), A::SpPrintV),
-        C::PRINTSINGLESK => m("PRINTSINGLESK", MS.or(EX), A::StrExpression),
-        C::PRINTSINGLEFORMK => m("PRINTSINGLEFORMK", MS.or(EX), A::FormStr),
-        C::PRINTSINGLEFORMSK => m("PRINTSINGLEFORMSK", MS.or(EX), A::StrExpression),
-        C::PRINTSINGLED => m("PRINTSINGLED", MS.or(EX), A::StrRaw),
-        C::PRINTSINGLEVD => m("PRINTSINGLEVD", MS.or(EX), A::SpPrintV),
-        C::PRINTSINGLESD => m("PRINTSINGLESD", MS.or(EX), A::StrExpression),
-        C::PRINTSINGLEFORMD => m("PRINTSINGLEFORMD", MS.or(EX), A::FormStr),
-        C::PRINTSINGLEFORMSD => m("PRINTSINGLEFORMSD", MS.or(EX), A::StrExpression),
+        C::PRINTDATA => ("PRINTDATA", A::SpPrintData),
+        C::PRINTDATAL => ("PRINTDATAL", A::SpPrintData),
+        C::PRINTDATAW => ("PRINTDATAW", A::SpPrintData),
+        C::PRINTDATAK => ("PRINTDATAK", A::SpPrintData),
+        C::PRINTDATAKL => ("PRINTDATAKL", A::SpPrintData),
+        C::PRINTDATAKW => ("PRINTDATAKW", A::SpPrintData),
+        C::PRINTDATAD => ("PRINTDATAD", A::SpPrintData),
+        C::PRINTDATADL => ("PRINTDATADL", A::SpPrintData),
+        C::PRINTDATADW => ("PRINTDATADW", A::SpPrintData),
 
-        C::PRINTC => m("PRINTC", MS, A::StrRaw),
-        C::PRINTLC => m("PRINTLC", MS, A::StrRaw),
-        C::PRINTFORMC => m("PRINTFORMC", MS, A::FormStr),
-        C::PRINTFORMLC => m("PRINTFORMLC", MS, A::FormStr),
-        C::PRINTCK => m("PRINTCK", MS.or(EX), A::StrRaw),
-        C::PRINTLCK => m("PRINTLCK", MS.or(EX), A::StrRaw),
-        C::PRINTFORMCK => m("PRINTFORMCK", MS.or(EX), A::FormStr),
-        C::PRINTFORMLCK => m("PRINTFORMLCK", MS.or(EX), A::FormStr),
-        C::PRINTCD => m("PRINTCD", MS.or(EX), A::StrRaw),
-        C::PRINTLCD => m("PRINTLCD", MS.or(EX), A::StrRaw),
-        C::PRINTFORMCD => m("PRINTFORMCD", MS.or(EX), A::FormStr),
-        C::PRINTFORMLCD => m("PRINTFORMLCD", MS.or(EX), A::FormStr),
-
-        C::PRINTDATA => m("PRINTDATA", MS.or(FC).or(SF).or(EX).or(FSA), A::SpPrintData),
-        C::PRINTDATAL => m("PRINTDATAL", MS.or(FC).or(SF).or(EX).or(FSA), A::SpPrintData),
-        C::PRINTDATAW => m("PRINTDATAW", FC.or(SF).or(EX).or(FSA), A::SpPrintData),
-        C::PRINTDATAK => m("PRINTDATAK", MS.or(FC).or(SF).or(EX).or(FSA), A::SpPrintData),
-        C::PRINTDATAKL => m("PRINTDATAKL", MS.or(FC).or(SF).or(EX).or(FSA), A::SpPrintData),
-        C::PRINTDATAKW => m("PRINTDATAKW", FC.or(SF).or(EX).or(FSA), A::SpPrintData),
-        C::PRINTDATAD => m("PRINTDATAD", MS.or(FC).or(SF).or(EX).or(FSA), A::SpPrintData),
-        C::PRINTDATADL => m("PRINTDATADL", MS.or(FC).or(SF).or(EX).or(FSA), A::SpPrintData),
-        C::PRINTDATADW => m("PRINTDATADW", FC.or(SF).or(EX).or(FSA), A::SpPrintData),
-
-        C::PRINTBUTTON => m("PRINTBUTTON", MS.or(EX), A::SpPrintButton),
-        C::PRINTBUTTONC => m("PRINTBUTTONC", MS.or(EX), A::SpPrintButton),
-        C::PRINTBUTTONLC => m("PRINTBUTTONLC", MS.or(EX), A::SpPrintButton),
-        C::PRINTPLAIN => m("PRINTPLAIN", MS.or(EX), A::StrRaw),
-        C::PRINTPLAINFORM => m("PRINTPLAINFORM", MS.or(EX), A::FormStr),
-        C::PRINT_ABL => m("PRINT_ABL", MS, A::IntExpression),
-        C::PRINT_TALENT => m("PRINT_TALENT", MS, A::IntExpression),
-        C::PRINT_MARK => m("PRINT_MARK", MS, A::IntExpression),
-        C::PRINT_EXP => m("PRINT_EXP", MS, A::IntExpression),
-        C::PRINT_PALAM => m("PRINT_PALAM", MS, A::IntExpression),
-        C::PRINT_ITEM => m("PRINT_ITEM", MS, A::Void),
-        C::PRINT_SHOPITEM => m("PRINT_SHOPITEM", MS, A::Void),
-        C::DRAWLINE => m("DRAWLINE", MS, A::Void),
-        C::BAR => m("BAR", MS, A::SpBar),
-        C::BARL => m("BARL", MS, A::SpBar),
-        C::TIMES => m("TIMES", MS, A::SpTimes),
-        C::WAIT => m("WAIT", F::NONE, A::Void),
-        C::INPUT => m("INPUT", F::NONE, A::SpInput),
-        C::INPUTS => m("INPUTS", EX, A::SpInputS),
-        C::TINPUT => m("TINPUT", EX, A::SpTInput),
-        C::TINPUTS => m("TINPUTS", EX, A::SpTInputS),
-        C::TONEINPUT => m("TONEINPUT", EX, A::SpTInput),
-        C::TONEINPUTS => m("TONEINPUTS", EX, A::SpTInputS),
-        C::TWAIT => m("TWAIT", EX, A::SpTWait),
-        C::WAITANYKEY => m("WAITANYKEY", EX, A::Void),
-        C::FORCEWAIT => m("FORCEWAIT", EX, A::Void),
-        C::ONEINPUT => m("ONEINPUT", EX, A::SpInput),
-        C::ONEINPUTS => m("ONEINPUTS", EX, A::SpInputS),
-        C::CLEARLINE => m("CLEARLINE", MS.or(EX), A::IntExpression),
-        C::REUSELASTLINE => m("REUSELASTLINE", MS.or(EX), A::FormStrNullable),
-        C::AWAIT => m("AWAIT", EX, A::IntExpressionNullable),
-        C::UPCHECK => m("UPCHECK", MS, A::Void),
-        C::CUPCHECK => m("CUPCHECK", MS.or(EX), A::IntExpression),
-        C::ADDCHARA => m("ADDCHARA", MS, A::IntAny),
-        C::ADDSPCHARA => m("ADDSPCHARA", MS, A::IntAny),
-        C::ADDDEFCHARA => m("ADDDEFCHARA", MS, A::Void),
-        C::ADDVOIDCHARA => m("ADDVOIDCHARA", MS.or(EX), A::Void),
-        C::DELCHARA => m("DELCHARA", MS, A::IntAny),
-        C::PUTFORM => m("PUTFORM", MS, A::FormStrNullable),
-        C::QUIT => m("QUIT", F::NONE, A::Void),
-        C::OUTPUTLOG => m("OUTPUTLOG", MS, A::SpOutputLog),
-        C::BEGIN => m("BEGIN", F::NONE, A::StrRaw),
-        C::SAVEGAME => m("SAVEGAME", F::NONE, A::Void),
-        C::LOADGAME => m("LOADGAME", F::NONE, A::Void),
-        C::SAVEDATA => m("SAVEDATA", MS.or(EX), A::SpSaveData),
-        C::LOADDATA => m("LOADDATA", EX, A::IntExpression),
-        C::DELDATA => m("DELDATA", MS.or(EX), A::IntExpression),
-        C::SAVEGLOBAL => m("SAVEGLOBAL", MS.or(EX), A::Void),
-        C::LOADGLOBAL => m("LOADGLOBAL", MS.or(EX), A::Void),
-        C::RESETDATA => m("RESETDATA", MS.or(EX), A::Void),
-        C::RESETGLOBAL => m("RESETGLOBAL", MS.or(EX), A::Void),
+        C::PRINTBUTTON => ("PRINTBUTTON", A::SpPrintButton),
+        C::PRINTBUTTONC => ("PRINTBUTTONC", A::SpPrintButton),
+        C::PRINTBUTTONLC => ("PRINTBUTTONLC", A::SpPrintButton),
+        C::PRINTPLAIN => ("PRINTPLAIN", A::StrRaw),
+        C::PRINTPLAINFORM => ("PRINTPLAINFORM", A::FormStr),
+        C::PRINT_ABL => ("PRINT_ABL", A::IntExpression),
+        C::PRINT_TALENT => ("PRINT_TALENT", A::IntExpression),
+        C::PRINT_MARK => ("PRINT_MARK", A::IntExpression),
+        C::PRINT_EXP => ("PRINT_EXP", A::IntExpression),
+        C::PRINT_PALAM => ("PRINT_PALAM", A::IntExpression),
+        C::PRINT_ITEM => ("PRINT_ITEM", A::Void),
+        C::PRINT_SHOPITEM => ("PRINT_SHOPITEM", A::Void),
+        C::DRAWLINE => ("DRAWLINE", A::Void),
+        C::BAR => ("BAR", A::SpBar),
+        C::BARL => ("BARL", A::SpBar),
+        C::TIMES => ("TIMES", A::SpTimes),
+        C::WAIT => ("WAIT", A::Void),
+        C::INPUT => ("INPUT", A::SpInput),
+        C::INPUTS => ("INPUTS", A::SpInputS),
+        C::TINPUT => ("TINPUT", A::SpTInput),
+        C::TINPUTS => ("TINPUTS", A::SpTInputS),
+        C::TONEINPUT => ("TONEINPUT", A::SpTInput),
+        C::TONEINPUTS => ("TONEINPUTS", A::SpTInputS),
+        C::TWAIT => ("TWAIT", A::SpTWait),
+        C::WAITANYKEY => ("WAITANYKEY", A::Void),
+        C::FORCEWAIT => ("FORCEWAIT", A::Void),
+        C::ONEINPUT => ("ONEINPUT", A::SpInput),
+        C::ONEINPUTS => ("ONEINPUTS", A::SpInputS),
+        C::CLEARLINE => ("CLEARLINE", A::IntExpression),
+        C::REUSELASTLINE => ("REUSELASTLINE", A::FormStrNullable),
+        C::AWAIT => ("AWAIT", A::IntExpressionNullable),
+        C::UPCHECK => ("UPCHECK", A::Void),
+        C::CUPCHECK => ("CUPCHECK", A::IntExpression),
+        C::ADDCHARA => ("ADDCHARA", A::IntAny),
+        C::ADDSPCHARA => ("ADDSPCHARA", A::IntAny),
+        C::ADDDEFCHARA => ("ADDDEFCHARA", A::Void),
+        C::ADDVOIDCHARA => ("ADDVOIDCHARA", A::Void),
+        C::DELCHARA => ("DELCHARA", A::IntAny),
+        C::PUTFORM => ("PUTFORM", A::FormStrNullable),
+        C::QUIT => ("QUIT", A::Void),
+        C::OUTPUTLOG => ("OUTPUTLOG", A::SpOutputLog),
+        C::BEGIN => ("BEGIN", A::StrRaw),
+        C::SAVEGAME => ("SAVEGAME", A::Void),
+        C::LOADGAME => ("LOADGAME", A::Void),
+        C::SAVEDATA => ("SAVEDATA", A::SpSaveData),
+        C::LOADDATA => ("LOADDATA", A::IntExpression),
+        C::DELDATA => ("DELDATA", A::IntExpression),
+        C::SAVEGLOBAL => ("SAVEGLOBAL", A::Void),
+        C::LOADGLOBAL => ("LOADGLOBAL", A::Void),
+        C::RESETDATA => ("RESETDATA", A::Void),
+        C::RESETGLOBAL => ("RESETGLOBAL", A::Void),
 
         // Flow control & blocks
-        C::SIF => m("SIF", MS.or(FC).or(SF).or(FSA), A::IntExpression),
-        C::IF => m("IF", MS.or(FC).or(SF).or(FSA), A::IntExpression),
-        C::ELSE => m("ELSE", MS.or(FC).or(PT).or(SF).or(FSA), A::Void),
-        C::ELSEIF => m("ELSEIF", MS.or(FC).or(PT).or(SF).or(FSA), A::IntExpression),
-        C::ENDIF => m("ENDIF", MS.or(FC).or(PT).or(SF).or(FSA), A::Void),
-        C::SELECTCASE => m("SELECTCASE", MS.or(FC).or(SF).or(EX).or(FSA), A::SelectCase),
-        C::CASE => m("CASE", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Case),
-        C::CASEELSE => m("CASEELSE", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Void),
-        C::ENDSELECT => m("ENDSELECT", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Void),
-        C::REPEAT => m("REPEAT", MS.or(FC).or(SF).or(FSA), A::IntExpression),
-        C::REND => m("REND", MS.or(FC).or(PT).or(SF).or(FSA), A::Void),
-        C::FOR => m("FOR", MS.or(FC).or(SF).or(EX).or(FSA), A::SpForNext),
-        C::NEXT => m("NEXT", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Void),
-        C::WHILE => m("WHILE", MS.or(FC).or(SF).or(EX).or(FSA), A::IntExpression),
-        C::WEND => m("WEND", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Void),
-        C::DO => m("DO", MS.or(FC).or(SF).or(EX).or(FSA), A::Void),
-        C::LOOP => m("LOOP", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::IntExpression),
-        C::CONTINUE => m("CONTINUE", MS.or(FC).or(FSA), A::Void),
-        C::BREAK => m("BREAK", MS.or(FC).or(FSA), A::Void),
-        C::RETURN => m("RETURN", FC.or(FSA), A::SpReturn),
-        C::RETURNFORM => m("RETURNFORM", FC.or(EX).or(FSA), A::SpReturnForm),
-        C::RETURNF => m("RETURNF", MS.or(FC).or(EX).or(FSA), A::SpReturnF),
+        C::SIF => ("SIF", A::IntExpression),
+        C::IF => ("IF", A::IntExpression),
+        C::ELSE => ("ELSE", A::Void),
+        C::ELSEIF => ("ELSEIF", A::IntExpression),
+        C::ENDIF => ("ENDIF", A::Void),
+        C::SELECTCASE => ("SELECTCASE", A::SelectCase),
+        C::CASE => ("CASE", A::Case),
+        C::CASEELSE => ("CASEELSE", A::Void),
+        C::ENDSELECT => ("ENDSELECT", A::Void),
+        C::REPEAT => ("REPEAT", A::IntExpression),
+        C::REND => ("REND", A::Void),
+        C::FOR => ("FOR", A::SpForNext),
+        C::NEXT => ("NEXT", A::Void),
+        C::WHILE => ("WHILE", A::IntExpression),
+        C::WEND => ("WEND", A::Void),
+        C::DO => ("DO", A::Void),
+        C::LOOP => ("LOOP", A::IntExpression),
+        C::CONTINUE => ("CONTINUE", A::Void),
+        C::BREAK => ("BREAK", A::Void),
+        C::RETURN => ("RETURN", A::SpReturn),
+        C::RETURNFORM => ("RETURNFORM", A::SpReturnForm),
+        C::RETURNF => ("RETURNF", A::SpReturnF),
 
-        C::STRLEN => m("STRLEN", MS.or(EX), A::StrExpression),
-        C::STRLENFORM => m("STRLENFORM", MS.or(EX), A::FormStrNullable),
-        C::STRLENU => m("STRLENU", MS.or(EX), A::StrExpression),
-        C::STRLENFORMU => m("STRLENFORMU", MS.or(EX), A::FormStrNullable),
-        C::SWAPCHARA => m("SWAPCHARA", MS.or(EX), A::IntAny),
-        C::COPYCHARA => m("COPYCHARA", MS.or(EX), A::IntAny),
-        C::ADDCOPYCHARA => m("ADDCOPYCHARA", MS.or(EX), A::IntAny),
-        C::SPLIT => m("SPLIT", MS.or(EX), A::SpSplit),
-        C::SETCOLOR => m("SETCOLOR", MS.or(EX), A::SpColor),
-        C::SETCOLORBYNAME => m("SETCOLORBYNAME", MS.or(EX), A::SpColorByName),
-        C::RESETCOLOR => m("RESETCOLOR", MS.or(EX), A::Void),
-        C::SETBGCOLOR => m("SETBGCOLOR", MS.or(EX), A::SpColor),
-        C::SETBGCOLORBYNAME => m("SETBGCOLORBYNAME", MS.or(EX), A::SpColorByName),
-        C::RESETBGCOLOR => m("RESETBGCOLOR", MS.or(EX), A::Void),
-        C::FONTBOLD => m("FONTBOLD", MS.or(EX), A::Void),
-        C::FONTITALIC => m("FONTITALIC", MS.or(EX), A::Void),
-        C::FONTREGULAR => m("FONTREGULAR", MS.or(EX), A::Void),
-        C::SORTCHARA => m("SORTCHARA", MS.or(EX), A::SpSortChara),
-        C::FONTSTYLE => m("FONTSTYLE", MS.or(EX), A::IntExpressionNullable),
-        C::ALIGNMENT => m("ALIGNMENT", MS.or(EX), A::SpAlignment),
-        C::CUSTOMDRAWLINE => m("CUSTOMDRAWLINE", MS.or(EX), A::StrRaw),
-        C::DRAWLINEFORM => m("DRAWLINEFORM", MS.or(EX), A::FormStrNullable),
-        C::CLEARTEXTBOX => m("CLEARTEXTBOX", MS.or(EX), A::Void),
-        C::SETFONT => m("SETFONT", MS.or(EX), A::StrExpressionNullable),
-        C::SWAP => m("SWAP", MS.or(EX), A::SpSwap),
-        C::RANDOMIZE => m("RANDOMIZE", MS.or(EX), A::IntExpressionNullable),
-        C::DUMPRAND => m("DUMPRAND", MS.or(EX), A::Void),
-        C::INITRAND => m("INITRAND", MS.or(EX), A::Void),
-        C::REDRAW => m("REDRAW", MS.or(EX), A::IntExpression),
-        C::CALLTRAIN => m("CALLTRAIN", EX, A::IntExpression),
-        C::STOPCALLTRAIN => m("STOPCALLTRAIN", EX, A::Void),
-        C::DOTRAIN => m("DOTRAIN", EX, A::IntExpression),
+        // C# STRLEN_Instruction uses STR_NULLABLE: the raw text, quotes included.
+        C::STRLEN => ("STRLEN", A::StrRaw),
+        C::STRLENFORM => ("STRLENFORM", A::FormStrNullable),
+        C::STRLENU => ("STRLENU", A::StrRaw),
+        C::STRLENFORMU => ("STRLENFORMU", A::FormStrNullable),
+        C::SWAPCHARA => ("SWAPCHARA", A::IntAny),
+        C::COPYCHARA => ("COPYCHARA", A::IntAny),
+        C::ADDCOPYCHARA => ("ADDCOPYCHARA", A::IntAny),
+        C::SPLIT => ("SPLIT", A::SpSplit),
+        C::SETCOLOR => ("SETCOLOR", A::SpColor),
+        C::SETCOLORBYNAME => ("SETCOLORBYNAME", A::SpColorByName),
+        C::RESETCOLOR => ("RESETCOLOR", A::Void),
+        C::SETBGCOLOR => ("SETBGCOLOR", A::SpColor),
+        C::SETBGCOLORBYNAME => ("SETBGCOLORBYNAME", A::SpColorByName),
+        C::RESETBGCOLOR => ("RESETBGCOLOR", A::Void),
+        C::FONTBOLD => ("FONTBOLD", A::Void),
+        C::FONTITALIC => ("FONTITALIC", A::Void),
+        C::FONTREGULAR => ("FONTREGULAR", A::Void),
+        C::SORTCHARA => ("SORTCHARA", A::SpSortChara),
+        C::FONTSTYLE => ("FONTSTYLE", A::IntExpressionNullable),
+        C::ALIGNMENT => ("ALIGNMENT", A::SpAlignment),
+        C::CUSTOMDRAWLINE => ("CUSTOMDRAWLINE", A::StrRaw),
+        C::DRAWLINEFORM => ("DRAWLINEFORM", A::FormStrNullable),
+        C::CLEARTEXTBOX => ("CLEARTEXTBOX", A::Void),
+        C::SETFONT => ("SETFONT", A::StrExpressionNullable),
+        C::SWAP => ("SWAP", A::SpSwap),
+        C::RANDOMIZE => ("RANDOMIZE", A::IntExpressionNullable),
+        C::DUMPRAND => ("DUMPRAND", A::Void),
+        C::INITRAND => ("INITRAND", A::Void),
+        C::REDRAW => ("REDRAW", A::IntExpression),
+        C::CALLTRAIN => ("CALLTRAIN", A::IntExpression),
+        C::STOPCALLTRAIN => ("STOPCALLTRAIN", A::Void),
+        C::DOTRAIN => ("DOTRAIN", A::IntExpression),
 
-        C::DATA => m("DATA", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::StrRaw),
-        C::DATAFORM => m("DATAFORM", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::FormStrNullable),
-        C::ENDDATA => m("ENDDATA", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Void),
-        C::DATALIST => m("DATALIST", MS.or(FC).or(SF).or(EX).or(FSA), A::Void),
-        C::ENDLIST => m("ENDLIST", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Void),
-        C::STRDATA => m("STRDATA", MS.or(FC).or(SF).or(EX).or(FSA), A::SpStrData),
+        C::DATA => ("DATA", A::StrRaw),
+        C::DATAFORM => ("DATAFORM", A::FormStrNullable),
+        C::ENDDATA => ("ENDDATA", A::Void),
+        C::DATALIST => ("DATALIST", A::Void),
+        C::ENDLIST => ("ENDLIST", A::Void),
+        C::STRDATA => ("STRDATA", A::SpStrData),
 
-        C::SETBIT => m("SETBIT", MS.or(EX), A::SpBit),
-        C::CLEARBIT => m("CLEARBIT", MS.or(EX), A::SpBit),
-        C::INVERTBIT => m("INVERTBIT", MS.or(EX), A::SpBit),
-        C::DELALLCHARA => m("DELALLCHARA", MS.or(EX), A::Void),
-        C::PICKUPCHARA => m("PICKUPCHARA", MS.or(EX), A::IntAny),
-        C::VARSET => m("VARSET", MS.or(EX), A::SpVarSet),
-        C::CVARSET => m("CVARSET", MS.or(EX), A::SpCVarSet),
-        C::RESET_STAIN => m("RESET_STAIN", MS.or(EX), A::IntExpression),
-        C::FORCEKANA => m("FORCEKANA", EX, A::IntExpression),
-        C::SKIPDISP => m("SKIPDISP", EX, A::IntExpression),
-        C::NOSKIP => m("NOSKIP", MS.or(FC).or(SF).or(EX).or(FSA), A::Void),
-        C::ENDNOSKIP => m("ENDNOSKIP", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Void),
-        C::ARRAYSHIFT => m("ARRAYSHIFT", MS.or(EX), A::SpArrayShift),
-        C::ARRAYREMOVE => m("ARRAYREMOVE", MS.or(EX), A::SpArrayRemove),
-        C::ARRAYSORT => m("ARRAYSORT", MS.or(EX), A::SpArraySort),
-        C::ARRAYSORTLOCALE => m("ARRAYSORTLOCALE", MS.or(EX), A::SpArraySortLocale),
-        C::MATCHALL => m("MATCHALL", MS.or(EX), A::SpMatchAll),
-        C::ARRAYCOPY => m("ARRAYCOPY", MS.or(EX), A::SpArrayCopy),
+        C::SETBIT => ("SETBIT", A::SpBit),
+        C::CLEARBIT => ("CLEARBIT", A::SpBit),
+        C::INVERTBIT => ("INVERTBIT", A::SpBit),
+        C::DELALLCHARA => ("DELALLCHARA", A::Void),
+        C::PICKUPCHARA => ("PICKUPCHARA", A::IntAny),
+        C::VARSET => ("VARSET", A::SpVarSet),
+        C::CVARSET => ("CVARSET", A::SpCVarSet),
+        C::RESET_STAIN => ("RESET_STAIN", A::IntExpression),
+        C::FORCEKANA => ("FORCEKANA", A::IntExpression),
+        C::SKIPDISP => ("SKIPDISP", A::IntExpression),
+        C::NOSKIP => ("NOSKIP", A::Void),
+        C::ENDNOSKIP => ("ENDNOSKIP", A::Void),
+        C::ARRAYSHIFT => ("ARRAYSHIFT", A::SpArrayShift),
+        C::ARRAYREMOVE => ("ARRAYREMOVE", A::SpArrayRemove),
+        C::ARRAYSORT => ("ARRAYSORT", A::SpArraySort),
+        C::ARRAYSORTLOCALE => ("ARRAYSORTLOCALE", A::SpArraySortLocale),
+        C::MATCHALL => ("MATCHALL", A::SpMatchAll),
+        C::ARRAYCOPY => ("ARRAYCOPY", A::SpArrayCopy),
 
-        C::JUMP => m("JUMP", FC.or(FSA), A::SpJump),
-        C::CALL => m("CALL", FC.or(FSA), A::SpCall),
-        C::TRYJUMP => m("TRYJUMP", FC.or(EX).or(FSA), A::SpJump),
-        C::TRYCALL => m("TRYCALL", FC.or(EX).or(FSA), A::SpCall),
-        C::JUMPFORM => m("JUMPFORM", FC.or(EX).or(FSA), A::SpJumpForm),
-        C::CALLFORM => m("CALLFORM", FC.or(EX).or(FSA), A::SpCallForm),
-        C::TRYJUMPFORM => m("TRYJUMPFORM", FC.or(EX).or(FSA), A::SpJumpForm),
-        C::TRYCALLFORM => m("TRYCALLFORM", FC.or(EX).or(FSA), A::SpCallForm),
-        C::TRYCJUMP => m("TRYCJUMP", FC.or(SF).or(EX).or(FSA), A::SpJump),
-        C::TRYCCALL => m("TRYCCALL", FC.or(SF).or(EX).or(FSA), A::SpCall),
-        C::TRYCJUMPFORM => m("TRYCJUMPFORM", FC.or(SF).or(EX).or(FSA), A::SpJumpForm),
-        C::TRYCCALLFORM => m("TRYCCALLFORM", FC.or(SF).or(EX).or(FSA), A::SpCallForm),
-        C::CALLEVENT => m("CALLEVENT", FC.or(EX).or(FSA), A::SpCallEvent),
-        C::CALLF => m("CALLF", MS.or(FC).or(EX).or(FSA), A::SpCallF),
-        C::CALLFORMF => m("CALLFORMF", MS.or(FC).or(EX).or(FSA), A::SpCallFormF),
-        C::RESTART => m("RESTART", MS.or(FC).or(FSA), A::Void),
-        C::QUIT_AND_RESTART => m("QUIT_AND_RESTART", EX, A::Void),
-        C::FORCE_QUIT => m("FORCE_QUIT", EX, A::Void),
-        C::FORCE_QUIT_AND_RESTART => m("FORCE_QUIT_AND_RESTART", EX, A::Void),
-        C::FORCE_BEGIN => m("FORCE_BEGIN", EX, A::StrRaw),
-        C::TRYCALLF => m("TRYCALLF", MS.or(FC).or(EX).or(FSA), A::SpCallF),
-        C::TRYCALLFORMF => m("TRYCALLFORMF", MS.or(FC).or(EX).or(FSA), A::SpCallFormF),
+        C::JUMP => ("JUMP", A::SpJump),
+        C::CALL => ("CALL", A::SpCall),
+        C::TRYJUMP => ("TRYJUMP", A::SpJump),
+        C::TRYCALL => ("TRYCALL", A::SpCall),
+        C::JUMPFORM => ("JUMPFORM", A::SpJumpForm),
+        C::CALLFORM => ("CALLFORM", A::SpCallForm),
+        C::TRYJUMPFORM => ("TRYJUMPFORM", A::SpJumpForm),
+        C::TRYCALLFORM => ("TRYCALLFORM", A::SpCallForm),
+        C::TRYCJUMP => ("TRYCJUMP", A::SpJump),
+        C::TRYCCALL => ("TRYCCALL", A::SpCall),
+        C::TRYCJUMPFORM => ("TRYCJUMPFORM", A::SpJumpForm),
+        C::TRYCCALLFORM => ("TRYCCALLFORM", A::SpCallForm),
+        C::CALLEVENT => ("CALLEVENT", A::SpCallEvent),
+        C::CALLF => ("CALLF", A::SpCallF),
+        C::CALLFORMF => ("CALLFORMF", A::SpCallFormF),
+        C::RESTART => ("RESTART", A::Void),
+        C::QUIT_AND_RESTART => ("QUIT_AND_RESTART", A::Void),
+        C::FORCE_QUIT => ("FORCE_QUIT", A::Void),
+        C::FORCE_QUIT_AND_RESTART => ("FORCE_QUIT_AND_RESTART", A::Void),
+        C::FORCE_BEGIN => ("FORCE_BEGIN", A::StrRaw),
+        C::TRYCALLF => ("TRYCALLF", A::SpCallF),
+        C::TRYCALLFORMF => ("TRYCALLFORMF", A::SpCallFormF),
         // VARI/VARS register a function-local DYNAMIC variable at load time (erb_loader); the
         // statement itself does nothing at run time.
-        C::VARI => m("VARI", MS.or(EX), A::StrRaw),
-        C::VARS => m("VARS", MS.or(EX), A::StrRaw),
-        C::UPDATECHECK => m("UPDATECHECK", EX, A::Void),
-        C::CALLSHARP => m("CALLSHARP", EX, A::StrRaw),
-        C::PLAYSOUND => m("PLAYSOUND", MS.or(EX), A::SpOutputLog),
-        C::STOPSOUND => m("STOPSOUND", MS.or(EX), A::Void),
-        C::PLAYBGM => m("PLAYBGM", MS.or(EX), A::StrExpression),
-        C::STOPBGM => m("STOPBGM", MS.or(EX), A::Void),
-        C::SETSOUNDVOLUME => m("SETSOUNDVOLUME", MS.or(EX), A::IntExpression),
-        C::SETBGMVOLUME => m("SETBGMVOLUME", MS.or(EX), A::IntExpression),
+        C::VARI => ("VARI", A::StrRaw),
+        C::VARS => ("VARS", A::StrRaw),
+        C::UPDATECHECK => ("UPDATECHECK", A::Void),
+        C::CALLSHARP => ("CALLSHARP", A::StrRaw),
+        C::PLAYSOUND => ("PLAYSOUND", A::SpOutputLog),
+        C::STOPSOUND => ("STOPSOUND", A::Void),
+        C::PLAYBGM => ("PLAYBGM", A::StrExpression),
+        C::STOPBGM => ("STOPBGM", A::Void),
+        C::SETSOUNDVOLUME => ("SETSOUNDVOLUME", A::IntExpression),
+        C::SETBGMVOLUME => ("SETBGMVOLUME", A::IntExpression),
         // Text bitmap caching is a WinForms rendering detail; accepted and ignored.
-        C::BITMAP_CACHE_ENABLE => m("BITMAP_CACHE_ENABLE", MS.or(EX), A::IntExpression),
-        C::GOTO => m("GOTO", MS.or(FC).or(FSA), A::SpGoto),
-        C::TRYGOTO => m("TRYGOTO", MS.or(FC).or(EX).or(FSA), A::SpGoto),
-        C::GOTOFORM => m("GOTOFORM", MS.or(FC).or(EX).or(FSA), A::SpGotoForm),
-        C::TRYGOTOFORM => m("TRYGOTOFORM", MS.or(FC).or(EX).or(FSA), A::SpGotoForm),
-        C::TRYCGOTO => m("TRYCGOTO", MS.or(FC).or(SF).or(EX).or(FSA), A::SpGoto),
-        C::TRYCGOTOFORM => m("TRYCGOTOFORM", MS.or(FC).or(SF).or(EX).or(FSA), A::SpGotoForm),
-        C::CATCH => m("CATCH", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Void),
-        C::ENDCATCH => m("ENDCATCH", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Void),
-        C::TRYCALLLIST => m("TRYCALLLIST", FC.or(SF).or(EX).or(FSA), A::Void),
-        C::TRYJUMPLIST => m("TRYJUMPLIST", FC.or(SF).or(EX).or(FSA), A::Void),
-        C::TRYGOTOLIST => m("TRYGOTOLIST", MS.or(FC).or(SF).or(EX).or(FSA), A::Void),
-        C::FUNC => m("FUNC", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::SpFunc),
-        C::ENDFUNC => m("ENDFUNC", MS.or(FC).or(PT).or(SF).or(EX).or(FSA), A::Void),
+        C::BITMAP_CACHE_ENABLE => ("BITMAP_CACHE_ENABLE", A::IntExpression),
+        C::GOTO => ("GOTO", A::SpGoto),
+        C::TRYGOTO => ("TRYGOTO", A::SpGoto),
+        C::GOTOFORM => ("GOTOFORM", A::SpGotoForm),
+        C::TRYGOTOFORM => ("TRYGOTOFORM", A::SpGotoForm),
+        C::TRYCGOTO => ("TRYCGOTO", A::SpGoto),
+        C::TRYCGOTOFORM => ("TRYCGOTOFORM", A::SpGotoForm),
+        C::CATCH => ("CATCH", A::Void),
+        C::ENDCATCH => ("ENDCATCH", A::Void),
+        C::TRYCALLLIST => ("TRYCALLLIST", A::Void),
+        C::TRYJUMPLIST => ("TRYJUMPLIST", A::Void),
+        C::TRYGOTOLIST => ("TRYGOTOLIST", A::Void),
+        C::FUNC => ("FUNC", A::SpFunc),
+        C::ENDFUNC => ("ENDFUNC", A::Void),
 
-        C::DEBUGPRINT => m("DEBUGPRINT", MS.or(EX).or(DB), A::StrRaw),
-        C::DEBUGPRINTL => m("DEBUGPRINTL", MS.or(EX).or(DB), A::StrRaw),
-        C::DEBUGPRINTFORM => m("DEBUGPRINTFORM", MS.or(EX).or(DB), A::FormStrNullable),
-        C::DEBUGPRINTFORML => m("DEBUGPRINTFORML", MS.or(EX).or(DB), A::FormStrNullable),
-        C::DEBUGCLEAR => m("DEBUGCLEAR", MS.or(EX).or(DB), A::Void),
-        C::ASSERT => m("ASSERT", MS.or(EX).or(DB), A::IntExpression),
-        C::THROW => m("THROW", MS.or(FC).or(EX), A::FormStrNullable),
-        C::SAVEVAR => m("SAVEVAR", MS.or(EX), A::SpSaveVar),
-        C::LOADVAR => m("LOADVAR", MS.or(EX), A::StrExpression),
-        C::SAVECHARA => m("SAVECHARA", MS.or(EX), A::SpSaveChara),
-        C::LOADCHARA => m("LOADCHARA", MS.or(EX), A::StrExpression),
-        C::REF => m("REF", MS.or(EX), A::SpRef),
-        C::REFBYNAME => m("REFBYNAME", MS.or(EX), A::SpRefByName),
-        C::HTML_PRINT => m("HTML_PRINT", MS.or(EX), A::SpHtmlPrint),
-        C::HTML_TAGSPLIT => m("HTML_TAGSPLIT", MS.or(EX), A::SpHtmlTagSplit),
-        C::PRINT_IMG => m("PRINT_IMG", MS.or(EX), A::SpPrintImg),
-        C::PRINT_RECT => m("PRINT_RECT", MS.or(EX), A::SpPrintRect),
-        C::PRINT_SPACE => m("PRINT_SPACE", MS.or(EX), A::IntExpression),
-        C::TOOLTIP_SETCOLOR => m("TOOLTIP_SETCOLOR", MS.or(EX), A::SpTooltipColor),
-        C::TOOLTIP_SETDELAY => m("TOOLTIP_SETDELAY", MS.or(EX), A::IntExpression),
-        C::TOOLTIP_SETDURATION => m("TOOLTIP_SETDURATION", MS.or(EX), A::IntExpression),
-        C::INPUTMOUSEKEY => m("INPUTMOUSEKEY", EX, A::IntExpressionNullable),
-        C::VARSIZE => m("VARSIZE", MS.or(EX), A::SpVarSize),
-        C::GETTIME => m("GETTIME", MS.or(EX), A::Void),
-        C::POWER => m("POWER", MS.or(EX), A::SpPower),
-        C::PRINTCPERLINE => m("PRINTCPERLINE", MS.or(EX), A::SpGetInt),
-        C::SAVENOS => m("SAVENOS", MS.or(EX), A::SpGetInt),
-        C::ENCODETOUNI => m("ENCODETOUNI", MS.or(EX), A::FormStrNullable),
-        C::LLM_CHAT => m("LLM_CHAT", EX, A::SpLlm),
-        C::LLM_STREAM => m("LLM_STREAM", EX, A::SpLlm),
-        C::LLM_JSON => m("LLM_JSON", EX, A::SpLlm),
-        C::LLM_CANCEL => m("LLM_CANCEL", EX, A::Void),
-        C::DT_COLUMN_OPTIONS => m("DT_COLUMN_OPTIONS", MS.or(EX), A::SpDtColumnOptions),
-        C::LLM_MEM_ADD => m("LLM_MEM_ADD", EX, A::SpLlm),
-        C::LLM_MEM_SEARCH => m("LLM_MEM_SEARCH", EX, A::SpLlm),
-        C::LLM_HISTORY_ADD => m("LLM_HISTORY_ADD", EX, A::SpLlm),
-        C::LLM_HISTORY_CLEAR => m("LLM_HISTORY_CLEAR", EX, A::SpLlm),
-        C::LLM_HISTORY_POP => m("LLM_HISTORY_POP", EX, A::SpLlm),
-        C::LLM_IMAGE => m("LLM_IMAGE", EX, A::SpLlm),
+        C::DEBUGPRINT => ("DEBUGPRINT", A::StrRaw),
+        C::DEBUGPRINTL => ("DEBUGPRINTL", A::StrRaw),
+        C::DEBUGPRINTFORM => ("DEBUGPRINTFORM", A::FormStrNullable),
+        C::DEBUGPRINTFORML => ("DEBUGPRINTFORML", A::FormStrNullable),
+        C::DEBUGCLEAR => ("DEBUGCLEAR", A::Void),
+        C::ASSERT => ("ASSERT", A::IntExpression),
+        C::THROW => ("THROW", A::FormStrNullable),
+        C::SAVEVAR => ("SAVEVAR", A::SpSaveVar),
+        C::LOADVAR => ("LOADVAR", A::StrExpression),
+        C::SAVECHARA => ("SAVECHARA", A::SpSaveChara),
+        C::LOADCHARA => ("LOADCHARA", A::StrExpression),
+        C::REF => ("REF", A::SpRef),
+        C::REFBYNAME => ("REFBYNAME", A::SpRefByName),
+        C::HTML_PRINT => ("HTML_PRINT", A::SpHtmlPrint),
+        C::HTML_TAGSPLIT => ("HTML_TAGSPLIT", A::SpHtmlTagSplit),
+        C::PRINT_IMG => ("PRINT_IMG", A::SpPrintImg),
+        C::PRINT_RECT => ("PRINT_RECT", A::SpPrintRect),
+        C::PRINT_SPACE => ("PRINT_SPACE", A::IntExpression),
+        C::TOOLTIP_SETCOLOR => ("TOOLTIP_SETCOLOR", A::SpTooltipColor),
+        C::TOOLTIP_SETDELAY => ("TOOLTIP_SETDELAY", A::IntExpression),
+        C::TOOLTIP_SETDURATION => ("TOOLTIP_SETDURATION", A::IntExpression),
+        C::INPUTMOUSEKEY => ("INPUTMOUSEKEY", A::IntExpressionNullable),
+        C::VARSIZE => ("VARSIZE", A::SpVarSize),
+        C::GETTIME => ("GETTIME", A::Void),
+        C::POWER => ("POWER", A::SpPower),
+        C::PRINTCPERLINE => ("PRINTCPERLINE", A::SpGetInt),
+        C::SAVENOS => ("SAVENOS", A::SpGetInt),
+        C::ENCODETOUNI => ("ENCODETOUNI", A::FormStrNullable),
+        C::LLM_CHAT => ("LLM_CHAT", A::SpLlm),
+        C::LLM_STREAM => ("LLM_STREAM", A::SpLlm),
+        C::LLM_JSON => ("LLM_JSON", A::SpLlm),
+        C::LLM_CANCEL => ("LLM_CANCEL", A::Void),
+        C::DT_COLUMN_OPTIONS => ("DT_COLUMN_OPTIONS", A::SpDtColumnOptions),
+        C::LLM_MEM_ADD => ("LLM_MEM_ADD", A::SpLlm),
+        C::LLM_MEM_SEARCH => ("LLM_MEM_SEARCH", A::SpLlm),
+        C::LLM_HISTORY_ADD => ("LLM_HISTORY_ADD", A::SpLlm),
+        C::LLM_HISTORY_CLEAR => ("LLM_HISTORY_CLEAR", A::SpLlm),
+        C::LLM_HISTORY_POP => ("LLM_HISTORY_POP", A::SpLlm),
+        C::LLM_IMAGE => ("LLM_IMAGE", A::SpLlm),
+    };
+
+    InstructionMeta {
+        code,
+        canonical_name,
+        flags: code.flags(),
+        arg_kind,
     }
 }
 
@@ -1567,6 +1979,46 @@ mod print_props_tests {
                 }
             });
             assert_eq!(code.print_props(), expected, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn flags_and_is_debug_match_instruction_meta_for_all_codes() {
+        let codes: Vec<_> = (0u16..).map_while(FunctionCode::from_index).collect();
+        assert!(codes.len() > 200);
+        for &code in &codes {
+            let meta = instruction_meta(code);
+            assert_eq!(code.flags(), meta.flags, "{code:?}");
+            assert_eq!(
+                code.is_debug(),
+                code.flags().contains(InstructionFlags::DEBUG_FUNC),
+                "{code:?}"
+            );
+            assert_eq!(
+                code.is_method_safe(),
+                code.flags().contains(InstructionFlags::METHOD_SAFE),
+                "{code:?}"
+            );
+            assert_eq!(
+                code.is_flow_control(),
+                code.flags().contains(InstructionFlags::FLOW_CONTROL),
+                "{code:?}"
+            );
+            assert_eq!(
+                code.is_partial(),
+                code.flags().contains(InstructionFlags::PARTIAL),
+                "{code:?}"
+            );
+            assert_eq!(
+                code.is_sif_forbidden(),
+                code.flags().contains(InstructionFlags::SIF_FORBIDDEN),
+                "{code:?}"
+            );
+            assert_eq!(
+                code.is_force_set_arg(),
+                code.flags().contains(InstructionFlags::FORCE_SETARG),
+                "{code:?}"
+            );
         }
     }
 }

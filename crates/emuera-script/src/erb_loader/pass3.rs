@@ -126,26 +126,6 @@ pub(super) fn check_script(
     );
 }
 
-pub(super) fn is_link_checked_code(code: FunctionCode) -> bool {
-    matches!(
-        code,
-        FunctionCode::GOTO
-            | FunctionCode::TRYGOTO
-            | FunctionCode::TRYCGOTO
-            | FunctionCode::RETURNF
-            | FunctionCode::CALLEVENT
-            | FunctionCode::CALL
-            | FunctionCode::JUMP
-            | FunctionCode::TRYCALL
-            | FunctionCode::TRYJUMP
-            | FunctionCode::TRYCCALL
-            | FunctionCode::TRYCJUMP
-            | FunctionCode::CALLF
-            | FunctionCode::TRYCALLF
-            | FunctionCode::FUNC
-    )
-}
-
 /// Read-only inputs of Pass 3 steps A/B.
 struct ArgCheckEnv<'a> {
     config: &'a Config,
@@ -171,6 +151,10 @@ fn check_label_args(
     }
     let opts = env.opts;
     let mut use_call_form = false;
+    // `ReduceArgumentOnLoad` parses every argument to report its errors at load. A body that is
+    // about to be packed gets them built again from their text on first use, like any game that
+    // does not reduce (eraMegaten: 675 MiB of argument trees otherwise).
+    let keep_reduced = env.need_reduce && (opts.keep_bodies_unpacked || !fl.is_packable());
 
     // Step A: nestCheck & control-flow linking within the function
     nest_check_label(fl, diag);
@@ -222,8 +206,11 @@ fn check_label_args(
                 WarningLevel::Warn,
             );
         }
+        // C# LogicalLineParser warns (Lv0) about `X == v` assignment lines while parsing, so
+        // such lines are built at load even when arguments are not reduced.
+        let eq_assign = node.code == FunctionCode::Set && node.raw_arg(raw_arg_buf).contains("==");
         let wanted = !(node.code.is_debug() && !opts.debug_mode)
-            && (env.need_reduce || node.code.is_flow_control() || node.code.is_force_set_arg());
+            && (env.need_reduce || eq_assign || node.code.is_flow_control() || node.code.is_force_set_arg());
         if !wanted {
             continue;
         }
@@ -252,10 +239,7 @@ fn check_label_args(
         };
         match built {
             Ok(arg) => {
-                if env.need_reduce
-                    || matches!(arg, InstructionArg::Void)
-                    || is_link_checked_code(node.code)
-                {
+                if keep_reduced || matches!(arg, InstructionArg::Void) || node.code.is_link_checked() {
                     node.set_arg(arg);
                 } else {
                     collect_arg_user_calls(&arg, extra_user_calls);

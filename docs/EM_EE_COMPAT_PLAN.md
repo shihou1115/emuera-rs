@@ -9,6 +9,10 @@
 
 ---
 
+## v0.2.1 の全体目標
+
+バリアント互換性の向上を目標とします。[era_test の試験表](VARIANTS_V0_2_1.md)の8作品を修正対象とし、開発終了の eraGVT 社会派ニュース版、eraMegaten 0.309、eratohoK 1.29.3 は他作品の修正に伴う回帰確認のみ行います。[eraFL 0.4900](ERAFL_V0_2_1.md)では日送り、保存、再起動後のロードも確認します。
+
 ## v0.2.0 Stable Compatibility Matrix & Known Limitations
 
 互換ターゲットは `Emuera 1824 + 私家改造版 v24` と、その拡張の `EMv18+EEv56` です。この節は要約で、根拠と詳細は第 4〜8 節にあります。実機での最終確認項目は [STABILITY_CHECKLIST_V0_2_0.md](STABILITY_CHECKLIST_V0_2_0.md) を参照してください。
@@ -22,7 +26,7 @@
 | 文字コード | ✅ | Shift_JIS / UTF-8（BOM 有無）/ UTF-16（BOM） |
 | EM+EE 設定・`setting.json`・`.als`・ERD | ✅ | 第 3 節 |
 | リフレクション・動的変数・テキスト I/O 拡張 | ✅ | `VARI` / `VARS` の再実行は値を再初期化しません（第 4 節） |
-| `XML_*` / `MAP_*` / `DT_*` / `ZipSaveData` | ✅ | `XML_*` の XPath はサブセットで、未実装の軸指定はエラーになります |
+| `XML_*` / `MAP_*` / `DT_*` / `ZipSaveData` | ✅ | `XML_*` の XPath はサブセット（XPath 1.0 の 12 軸・`comment()`・`concat()` に対応。未対応の軸指定や関数はエラーになります） |
 | 入力拡張・`HTML_PRINT_ISLAND`・ツールチップ・背景画像 | ✅ | 第 6 節・第 8.4 節 |
 | マウスボタンの `GETKEYTRIGGERED` | ⚠️ | 前回の判定から 100 ms 以内なら、押して離した後でも未検出の変化を 1 回返します。判定間隔内に複数回押すと取りこぼす場合があります。`GETKEY` は現在の押下状態を返します |
 | HTML `<div>` レイアウト | ⚠️ | EM+EE 実機との 1px 単位の一致は未検証です |

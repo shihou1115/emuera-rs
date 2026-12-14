@@ -12,6 +12,10 @@ impl Drop for TestDir {
 }
 
 fn fixture(script: &str) -> (TestDir, Process) {
+    fixture_with_setting(script, None)
+}
+
+fn fixture_with_setting(script: &str, setting_json: Option<&str>) -> (TestDir, Process) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!("emuera-wave3a-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -27,6 +31,9 @@ fn fixture(script: &str) -> (TestDir, Process) {
     fs::create_dir(root.0.as_path().join("erb")).unwrap();
     fs::write(root.0.as_path().join("erb/test.erb"), format!("\u{feff}@SYSTEM_TITLE\n{script}\n")).unwrap();
     fs::write(root.0.as_path().join("csv/GAMEBASE.CSV"), "\u{feff}\u{30b3}\u{30fc}\u{30c9},12345\n").unwrap();
+    if let Some(json) = setting_json {
+        fs::write(root.0.as_path().join("setting.json"), json).unwrap();
+    }
     let game = RuntimeGame::load_from_dir(root.0.as_path(), None, false, false).unwrap();
     let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
     process.begin_title().unwrap();
@@ -161,15 +168,50 @@ fn any_input_and_primitive_mouse_results() {
 }
 
 #[test]
+fn vvii_inputmousekey_writes_and_clears_results_5_without_touching_results_0() {
+    let (_root, mut process) = fixture_with_setting(
+        "RESULTS:0 = keep\nRESULTS:5 = stale\nINPUTMOUSEKEY\nINPUTMOUSEKEY\nINPUTMOUSEKEY\nQUIT",
+        Some(r#"{"FontAntialias":1}"#),
+    );
+    assert_eq!(wait(&mut process).input_type, InputType::PrimitiveMouseKey);
+    submit(&mut process, InputResponse::MouseKey {
+        result0: 1, result1: 0x10_0000, result2: 10, result3: -10, result4: 0, result5: 0,
+        results: Some("POPUP_OK".into()),
+    });
+    assert_eq!(wait(&mut process).input_type, InputType::PrimitiveMouseKey);
+    assert_eq!(strings(&process)[0].as_deref(), Some("keep"));
+    assert_eq!(strings(&process)[5].as_deref(), Some("POPUP_OK"));
+    assert_eq!(ints(&process)[5], 0);
+
+    submit(&mut process, InputResponse::MouseKey {
+        result0: 1, result1: 0x10_0000, result2: 10, result3: -10, result4: 0, result5: 42,
+        results: None,
+    });
+    assert_eq!(wait(&mut process).input_type, InputType::PrimitiveMouseKey);
+    assert_eq!(strings(&process)[0].as_deref(), Some("keep"));
+    assert_eq!(strings(&process)[5].as_deref(), Some(""));
+    assert_eq!(ints(&process)[5], 42);
+
+    submit(&mut process, InputResponse::MouseKey {
+        result0: 1, result1: 0x10_0000, result2: 10, result3: -10, result4: 0, result5: 0,
+        results: None,
+    });
+    finish(&mut process);
+    assert_eq!(strings(&process)[0].as_deref(), Some("keep"));
+    assert_eq!(strings(&process)[5].as_deref(), Some(""));
+    assert_eq!(ints(&process)[5], 0);
+}
+
+#[test]
 fn print_n_variants_leave_a_pending_line_until_printl() {
     for instruction in ["PRINTN 3", "PRINTVN 3", r#"PRINTSN "3""#, "PRINTFORMN {3}", r#"PRINTFORMSN "3""#] {
         let (_root, mut process) = fixture(&format!("{instruction}\nPRINTL tail\nQUIT"));
         assert!(!wait(&mut process).flush_before_wait, "{instruction}");
         assert!(process.console_mut().take_frontend_events().iter().any(|event| matches!(event, FrontendEvent::PendingLine(Some(_)))));
-        assert_eq!(process.console().line_count(), 0);
+        assert_eq!(process.console().line_count(), 1, "only the load label line");
         submit(&mut process, InputResponse::Enter);
         finish(&mut process);
-        assert_eq!(process.console().line_count(), 1);
+        assert_eq!(process.console().line_count(), 2);
         assert!(process.console().html_get_printed_str(0).unwrap().contains("3tail"));
         assert!(process.console_mut().take_frontend_events().iter().any(|event| matches!(event, FrontendEvent::PendingLine(None))));
     }
@@ -223,6 +265,39 @@ QUIT
     submit(&mut process, InputResponse::Str("next".into()));
     finish(&mut process);
     assert!(process.console().html_island().is_empty());
+}
+
+#[test]
+fn html_island_orders_and_clears_by_layer() {
+    let (_root, mut process) = fixture(r#"
+HTML_PRINT_ISLAND "<div size='40px,100'><button value='top'>top</button></div>", 99
+HTML_PRINT_ISLAND "<div size='40px,100'><button value='back'>back</button></div>", 98
+WAIT
+HTML_PRINT_ISLAND_CLEAR 123
+WAIT
+HTML_PRINT_ISLAND_CLEAR 99
+WAIT
+HTML_PRINT_ISLAND_CLEAR
+QUIT
+"#);
+    assert!(process.game().diag.warnings().is_empty(), "{:?}", process.game().diag.warnings());
+    wait(&mut process);
+    let text_order = |p: &Process| -> Vec<String> {
+        p.console().html_island().iter().map(|line| line.to_plain_text()).collect()
+    };
+    assert_eq!(text_order(&process), ["back", "top"]);
+    submit(&mut process, InputResponse::Enter);
+    wait(&mut process);
+    assert_eq!(text_order(&process), ["back", "top"]);
+    submit(&mut process, InputResponse::Enter);
+    wait(&mut process);
+    assert_eq!(text_order(&process), ["back"]);
+    assert!(process.console().matches_active_str_button("back"));
+    assert!(!process.console().matches_active_str_button("top"));
+    submit(&mut process, InputResponse::Enter);
+    finish(&mut process);
+    assert!(process.console().html_island().is_empty());
+    assert!(process.game().diag.warnings().is_empty(), "{:?}", process.game().diag.warnings());
 }
 
 #[test]

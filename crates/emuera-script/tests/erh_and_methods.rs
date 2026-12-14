@@ -297,8 +297,9 @@ fn operators_precedence_short_circuit_inc_dec_and_min_neg() {
     assert_eq!(env.eval_int("(10 > 3 && 5 <= 5) ? 42 # 99"), 42);
     assert_eq!(env.eval_str("\"abc\" + \"def\""), "abcdef");
     assert_eq!(env.eval_str("\"ha\" * 3"), "hahaha");
-    // Fixed v24 string comparison (>= and <=)
-    assert_eq!(env.eval_int("\"b\" >= \"b\""), 1);
+    // C# 1824+v24 GreaterEqualStrStr/LessEqualStrStr both test `Compare < 0`
+    assert_eq!(env.eval_int("\"b\" >= \"b\""), 0);
+    assert_eq!(env.eval_int("\"a\" >= \"b\""), 1);
     assert_eq!(env.eval_int("\"a\" <= \"b\""), 1);
     assert_eq!(env.eval_int("\"c\" <= \"b\""), 0);
 
@@ -315,11 +316,10 @@ fn operators_precedence_short_circuit_inc_dec_and_min_neg() {
     assert_eq!(env.eval_int("FLAG:0--"), 7);
     assert_eq!(env.eval_int("--FLAG:0"), 5);
 
-    // v16: negating i64::MIN wraps and emits warning
+    // Negating i64::MIN wraps; C# prints a system line (checked in runtime_exec), not a warning.
     env.var_data.int_1d_mut(VariableCode::FLAG)[1] = i64::MIN;
     let neg_min = env.eval_int("-FLAG:1");
     assert_eq!(neg_min, i64::MIN);
-    assert!(env.drain_warnings().iter().any(|w| w.level == WarningLevel::Warn));
 }
 
 #[test]
@@ -408,7 +408,9 @@ fn case_expressions_and_variable_str_arg_term() {
     assert!(eval_case_match(&Value::Int(12), &int_cases[2], &mut ectx).unwrap());
     assert!(!eval_case_match(&Value::Int(2), &int_cases[0], &mut ectx).unwrap());
     assert!(eval_case_match(&Value::Str("dog".into()), &str_cases[1], &mut ectx).unwrap());
-    assert!(eval_case_match(&Value::Str("zoo".into()), &str_cases[2], &mut ectx).unwrap());
+    // CASE IS >= shares the C# string-operator bug (`Compare < 0`).
+    assert!(!eval_case_match(&Value::Str("zoo".into()), &str_cases[2], &mut ectx).unwrap());
+    assert!(eval_case_match(&Value::Str("abc".into()), &str_cases[2], &mut ectx).unwrap());
 
     // VariableStrArgTerm: static keyword `ABL:0:技巧` and dynamic `ABL:0:(RESULTS:0)`
     assert_eq!(env.eval_int("ABL:0:技巧"), 3);
@@ -542,6 +544,23 @@ fn string_html_and_private_mod_string_methods() {
     assert_eq!(env.eval_int("ISNUMERIC(\"-123.45\")"), 1);
     assert_eq!(env.eval_int("ISNUMERIC(\"１２３\")"), 0);
     assert_eq!(env.eval_int("ISNUMERIC(\"abc\")"), 0);
+    // C# IsNumericMethod: trailing '.' is accepted, a bare sign is not,
+    // and readDigits overflow propagates as an error.
+    assert_eq!(env.eval_int("ISNUMERIC(\"1.\")"), 1);
+    assert_eq!(env.eval_int("ISNUMERIC(\"-\")"), 0);
+    assert_eq!(env.eval_int("ISNUMERIC(\"1.2.3\")"), 0);
+    assert!(env.eval("ISNUMERIC(\"9223372036854775808\")").is_err());
+    // .NET Int64 MinValue / -1 throws OverflowException (Survey arithmetic edges).
+    let err = env.eval("(-9223372036854775807 - 1) / -1").unwrap_err();
+    assert!(err.to_string().contains("オーバーフロー"), "{err}");
+    assert!(env.eval("(-9223372036854775807 - 1) % -1").is_err());
+    // C# wording: StrCount/Replace append the .NET detail (Replace uses a fullwidth digit),
+    // and CheckElement names the token kind with a fullwidth argument number.
+    let mut msg = |src: &str| env.eval(src).unwrap_err().to_string();
+    assert!(msg("STRCOUNT(\"a\", \"[\")").contains("第2引数が正規表現として不正です：解析中 \"[\" - 未終了の [] セットです。"));
+    assert!(msg("REPLACE(\"a\", \"[\", \"b\")").contains("第２引数が正規表現として不正です："));
+    assert!(msg("FLAG:(-1)").contains("配列変数FLAGの第１引数(-1)は配列の範囲外です"));
+    assert!(msg("GETCONFIG(\"\")").contains("GETCONFIG関数に空文字列が渡されました"));
 
     assert_eq!(env.eval_str("ESCAPE(\"a+b?\")"), "a\\+b\\?");
     assert_eq!(env.eval_int("ENCODETOUNI(\"あいう\", 1)"), 0x3044);
@@ -562,7 +581,7 @@ fn string_html_and_private_mod_string_methods() {
     assert_eq!(env.eval_str("HTML_ESCAPE(\"<a b='c'>&\")"), "&lt;a b=&apos;c&apos;&gt;&amp;");
     assert_eq!(
         env.eval_str("HTML_TOPLAINTEXT(\"<font color='#fff'>A&amp;B</font><br>C\")"),
-        "A&B\nC"
+        "A&BC"
     );
 }
 
@@ -587,7 +606,8 @@ fn chara_csv_search_msort_system_and_console_methods() {
     assert_eq!(env.eval_int("CSVBASE(1, 0)"), 1200);
     assert_eq!(env.eval_int("CSVABL(1, 0)"), 7);
     assert_eq!(env.eval_int("GETCHARA(1)"), 1);
-    assert_eq!(env.eval_int("GETSPCHARA(1)"), -1);
+    // C# GetspcharaMethod throws unless CompatiSPChara is on.
+    assert!(env.eval("GETSPCHARA(1)").is_err());
     assert_eq!(env.eval_int("FINDCHARA(ABL:0, 7)"), 1);
     assert_eq!(env.eval_int("FINDLASTCHARA(CFLAG:1, 500)"), 0);
     assert_eq!(env.eval_int("VARSIZE(\"KEYS\", 0)"), 4);
@@ -611,6 +631,8 @@ fn chara_csv_search_msort_system_and_console_methods() {
     assert!(env.eval_int("GETMILLISECOND()") > 0);
     assert!(env.eval_int("GETSECOND()") > 0);
     assert_eq!(env.eval_int("GETCONFIG(\"PRINTCを並べる数\")"), 3);
+    assert!(env.eval("HTML_GETPRINTEDSTR(\"0\")").is_err());
+    assert!(env.eval("HTML_GETPRINTEDSTR(0, 1)").is_err());
     assert_eq!(env.eval_str("GETCONFIGS(\"お金の単位\")"), "円");
     assert_eq!(env.eval_int("COLOR_FROMRGB(0x12, 0x34, 0x56)"), 0x123456);
     assert_eq!(env.eval_int("COLOR_FROMNAME(\"Crimson\")"), 0xDC143C);
@@ -786,7 +808,10 @@ impl UserMethodInvoker for GfxRecorder {
         call: GraphicsCall,
         _env: &mut EvalEnv<'_>,
     ) -> Result<i64, EmueraError> {
-        self.calls.push(call);
+        // Existence probes made before the later arguments are read (C# IsCreated checks).
+        if !matches!(call, GraphicsCall::GCreated { .. } | GraphicsCall::SpriteCreated { .. }) {
+            self.calls.push(call);
+        }
         Ok(7)
     }
 }
@@ -1186,10 +1211,11 @@ fn audit_case_is_accepts_any_binary_operator() {
 #[test]
 fn audit_math_overflow_and_precision_edges() {
     let mut env = TestEnv::new("audit_math", None);
-    // CBRT is exact for perfect cubes (f64 powf(1/3) gives 3.999.. for 64).
-    assert_eq!(env.eval_int("CBRT(64)"), 4);
+    // C# CBRT truncates Math.Pow(v, 1.0 / 3.0): 64 gives 3.999.. and so 3 (Survey MATHINVOKE).
+    assert_eq!(env.eval_int("CBRT(64)"), 3);
     assert_eq!(env.eval_int("CBRT(63)"), 3);
-    assert_eq!(env.eval_int("CBRT(1000000)"), 100);
+    assert_eq!(env.eval_int("CBRT(125)"), 4);
+    assert_eq!(env.eval_int("CBRT(1000000)"), 99);
     assert_eq!(env.eval_int("CBRT(0)"), 0);
     assert_eq!(env.eval_int("CBRT(9223372036854775807)"), 2_097_151);
     assert!(env.eval("CBRT(-8)").is_err());
@@ -1206,6 +1232,7 @@ fn audit_math_overflow_and_precision_edges() {
     assert!(s.starts_with('-'), "{s}");
     // STRJOIN with an out-of-range start is an error, not an overflow panic.
     assert!(env.eval("STRJOIN(RESULTS, \",\", -9223372036854775807)").is_err());
+    assert!(env.eval("STRJOIN(RESULTS, \",\", -9223372036854775807 - 1)").is_err());
     assert!(env.eval("STRJOIN(RESULTS, \",\", 0, 9223372036854775807)").is_err());
 }
 
@@ -1250,6 +1277,7 @@ fn audit_erh_preprocessor_and_dim_keyword_checks() {
     let env = TestEnv::new("audit_erh_ref", Some(("ref.erh", "#DIM REF AUDIT_R, 0\r\n")));
     assert!(env.header_res.had_error);
 
+    // C# has no duplicate check for GLOBAL.
     let env = TestEnv::new("audit_erh_global2", Some(("g.erh", "#DIM GLOBAL GLOBAL AUDIT_G\r\n")));
-    assert!(env.header_res.had_error);
+    assert!(!env.header_res.had_error);
 }

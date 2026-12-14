@@ -77,7 +77,10 @@ pub fn check_args(
             check_fixed_types(name, args, &[ValueType::Str])
         }
 
-        BuiltinMethodId::HtmlGetPrintedStr => check_fixed_types(name, args, &[ValueType::Int]),
+        BuiltinMethodId::HtmlGetPrintedStr => {
+            check_min_max(name, args, 0, 1)?;
+            optional_arg(name, args, 0, ValueType::Int)
+        }
 
         // Phase 6/7 bridge methods: validate well-known signatures cleanly
         BuiltinMethodId::ChkData => check_fixed_types(name, args, &[ValueType::Int]),
@@ -138,6 +141,8 @@ pub fn check_args(
                 ValueType::Int,
             ],
         ),
+        // Kept as the documented (ID, color, width) form: 1824+v24's GraphicsSetPenMethod declares
+        // only two arguments, which makes the three-argument form unusable there (EE fixes it).
         BuiltinMethodId::GSetPen => {
             check_fixed_types(name, args, &[ValueType::Int, ValueType::Int, ValueType::Int])
         }
@@ -404,6 +409,16 @@ fn arg_matrix(
             i + 1
         ))),
         None => Ok(None),
+    }
+}
+
+/// C# ReadGraphics errors carry the method name: "{name}関数:GraphicsIDに負の値(..)が指定されました".
+fn graphics_err(id: BuiltinMethodId, e: EmueraError) -> EmueraError {
+    let msg = e.to_string();
+    if msg.starts_with("GraphicsID") || msg.starts_with("ColorARGB") {
+        EmueraError::code(format!("{}関数:{msg}", id.canonical_name()))
+    } else {
+        e
     }
 }
 
@@ -1032,10 +1047,16 @@ pub fn eval(
         BuiltinMethodId::LineIsEmpty => Ok(Value::Int(i64::from(ctx.console.line_is_empty()))),
         BuiltinMethodId::GetLineStr => {
             let pat = eval_str(args[0].as_ref().unwrap(), ctx)?;
+            if pat.is_empty() {
+                return Err(EmueraError::code("GETLINESTR関数の引数が空文字列です"));
+            }
             Ok(Value::Str(ctx.console.get_st_bar(&pat, ctx.config)))
         }
         BuiltinMethodId::HtmlGetPrintedStr => {
-            let line = eval_int(args[0].as_ref().unwrap(), ctx)?;
+            let line = match args.first() {
+                Some(Some(expr)) => eval_int(expr, ctx)?,
+                _ => 0,
+            };
             Ok(Value::Str(ctx.console.html_get_printed_str(line)?))
         }
         BuiltinMethodId::HtmlPopPrintingStr => {
@@ -1087,7 +1108,7 @@ pub fn eval(
             let ms = eval_int(args[0].as_ref().unwrap(), ctx)?;
             if ms < i64::from(i32::MIN) || ms > i64::from(i16::MAX) {
                 return Err(EmueraError::code(format!(
-                    "SETANIMETIMER関数の引数({ms})が範囲外です(-2147483648～32767)"
+                    "SETANIMETIMER関数:第1引数に不適切な値({ms})が指定されました"
                 )));
             }
             ctx.console.set_anime_timer(ms as i32);
@@ -1120,13 +1141,145 @@ pub fn eval(
                 .is_some_and(|p| p.is_file());
             Ok(Value::Int(i64::from(exists)))
         }
+        BuiltinMethodId::SpriteAnimeCreate | BuiltinMethodId::SpriteAnimeAddFrame => {
+            // C# reads the sprite name first and gives up (0) on an empty name, on an existing
+            // sprite (create) or a missing one / uncreated graphics (add frame) before it
+            // evaluates the remaining arguments.
+            let pos = ctx.position.map(emuera_core::PositionRef::to_owned);
+            let name = arg_str(args, 0, ctx)?;
+            if name.is_empty() {
+                return Ok(Value::Int(0));
+            }
+            let mut rest = args.to_vec();
+            rest[0] = Some(Expr::Str(name.as_str().into()));
+            let sprite_exists = {
+                let Some((invoker, mut env)) = ctx.split_user() else {
+                    return Err(not_impl_bridge(id, &pos));
+                };
+                invoker
+                    .call_graphics(GraphicsCall::SpriteCreated { name }, &mut env)
+                    .map_err(|e| graphics_err(id, e))?
+                    != 0
+            };
+            if !sprite_exists && id == BuiltinMethodId::SpriteAnimeAddFrame {
+                // C# `if (img == null && !img.IsCreated)` dereferences the missing sprite.
+                return Err(EmueraError::null_reference());
+            }
+            if sprite_exists != (id == BuiltinMethodId::SpriteAnimeAddFrame) {
+                return Ok(Value::Int(0));
+            }
+            if id == BuiltinMethodId::SpriteAnimeAddFrame {
+                let gid = arg_int(args, 1, ctx)?;
+                rest[1] = Some(Expr::Int(gid));
+                let Some((invoker, mut env)) = ctx.split_user() else {
+                    return Err(not_impl_bridge(id, &pos));
+                };
+                if invoker
+                    .call_graphics(GraphicsCall::GCreated { id: gid }, &mut env)
+                    .map_err(|e| graphics_err(id, e))?
+                    == 0
+                {
+                    return Ok(Value::Int(0));
+                }
+            }
+            let call = build_graphics_call(id, &rest, ctx)?;
+            let Some((invoker, mut env)) = ctx.split_user() else {
+                return Err(not_impl_bridge(id, &pos));
+            };
+            invoker.call_graphics(call, &mut env).map(Value::Int).map_err(|e| graphics_err(id, e))
+        }
+        BuiltinMethodId::SpriteMove | BuiltinMethodId::SpriteSetPos => {
+            // C# SpriteSetPosMethod returns 0 for a missing sprite before reading the point.
+            let pos = ctx.position.map(emuera_core::PositionRef::to_owned);
+            let name = arg_str(args, 0, ctx)?;
+            let mut rest = args.to_vec();
+            rest[0] = Some(Expr::Str(name.as_str().into()));
+            let exists = {
+                let Some((invoker, mut env)) = ctx.split_user() else {
+                    return Err(not_impl_bridge(id, &pos));
+                };
+                invoker
+                    .call_graphics(GraphicsCall::SpriteCreated { name }, &mut env)
+                    .map_err(|e| graphics_err(id, e))?
+                    != 0
+            };
+            if !exists {
+                return Ok(Value::Int(0));
+            }
+            let call = build_graphics_call(id, &rest, ctx)?;
+            let Some((invoker, mut env)) = ctx.split_user() else {
+                return Err(not_impl_bridge(id, &pos));
+            };
+            invoker.call_graphics(call, &mut env).map(Value::Int).map_err(|e| graphics_err(id, e))
+        }
+        BuiltinMethodId::GGetColor | BuiltinMethodId::SpriteGetColor => {
+            // C# returns -1 for a missing image/sprite before it reads the point arguments.
+            let pos = ctx.position.map(emuera_core::PositionRef::to_owned);
+            let mut rest = args.to_vec();
+            let probe = if id == BuiltinMethodId::GGetColor {
+                let gid = arg_int(args, 0, ctx)?;
+                rest[0] = Some(Expr::Int(gid));
+                GraphicsCall::GCreated { id: gid }
+            } else {
+                let name = arg_str(args, 0, ctx)?;
+                rest[0] = Some(Expr::Str(name.as_str().into()));
+                GraphicsCall::SpriteCreated { name }
+            };
+            let exists = {
+                let Some((invoker, mut env)) = ctx.split_user() else {
+                    return Err(not_impl_bridge(id, &pos));
+                };
+                invoker.call_graphics(probe, &mut env).map_err(|e| graphics_err(id, e))? != 0
+            };
+            if !exists {
+                return Ok(Value::Int(-1));
+            }
+            let call = build_graphics_call(id, &rest, ctx)?;
+            let Some((invoker, mut env)) = ctx.split_user() else {
+                return Err(not_impl_bridge(id, &pos));
+            };
+            invoker.call_graphics(call, &mut env).map(Value::Int).map_err(|e| graphics_err(id, e))
+        }
+        BuiltinMethodId::GCreate | BuiltinMethodId::GCreateFromFile | BuiltinMethodId::GLoad
+        | BuiltinMethodId::GSave | BuiltinMethodId::GDispose
+        | BuiltinMethodId::GFillRectangle | BuiltinMethodId::GDrawSprite | BuiltinMethodId::GSetColor
+        | BuiltinMethodId::GDrawG | BuiltinMethodId::GDrawGWithMask | BuiltinMethodId::GSetBrush
+        | BuiltinMethodId::GSetFont | BuiltinMethodId::GSetPen | BuiltinMethodId::CbgSetG
+        | BuiltinMethodId::CbgSetBMapG => {
+            // C# reads the GraphicsID, checks the created state and returns 0 before it
+            // evaluates any further argument (GCREATE/GCREATEFROMFILE/GLOAD need an uncreated
+            // image, the rest a created one).
+            let gid = arg_int(args, 0, ctx)?;
+            let pos = ctx.position.map(emuera_core::PositionRef::to_owned);
+            let created = {
+                let Some((invoker, mut env)) = ctx.split_user() else {
+                    return Err(not_impl_bridge(id, &pos));
+                };
+                invoker
+                    .call_graphics(GraphicsCall::GCreated { id: gid }, &mut env)
+                    .map_err(|e| graphics_err(id, e))?
+                    != 0
+            };
+            let wants_created =
+                !matches!(id, BuiltinMethodId::GCreate | BuiltinMethodId::GCreateFromFile | BuiltinMethodId::GLoad);
+            if created != wants_created {
+                return Ok(Value::Int(0));
+            }
+            let mut rest = args.to_vec();
+            rest[0] = Some(Expr::Int(gid));
+            let call = build_graphics_call(id, &rest, ctx)?;
+            let Some((invoker, mut env)) = ctx.split_user() else {
+                return Err(not_impl_bridge(id, &pos));
+            };
+            invoker.call_graphics(call, &mut env).map(Value::Int).map_err(|e| graphics_err(id, e))
+        }
         _ => {
             let call = build_graphics_call(id, args, ctx)?;
             let pos = ctx.position.map(emuera_core::PositionRef::to_owned);
             let Some((invoker, mut env)) = ctx.split_user() else {
                 return Err(not_impl_bridge(id, &pos));
             };
-            Ok(Value::Int(invoker.call_graphics(call, &mut env)?))
+            invoker.call_graphics(call, &mut env).map(Value::Int).map_err(|e| graphics_err(id, e))
         }
     }
 }

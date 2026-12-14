@@ -43,9 +43,9 @@ pub(super) fn check_file(
             }
             Ok(result(EraDataState::Ok, &r.string()?))
         } else {
-            if matches!(kind, EraSaveFileType::Chara | EraSaveFileType::Var) {
-                return Ok(result(EraDataState::InvalidFile, MSG_BROKEN));
-            }
+            // C# CheckDataByFilename reads every non-binary file with the eramaker text reader,
+            // whatever the requested type, so an empty CHKCHARADATA file reports the reader's
+            // "読み取るべき数値がありません" (Survey CHARQUERY_CORRUPT).
             let mut r = TextReader::new(&bytes, config);
             let unique = r.read_i64()?;
             if !gb.unique_code_equal_to(unique) {

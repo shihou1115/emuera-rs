@@ -337,6 +337,15 @@ export function buildLineElement(line, ctx) {
   for (const button of buttons) {
     const bEl = doc.createElement("span");
     bEl.className = button.is_button ? "btn" : "seg";
+    if (button.is_button) {
+      if (button.is_integer) {
+        bEl.dataset.btnIsInt = "1";
+        bEl.dataset.btnInt = String(button.input_int);
+      } else {
+        bEl.dataset.btnIsInt = "0";
+        bEl.dataset.btnStr = button.input_str ?? "";
+      }
+    }
     if (positioned) bEl.style.left = `${button.point_x}px`;
 
     const hoverSetters = [];

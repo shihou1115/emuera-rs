@@ -1,7 +1,6 @@
 use crate::ast::Expr;
 use crate::eval::{eval_int, eval_str, eval_str_form};
 use crate::methods::id::BuiltinMethodId;
-use crate::methods::math::eval_prefix_for_array;
 use crate::methods::{check_fixed_types, check_min_max, optional_arg, require_arg};
 use crate::parser::{ParseContext, parse_str_form_str};
 use crate::value::{EvalContext, Value, ValueType};
@@ -136,16 +135,17 @@ pub fn eval(
         BuiltinMethodId::StrFind => {
             let hay = eval_str_arg(args, 0, ctx)?;
             let needle = eval_str_arg(args, 1, ctx)?;
-            let start = opt_int(args, 2, ctx)?.unwrap_or(0);
-            // C# StrfindMethod: a start outside the string returns -1 (no error).
-            if start < 0 {
-                return Ok(Value::Int(-1));
-            }
+            // C# StrfindMethod: LangManager.GetUFTIndex maps a negative start to 0.
+            let start = opt_int(args, 2, ctx)?.unwrap_or(0).max(0);
             let total_cols = strlen_lang(&hay, ctx.config.use_language) as i64;
             if start > total_cols {
                 return Ok(Value::Int(-1));
             }
             let utf_start = utf_index_from_lang(&hay, start, ctx.config.use_language);
+            // C# StrfindMethod: `UFTstart >= target.Length` returns -1 even for an empty word.
+            if utf_start >= hay.chars().count() {
+                return Ok(Value::Int(-1));
+            }
             let byte_offset = hay
                 .char_indices()
                 .nth(utf_start)
@@ -176,9 +176,12 @@ pub fn eval(
             Ok(Value::Int(strfind_utf16(&hay, &needle, start as usize)))
         }
         BuiltinMethodId::StrCount => {
-            let target = eval_str_arg(args, 0, ctx)?;
+            // C# StrCountMethod builds the Regex from argument 1 before reading argument 0.
             let pattern = eval_str_arg(args, 1, ctx)?;
-            let re = regex_util::compile(&pattern, "")?;
+            let re = regex_util::compile_with(&pattern, |detail, _| {
+                format!("第2引数が正規表現として不正です：{detail}")
+            })?;
+            let target = eval_str_arg(args, 0, ctx)?;
             let mut count = 0i64;
             for m in re.find_iter(&target) {
                 m.map_err(|e| regex_util::runtime_err("", e))?;
@@ -189,7 +192,9 @@ pub fn eval(
         BuiltinMethodId::ToStr => {
             let val = eval_int_arg(args, 0, ctx)?;
             if let Some(fmt) = opt_str(args, 1, ctx)? {
-                Ok(Value::Str(format_int_dotnet(val, &fmt)?))
+                Ok(Value::Str(format_int_dotnet(val, &fmt).map_err(|_| {
+                    EmueraError::code("TOSTR関数の書式指定が間違っています")
+                })?))
             } else {
                 Ok(Value::Str(val.to_string()))
             }
@@ -225,7 +230,10 @@ pub fn eval(
                 let replacement = eval_str_arg(args, 2, ctx)?;
                 return Ok(Value::Str(if pattern.is_empty() { target } else { target.replace(&pattern, &replacement) }));
             }
-            let re = regex_util::compile(&pattern, "")?;
+            // C# ReplaceMethod uses a fullwidth "２".
+            let re = regex_util::compile_with(&pattern, |detail, _| {
+                format!("第２引数が正規表現として不正です：{detail}")
+            })?;
             if mode == 1 {
                 let not_array = || EmueraError::code("REPLACE関数: 第3引数は文字列型1次元配列変数ではありません".to_owned());
                 let Some(Some(Expr::Var(v))) = args.get(2) else { return Err(not_array()) };
@@ -277,19 +285,20 @@ pub fn eval(
             Ok(Value::Int(cp))
         }
         BuiltinMethodId::Convert => {
-            let val = eval_int_arg(args, 0, ctx)?;
+            // C# ConvertMethod reads and checks the radix before the value.
             let radix = eval_int_arg(args, 1, ctx)?;
+            if !matches!(radix, 2 | 8 | 10 | 16) {
+                return Err(EmueraError::code(
+                    "CONVERT関数の第２引数は2, 8, 10, 16のいずれかでなければなりません",
+                ));
+            }
+            let val = eval_int_arg(args, 0, ctx)?;
             let u = val as u64;
             let out = match radix {
                 2 => format!("{u:b}"),
                 8 => format!("{u:o}"),
-                10 => val.to_string(),
                 16 => format!("{u:x}"),
-                _ => {
-                    return Err(EmueraError::code(
-                        "CONVERT関数の2番目の引数は2, 8, 10, 16のいずれかでなければなりません",
-                    ));
-                }
+                _ => val.to_string(),
             };
             Ok(Value::Str(out))
         }
@@ -300,26 +309,32 @@ pub fn eval(
             {
                 return Ok(Value::Int(0));
             }
+            // Mirrors C# IsNumericMethod: sign pre-check, NumericCheck (which may
+            // throw), then an optional '.' followed only by digits ("1." is numeric).
             let mut st = StringStream::new(&s);
-            let ok = match LexicalAnalyzer::numeric_check(&mut st) {
-                Ok(true) => {
-                    if st.eos() {
-                        true
-                    } else if st.current() == '.' {
-                        st.shift_next();
-                        let mut has_frac = false;
-                        while !st.eos() && st.current().is_ascii_digit() {
-                            has_frac = true;
-                            st.shift_next();
-                        }
-                        has_frac && st.eos()
-                    } else {
-                        false
-                    }
+            let c = st.current();
+            if !c.is_ascii_digit() && c != '+' && c != '-' {
+                return Ok(Value::Int(0));
+            }
+            if (c == '+' || c == '-') && !st.next().is_ascii_digit() {
+                return Ok(Value::Int(0));
+            }
+            if !LexicalAnalyzer::numeric_check(&mut st)? {
+                return Ok(Value::Int(0));
+            }
+            if !st.eos() {
+                if st.current() != '.' {
+                    return Ok(Value::Int(0));
                 }
-                Ok(false) | Err(_) => false,
-            };
-            Ok(Value::Int(i64::from(ok)))
+                st.shift_next();
+                while !st.eos() {
+                    if !st.current().is_ascii_digit() {
+                        return Ok(Value::Int(0));
+                    }
+                    st.shift_next();
+                }
+            }
+            Ok(Value::Int(1))
         }
         BuiltinMethodId::Escape => {
             let s = eval_str_arg(args, 0, ctx)?;
@@ -330,13 +345,34 @@ pub fn eval(
             Ok(Value::Int(i64::from(xxh32(s.as_bytes(), 0))))
         }
         BuiltinMethodId::EncodeToUni => {
+            // C# EncodeToUniMethod (with its "ENCOIDETOUNI" typo): an empty string returns -1
+            // before the position is read; bad positions throw; a surrogate pair gives the code
+            // point (char.ConvertToUtf32).
             let s = eval_str_arg(args, 0, ctx)?;
-            let pos = opt_int(args, 1, ctx)?.unwrap_or(0);
-            if pos < 0 {
+            if s.is_empty() {
                 return Ok(Value::Int(-1));
             }
-            let unit = s.encode_utf16().nth(pos as usize);
-            Ok(Value::Int(unit.map(i64::from).unwrap_or(-1)))
+            let pos = opt_int(args, 1, ctx)?.unwrap_or(0);
+            if pos < 0 {
+                return Err(EmueraError::code(format!("ENCOIDETOUNI関数の第２引数({pos})が負の値です")));
+            }
+            let units: Vec<u16> = s.encode_utf16().collect();
+            if pos as usize >= units.len() {
+                return Err(EmueraError::code(format!(
+                    "ENCOIDETOUNI関数の第２引数({pos})が第１引数の文字列({s})の文字数を超えています"
+                )));
+            }
+            let unit = units[pos as usize];
+            let next = units.get(pos as usize + 1).copied();
+            match (unit, next) {
+                (0xD800..=0xDBFF, Some(low @ 0xDC00..=0xDFFF)) => Ok(Value::Int(
+                    0x10000 + ((i64::from(unit) - 0xD800) << 10) + (i64::from(low) - 0xDC00),
+                )),
+                (0xD800..=0xDFFF, _) => Err(EmueraError::code(format!(
+                    "インデックス {pos} に有効なサロゲート ペアがありません。"
+                ))),
+                _ => Ok(Value::Int(i64::from(unit))),
+            }
         }
         BuiltinMethodId::CharAtU => {
             let s = eval_str_arg(args, 0, ctx)?;
@@ -357,41 +393,48 @@ pub fn eval(
                     constant: ctx.constant,
                     idents: ctx.idents,
                     diag: ctx.diag,
-                    allow_private_vars: None,
+                    allow_private_vars: ctx.private_var_defs,
                     position: ctx.position.map(emuera_core::PositionRef::to_owned),
                 };
-                parse_str_form_str(&template, &mut pctx)?
+                parse_str_form_str(&template, &mut pctx)
             };
-            Ok(Value::Str(eval_str_form(&sf, ctx)?))
+            // C# StrFormMethod wraps every expansion error with the template text.
+            // The position of the failing line (possibly inside a called function) is kept.
+            let wrap = |e: EmueraError| match e {
+                EmueraError::Code { message, position }
+                | EmueraError::IdentifierNotFound { message, position, .. } => EmueraError::Code {
+                    message: format!("STRFORM関数:文字列\"{template}\"の展開エラー:{message}"),
+                    position,
+                },
+                EmueraError::Exe { position, .. } | EmueraError::NotImpl { position, .. } => EmueraError::Code {
+                    message: format!("STRFORM関数:文字列\"{template}\"の展開処理中にエラーが発生しました"),
+                    position,
+                },
+                _ => EmueraError::code(format!("STRFORM関数:文字列\"{template}\"の展開処理中にエラーが発生しました")),
+            };
+            let sf = sf.map_err(wrap)?;
+            Ok(Value::Str(eval_str_form(&sf, ctx).map_err(wrap)?))
         }
         BuiltinMethodId::StrJoin => {
             let Some(Some(Expr::Var(vref))) = args.first() else {
                 return Err(EmueraError::exe("STRJOINの変数引数が不正です"));
             };
-            let prefix = eval_prefix_for_array(vref, ctx)?;
+            // C# StrJoinMethod: delimiter, start, count, the variable's indices, then the
+            // negative-count check and IsArrayRangeValid(start, start + count, 2, 3).
             let delimiter = opt_str(args, 1, ctx)?.unwrap_or_else(|| ",".to_string());
-            let last_len = var_eval::var_last_length(vref, ctx)? as i64;
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
-            if start < 0 || start > last_len {
-                return Err(EmueraError::code(format!(
-                    "STRJOIN命令の第3引数({start})は配列{}の範囲外です",
-                    vref.name()
-                )));
-            }
-            let default_count = last_len - start;
-            let count = opt_int(args, 3, ctx)?.unwrap_or(default_count);
+            let count = match opt_int(args, 3, ctx)? {
+                Some(c) => c,
+                None => (var_eval::var_last_length(vref, ctx)? as i64).wrapping_sub(start),
+            };
+            let prefix = crate::methods::math::eval_prefix_checked(vref, ctx)?;
             if count < 0 {
                 return Err(EmueraError::code(format!(
-                    "STRJOIN関数の4番目の引数({count})に負の値が指定されました"
+                    "STRJOINの第4引数({count})が負の値になっています"
                 )));
             }
-            let end = start.checked_add(count).ok_or_else(|| {
-                EmueraError::code(format!(
-                    "STRJOIN命令の第4引数({count})は配列{}の範囲外です",
-                    vref.name()
-                ))
-            })?;
-            var_eval::check_array_range(vref, &prefix, start, end, "STRJOIN", 3, 4, ctx)?;
+            let end = start.saturating_add(count);
+            var_eval::check_array_range(vref, &prefix, start, end, "STRJOIN", 2, 3, ctx)?;
             let joined = var_eval::get_joined_str(vref, &prefix, &delimiter, start, count, ctx)?;
             Ok(Value::Str(joined))
         }
@@ -400,19 +443,13 @@ pub fn eval(
             let max = eval_int_arg(args, 1, ctx)?;
             let len = eval_int_arg(args, 2, ctx)?;
             if max <= 0 {
-                return Err(EmueraError::code("BARの最大値に0以下の値が指定されました"));
+                return Err(EmueraError::code("BARの最大値が正の値ではありません"));
             }
             if len <= 0 {
-                return Err(EmueraError::code("BARの長さに0以下の値が指定されました"));
+                return Err(EmueraError::code("BARの長さが正の値ではありません"));
             }
             let len_u = len as usize;
-            let filled = if val <= 0 {
-                0
-            } else if val >= max {
-                len_u
-            } else {
-                ((val as i128 * len as i128) / max as i128) as usize
-            };
+            let filled = bar_filled_count(val, max, len);
             let empty = len_u.saturating_sub(filled);
             let mut bar = String::with_capacity(len_u + 2);
             bar.push('[');
@@ -428,7 +465,9 @@ pub fn eval(
         BuiltinMethodId::MoneyStr => {
             let money = eval_int_arg(args, 0, ctx)?;
             let num_str = if let Some(fmt) = opt_str(args, 1, ctx)? {
-                format_int_dotnet(money, &fmt)?
+                format_int_dotnet(money, &fmt).map_err(|_| {
+                    EmueraError::code("MONEYSTR関数の第2引数の書式指定が間違っています")
+                })?
             } else {
                 money.to_string()
             };
@@ -445,7 +484,7 @@ pub fn eval(
         }
         BuiltinMethodId::HtmlToPlainText => {
             let s = eval_str_arg(args, 0, ctx)?;
-            Ok(Value::Str(html_to_plain_text(&s)))
+            Ok(Value::Str(emuera_core::html_text::html_to_plain_text(&s)?))
         }
         _ => Err(EmueraError::exe("string::eval called with non-string method")),
     }
@@ -505,7 +544,8 @@ fn substring_utf16(s: &str, start: i64, len: i64) -> String {
 
 fn strfind_utf16(hay: &str, needle: &str, start_u16: usize) -> i64 {
     let hay_units: Vec<u16> = hay.encode_utf16().collect();
-    if start_u16 > hay_units.len() {
+    // C# StrfindMethod: `UFTstart >= target.Length` returns -1 even for an empty word.
+    if start_u16 >= hay_units.len() {
         return -1;
     }
     if needle.is_empty() {
@@ -538,9 +578,20 @@ fn adapt_dotnet_replacement(rep: &str) -> Cow<'_, str> {
                 }
                 Some('&') => {
                     chars.next();
-                    out.push_str("$0");
+                    out.push_str("${0}");
                 }
-                _ => out.push('$'),
+                // .NET `$1X` is group 1 then "X"; the regex crate would read a group named "1X".
+                Some(d) if d.is_ascii_digit() => {
+                    out.push_str("${");
+                    while let Some(d) = chars.peek().copied().filter(char::is_ascii_digit) {
+                        out.push(d);
+                        chars.next();
+                    }
+                    out.push('}');
+                }
+                Some('{') => out.push('$'),
+                // Any other `$` is literal in .NET.
+                _ => out.push_str("$$"),
             }
         } else {
             out.push(c);
@@ -1109,6 +1160,13 @@ fn to_int_emuera(s: &str, lang: emuera_core::UseLanguage) -> Result<i64, EmueraE
         }
     }
     Ok(value)
+}
+
+/// C# ExpressionMediator.CreateBar: `count = (int)(var * length / max)` in an unchecked
+/// context (the product wraps and the cast keeps the low 32 bits), then clamped to 0..=length.
+pub fn bar_filled_count(var: i64, max: i64, length: i64) -> usize {
+    let count = i64::from((var.wrapping_mul(length) / max) as i32);
+    count.clamp(0, length) as usize
 }
 
 #[cfg(test)]

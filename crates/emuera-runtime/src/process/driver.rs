@@ -40,7 +40,6 @@ impl Process {
         self.quit = false;
         self.state.pending_input_kind = None;
         self.state.skip_disp = false;
-        self.state.noskip_depth = 0;
         self.state.calltrain_active = false;
         self.state.calltrain_count = 0;
         self.state.calltrain_index = 0;
@@ -76,9 +75,107 @@ impl Process {
 
     /// Forces `BEGIN TITLE` (system start).
     pub fn begin_title(&mut self) -> Result<(), EmueraError> {
+        // C# Process.Initialize (Process.cs:124-128): without DisplayReport the console starts
+        // with the LoadLabel line ("Now Loading..."), which stays in the display history.
+        if !self.game.config.display_report {
+            self.console.print_single_line(&self.game.replace.load_label);
+        }
+        self.print_load_warnings();
+        if let Some(header_error) = self.game.program.header_load_error.clone() {
+            const STOP: &str = "ERHの読み込み中にエラーが発生したため処理を終了しました";
+            self.console.set_use_user_style(false);
+            self.console.print_single_line(STOP);
+            return Err(EmueraError::Code {
+                message: header_error.message,
+                position: Some(emuera_core::ScriptPosition::new(
+                    std::sync::Arc::<str>::from(header_error.file.as_str()),
+                    i32::try_from(header_error.line_no).unwrap_or(i32::MAX),
+                )),
+            });
+        }
+        // C# Process.BeginTitle (Process.SystemProc.cs:152): a load that set ErbLoader's
+        // `noError` to false stops here unless CompatiErrorLine is on.
+        if let Some(load_error) = self.game.program.load_error.clone()
+            && !self.game.config.compati_error_line
+        {
+            self.console.set_use_user_style(false);
+            for line in [
+                "ERBコードに解釈不可能な行があるためEmueraを終了します",
+                "※互換性オプション「解釈不可能な行があっても実行する」により強制的に動作させることができます",
+                "emuera.logにログを出力します",
+            ] {
+                self.console.print_single_line(line);
+            }
+            let log = self.game.game_dir.join("emuera.log");
+            if self.console.output_log(&log, false, &self.game.config)? {
+                self.console.print_single_line("※※※ログファイルをemuera.logに出力しました※※※");
+            }
+            self.console.print_single_line("エンターキーもしくはクリックで終了します");
+            return Err(EmueraError::Code {
+                message: "ERBコードに解釈不可能な行があるためEmueraを終了します".to_owned(),
+                position: Some(emuera_core::ScriptPosition::new(
+                    std::sync::Arc::<str>::from(load_error.file.as_str()),
+                    i32::try_from(load_error.line_no).unwrap_or(i32::MAX),
+                )),
+            });
+        }
         self.state.begin_forced(BeginType::Title);
         self.console.set_is_skip(self.state.skip_print());
         Ok(())
+    }
+
+    /// C# ParserMediator.FlushWarningList -> EmueraConsole.PrintWarning: load warnings at or
+    /// above DisplayWarningLevel go to the console as `警告Lv{n}:{file}:{line}行目:{message}`,
+    /// followed by the raw source line (Process.printRawLine).
+    fn print_load_warnings(&mut self) {
+        let min = self.game.config.display_warning_level;
+        let lang = self.game.config.use_language;
+        let mut cache: rustc_hash::FxHashMap<String, Vec<String>> = Default::default();
+        let warnings: Vec<_> = self.game.diag.warnings().iter()
+            .filter(|w| w.level.as_i32() >= min)
+            .cloned()
+            .collect();
+        for w in warnings {
+            let level = w.level.as_i32();
+            self.console.set_use_user_style(false);
+            let Some(pos) = w.position.as_ref() else {
+                self.console.print_single_line(&format!("警告Lv{level}:{}", w.message));
+                continue;
+            };
+            if pos.line_no < 0 {
+                self.console.print_single_line(&format!("警告Lv{level}:{}:{}", pos.filename, w.message));
+                continue;
+            }
+            self.console.print_single_line(&format!(
+                "警告Lv{level}:{}:{}行目:{}", pos.filename, pos.line_no, w.message
+            ));
+            let file = pos.filename.to_string();
+            let lines = cache.entry(file.clone()).or_insert_with(|| {
+                let lower = file.to_ascii_lowercase();
+                // C# Process.getRawTextFormFilewithLine reads only .erb and .csv files.
+                let dir = if lower.ends_with(".erb") {
+                    "erb"
+                } else if lower.ends_with(".csv") {
+                    "csv"
+                } else {
+                    return Vec::new();
+                };
+                let base = emuera_core::ci_join(&self.game.game_dir, dir);
+                let path = emuera_core::ci_join(&base, &file.replace('\\', "/"));
+                std::fs::read(path)
+                    .map(|bytes| emuera_core::decode_era_bytes(&bytes, lang)
+                        .lines().map(str::to_owned).collect())
+                    .unwrap_or_default()
+            });
+            if pos.line_no > 0
+                && let Some(raw) = lines.get(pos.line_no as usize - 1)
+                && !raw.is_empty()
+            {
+                let raw = raw.clone();
+                self.console.set_use_user_style(false);
+                self.console.print_single_line(&raw);
+            }
+        }
     }
 
     pub fn set_llm_ready(&mut self, ready: bool) {
@@ -234,11 +331,46 @@ impl Process {
         }
         let mut steps = 0u64;
         while steps < step_limit {
-            steps += 1;
-            self.total_steps += 1;
-            match self.step()? {
+            let result = if !self.state.script_end() && self.state.pending_input_kind.is_none() {
+                let mut inner_steps = 0u64;
+                let step_outcome = {
+                    let mut env = self.exec_env();
+                    loop {
+                        if steps + inner_steps >= step_limit
+                            || env.state.script_end()
+                            || env.state.pending_input_kind.is_some()
+                        {
+                            break Ok(StepResult::Continue);
+                        }
+                        inner_steps += 1;
+                        match step_env(&mut env) {
+                            Ok(StepResult::Continue) => {
+                                if !env.cbg_events.is_empty() {
+                                    break Ok(StepResult::Continue);
+                                }
+                            }
+                            Ok(other) => break Ok(other),
+                            Err(err) => break Err(err),
+                        }
+                    }
+                };
+                steps += inner_steps;
+                self.total_steps += inner_steps;
+                if !self.cbg_events.is_empty() {
+                    for snapshot in self.cbg_events.drain(..) {
+                        self.console.emit_cbg_changed(snapshot);
+                    }
+                }
+                step_outcome?
+            } else {
+                steps += 1;
+                self.total_steps += 1;
+                self.step()?
+            };
+            match result {
                 StepResult::Continue => {}
                 StepResult::WaitInput(req) => {
+                    self.game.contents.compact_idle_graphics();
                     self.console.on_wait_input(&req);
                     self.pending = Some(req.clone());
                     return Ok(RunOutcome::WaitInput(req));
@@ -265,8 +397,10 @@ impl Process {
         } else {
             self.exec_script_step()
         };
-        for snapshot in self.cbg_events.drain(..) {
-            self.console.emit_cbg_changed(snapshot);
+        if !self.cbg_events.is_empty() {
+            for snapshot in self.cbg_events.drain(..) {
+                self.console.emit_cbg_changed(snapshot);
+            }
         }
         result
     }
@@ -297,6 +431,18 @@ impl Process {
     pub fn submit_input(&mut self, response: InputResponse) -> Result<(), EmueraError> {
         let Some(req) = &self.pending else {
             return Err(EmueraError::code("入力要求が存在しません"));
+        };
+        // C# EmueraConsole.doInputToEmueraProgram: an empty line takes the default value when
+        // one is set and no input timer is running.
+        let response = match response {
+            InputResponse::Str(s) if s.is_empty() && req.has_def_value && req.timelimit <= 0 => {
+                match req.input_type {
+                    InputType::IntValue | InputType::IntButton => InputResponse::Int(req.def_int_value),
+                    InputType::StrValue | InputType::StrButton => InputResponse::Str(req.def_str_value.clone()),
+                    _ => InputResponse::Str(s),
+                }
+            }
+            other => other,
         };
         if !req.accepts(&response) {
             return Err(EmueraError::code(format!(

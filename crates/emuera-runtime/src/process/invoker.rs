@@ -34,6 +34,18 @@ impl RuntimeMethodInvoker<'_> {
 
 
 impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
+    fn private_int_at_zero(&self, name: &str, slot: u32) -> Option<i64> {
+        let frame = self.state.current_frame()?;
+        let index = slot as usize;
+        let scope = linked_int_scope(self.program, frame.current_label, name, index)?;
+        let data = if scope == UserDefScope::PrivateDynamic {
+            frame.privates.get(index)?
+        } else {
+            self.state.static_privates.get(frame.current_label, index)?
+        };
+        data.scalar_int()
+    }
+
     fn current_local_slot(&self) -> u32 {
         self.state.current_frame().map_or(u32::MAX, |frame| self.program.get_label(frame.current_label).local_slot)
     }
@@ -205,9 +217,9 @@ impl UserMethodInvoker for RuntimeMethodInvoker<'_> {
         value: Value,
         env: &mut EvalEnv<'_>,
     ) -> Result<(), EmueraError> {
-        let pos = env.position.map(PositionRef::to_owned);
+        let pos = env.position;
         set_private_impl(self.state, self.program, env, name, slot, indices, value)
-            .map_err(|e| attach_pos(e, pos.as_ref().map(ScriptPosition::as_ref)))
+            .map_err(|e| attach_pos(e, pos))
     }
 
     fn plus_private_var(

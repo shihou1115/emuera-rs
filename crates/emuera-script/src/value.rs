@@ -79,12 +79,12 @@ pub trait ConsoleQuery {
     fn emit_print_html_island(
         &mut self,
         _html: &str,
-        _no_newline: bool,
+        _layer: i64,
         _lookup: Option<&SpriteSizeLookup<'_>>,
     ) -> Result<(), EmueraError> {
         Ok(())
     }
-    fn emit_clear_html_island(&mut self) {}
+    fn emit_clear_html_island(&mut self, _layer: Option<i64>) {}
     fn emit_set_tooltip_font(&mut self, _name: &str) {}
     fn emit_set_tooltip_font_size(&mut self, _size: i32) {}
     fn emit_set_tooltip_custom(&mut self, _enabled: bool) {}
@@ -492,6 +492,9 @@ pub enum GraphicsCall {
 /// Bridge trait for Phase 3/4 `#FUNCTION`/`#FUNCTIONS` calls and function-scoped private `#DIM` vars.
 pub trait UserMethodInvoker {
     fn current_local_slot(&self) -> u32 { u32::MAX }
+
+    /// An already stored integer at literal index zero, or None to use normal evaluation.
+    fn private_int_at_zero(&self, _name: &str, _slot: u32) -> Option<i64> { None }
 
     /// EM+EE GGETFONT: font name set by GSETFONT ("" when none).
     fn graphics_font_name(&self, _id: i64) -> String {

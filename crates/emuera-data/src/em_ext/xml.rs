@@ -30,7 +30,12 @@ impl std::error::Error for XmlError {}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum NodeKind {
     Document,
-    Element { name: String, attrs: Vec<(String, String)> },
+    Element {
+        name: String,
+        attrs: Vec<(String, String)>,
+        #[serde(default)]
+        is_empty: bool,
+    },
     Text(String),
     CData(String),
     Comment(String),
@@ -82,8 +87,32 @@ pub(crate) fn is_xml_char(ch: char) -> bool {
     matches!(ch, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
 }
 
+/// Same answer as `text.chars().all(is_xml_char)`, a byte at a time: a `str` holds no
+/// surrogates, so only C0 controls other than tab and newlines, and U+FFFE/U+FFFF (EF BF BE/BF)
+/// fall outside the XML character range.
+fn all_xml_chars(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let suspect = |b: u8| (b < 0x20) & (b != b'\t') & (b != b'\n') & (b != b'\r') | (b == 0xEF);
+    let mut chunks = bytes.chunks(32);
+    let mut start = 0;
+    chunks.all(|chunk| {
+        let clean = !chunk.iter().fold(false, |any, &b| any | suspect(b));
+        let ok = clean || chunk.iter().enumerate().all(|(offset, &b)| match b {
+            b'\t' | b'\n' | b'\r' => true,
+            0..0x20 => false,
+            0xEF => {
+                let at = start + offset;
+                !(bytes.get(at + 1) == Some(&0xBF) && bytes.get(at + 2).is_some_and(|&next| next >= 0xBE))
+            }
+            _ => true,
+        });
+        start += chunk.len();
+        ok
+    })
+}
+
 fn check_chars(text: &str) -> Result<(), XmlError> {
-    if text.chars().all(is_xml_char) {
+    if all_xml_chars(text) {
         Ok(())
     } else {
         Err(XmlError::new("invalid XML character"))
@@ -98,6 +127,12 @@ fn name_start(ch: char) -> bool {
 }
 
 pub(crate) fn check_name(name: &str) -> Result<(), XmlError> {
+    if let [first, rest @ ..] = name.as_bytes()
+        && (first.is_ascii_alphabetic() || matches!(first, b':' | b'_'))
+        && rest.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.'))
+    {
+        return Ok(());
+    }
     let mut chars = name.chars();
     if chars.next().is_some_and(name_start) && chars.all(|ch| {
         name_start(ch) || matches!(ch, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
@@ -124,8 +159,12 @@ impl EmXmlDoc {
     fn parse_nodes(xml: &str, allow_decl: bool) -> Result<Self, XmlError> {
         check_chars(xml)?;
         let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
-        let xml = xml.replace("\r\n", "\n").replace('\r', "\n");
-        let mut reader = Reader::from_str(&xml);
+        let normalized;
+        let xml = if xml.contains('\r') {
+            normalized = xml.replace("\r\n", "\n").replace('\r', "\n");
+            normalized.as_str()
+        } else { xml };
+        let mut reader = Reader::from_str(xml);
         reader.config_mut().enable_all_checks(true);
         let mut doc = Self::new();
         let mut parent = 0;
@@ -149,8 +188,9 @@ impl EmXmlDoc {
                         check_chars(&value)?;
                         attrs.push((key.to_owned(), value.into_owned()));
                     }
-                    let id = doc.append(parent, NodeKind::Element { name, attrs });
-                    if matches!(event, Event::Start(_)) {
+                    let is_empty = matches!(event, Event::Empty(_));
+                    let id = doc.append(parent, NodeKind::Element { name, attrs, is_empty });
+                    if !is_empty {
                         parent = id;
                     }
                 }
@@ -224,6 +264,9 @@ impl EmXmlDoc {
     }
 
     fn append(&mut self, parent: NodeId, kind: NodeKind) -> NodeId {
+        if let NodeKind::Element { is_empty, .. } = &mut self.node_mut(parent).kind {
+            *is_empty = false;
+        }
         let id = self.nodes.len();
         self.nodes.push(Some(XmlNode { parent: Some(parent), children: Vec::new(), kind }));
         self.node_mut(parent).children.push(id);
@@ -389,7 +432,7 @@ impl EmXmlDoc {
                     self.write_node(child, result);
                 }
             }
-            NodeKind::Element { name, attrs } => {
+            NodeKind::Element { name, attrs, is_empty } => {
                 result.push('<');
                 result.push_str(name);
                 for (key, value) in attrs {
@@ -399,7 +442,7 @@ impl EmXmlDoc {
                     result.push_str(&escape_xml_attribute(value));
                     result.push('"');
                 }
-                if node.children.is_empty() {
+                if node.children.is_empty() && *is_empty {
                     result.push_str(" />");
                 } else {
                     result.push('>');
@@ -474,7 +517,8 @@ impl EmXmlDoc {
                             doc.import(source, child, id);
                         }
                     }
-                    (NodeKind::Element { .. }, 1) => {
+                    (NodeKind::Element { is_empty, .. }, 1) => {
+                        *is_empty = false;
                         doc.clear_children(id);
                         if !value.is_empty() {
                             doc.append_text(id, value);
@@ -718,6 +762,18 @@ mod tests {
     }
 
     #[test]
+    fn xpath_concat_filters_comma_separated_event_ids() {
+        let doc = EmXmlDoc::parse("<r><event eventId='12'/><event eventId='1,2,3'/><event/></r>").unwrap();
+        let found = doc.select("//event[contains(concat(',',@eventId,','), ',2,')]").unwrap();
+        assert_eq!(found, doc.select("//event[2]").unwrap());
+        assert_eq!(doc.select("//event[concat('x',concat(@eventId,position()))='x3']").unwrap(),
+                   doc.select("//event[3]").unwrap());
+        for expr in ["concat()", "concat(@eventId)", "concat('a',)", "concat(,'b')"] {
+            assert!(doc.select(&format!("//event[{expr}]")).is_err());
+        }
+    }
+
+    #[test]
     fn xpath_axes_predicates_and_union() {
         let doc = EmXmlDoc::parse(DOCUMENT).unwrap();
         let matching_items = |xpath| doc.select(xpath).unwrap().into_iter().map(|id| doc.inner_text(id)).collect::<Vec<_>>();
@@ -741,7 +797,7 @@ mod tests {
         assert_eq!(doc.select_from("..", attr).unwrap(), [item]);
         assert!(doc.select("..").unwrap().is_empty());
         assert_eq!(doc.select("//item[@code='ab']/value | //item[@code='ab']/@code | //item[@code='ab']").unwrap(), [item, attr, value]);
-        for xpath in ["", "/root/", "///root", "//child::item", "//item[@code='x]", "//item[not(@code]", "//item[1][", "//item|"] {
+        for xpath in ["", "/root/", "///root", "//bogus::item", "//child::", "::item", "//child::@code", "//item[@code='x]", "//item[not(@code]", "//item[1][", "//item|"] {
             assert!(doc.select(xpath).is_err(), "{xpath}");
         }
     }
@@ -804,5 +860,131 @@ mod tests {
         assert_eq!(doc.add_node("/", false, 0, "<x/>", &[]).unwrap(), 1);
         assert!(doc.add_node("/", false, 0, "<y/>", &[]).is_err());
         assert_eq!(doc.outer_xml((0, None)), "<x />");
+    }
+
+    #[test]
+    fn preserves_empty_vs_explicit_close_tags() {
+        let doc = EmXmlDoc::parse("<r><div></div><div/></r>").unwrap();
+        assert_eq!(doc.outer_xml((0, None)), "<r><div></div><div /></r>");
+
+        // eraFL UIC_ADD pattern: <container name='a'><div></div></container> + attributes
+        let mut uic = EmXmlDoc::parse("<layout><containers id='1'></containers></layout>").unwrap();
+        assert_eq!(
+            uic.add_node(
+                "//containers[@id='1']",
+                false,
+                0,
+                "<container name='main'><div></div></container>",
+                &[],
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            uic.add_attribute(
+                "//containers[@id='1']/container[@name='main']/div",
+                false,
+                0,
+                "border",
+                "0px",
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            uic.inner_xml(first(&uic, "//containers[@id='1']/container[@name='main']")),
+            "<div border=\"0px\"></div>"
+        );
+
+        let mut mod_doc = EmXmlDoc::parse("<r><a/><b/><b>text</b><div><x/></div></r>").unwrap();
+        assert_eq!(mod_doc.set("/r/a", false, 1, "").unwrap(), 1);
+        assert_eq!(mod_doc.outer_xml(first(&mod_doc, "/r/a")), "<a></a>");
+        assert_eq!(mod_doc.set("/r/b[1]", false, 2, "").unwrap(), 1);
+        assert_eq!(mod_doc.outer_xml(first(&mod_doc, "/r/b[1]")), "<b />");
+        assert_eq!(mod_doc.set("/r/b[2]", false, 2, "").unwrap(), 1);
+        assert_eq!(mod_doc.outer_xml(first(&mod_doc, "/r/b[2]")), "<b></b>");
+        assert_eq!(mod_doc.remove_node("/r/div/x", false).unwrap(), 1);
+        assert_eq!(mod_doc.outer_xml(first(&mod_doc, "/r/div")), "<div></div>");
+    }
+
+    #[test]
+    fn xpath_standard_axes_and_namespace_names() {
+        // eraFL CC_MODIFIER pattern: descendant:: inside predicate
+        let skills = EmXmlDoc::parse(
+            "<root><defname id='1'><skill><modifier/></skill></defname><defname id='2'><modifier/></defname><defname id='3'><skill/></defname></root>",
+        )
+        .unwrap();
+        let matched: Vec<_> = skills
+            .select("//defname[descendant::modifier]/@id")
+            .unwrap()
+            .into_iter()
+            .filter_map(|t| skills.node_value(t))
+            .collect();
+        assert_eq!(matched, ["1", "2"]);
+
+        let tree = EmXmlDoc::parse(
+            "<r><a x='1'><a1/>txt<!--c--><xs:element/></a><b y='2'><b1/><b2/></b><c/></r>",
+        )
+        .unwrap();
+        let names = |ctx: XmlTarget, xpath: &str| -> Vec<String> {
+            tree.select_from(xpath, ctx)
+                .unwrap()
+                .into_iter()
+                .map(|t| tree.node_name(t))
+                .collect()
+        };
+        let a = first(&tree, "/r/a");
+        let x = first(&tree, "/r/a/@x");
+        let b = first(&tree, "/r/b");
+        let y = first(&tree, "/r/b/@y");
+        let b2 = first(&tree, "/r/b/b2");
+
+        assert_eq!(names(a, "child::*"), ["a1", "xs:element"]);
+        assert_eq!(names(a, "child::comment()"), ["#comment"]);
+        assert_eq!(names(a, "xs:element"), ["xs:element"]);
+        assert_eq!(names(a, "attribute::*"), ["x"]);
+        assert_eq!(names(a, "attribute::node()"), ["x"]);
+        assert_eq!(names(a, "attribute::comment()"), Vec::<String>::new());
+        assert_eq!(names(b, "descendant-or-self::*"), ["b", "b1", "b2"]);
+        assert_eq!(names(b2, "parent::*"), ["b"]);
+        assert_eq!(names(x, "parent::*"), ["a"]);
+        assert_eq!(names(b2, "ancestor::*[1]"), ["b"]);
+        assert_eq!(names(b2, "ancestor-or-self::*"), ["r", "b", "b2"]);
+        assert_eq!(names(x, "self::node()"), ["x"]);
+        assert_eq!(names(x, "self::*"), Vec::<String>::new());
+        assert_eq!(names(a, "following-sibling::*"), ["b", "c"]);
+        assert_eq!(names(b2, "preceding-sibling::*"), ["b1"]);
+        assert_eq!(names(first(&tree, "/r/c"), "preceding-sibling::*[1]"), ["b"]);
+        assert_eq!(names(x, "following::node()"), ["a1", "#text", "#comment", "xs:element", "b", "b1", "b2", "c"]);
+        assert_eq!(names(b2, "preceding::*[1]"), ["b1"]);
+        assert_eq!(names(b2, "preceding::*"), ["a", "a1", "xs:element", "b1"]);
+        assert_eq!(names(x, "preceding::node()"), Vec::<String>::new());
+        assert_eq!(names(y, "preceding::*[1]"), ["xs:element"]);
+        assert_eq!(names(y, "preceding::*"), ["a", "a1", "xs:element"]);
+    }
+
+    #[test]
+    fn byte_checks_match_the_char_rules() {
+        let pieces = ["a", " ", "\t", "\n", "\r", "\u{0}", "\u{1f}", "\u{7f}", "あ", "\u{ff5e}", "\u{fffd}", "\u{fffe}",
+            "\u{ffff}", "\u{10000}", "\u{10ffff}", "\u{e000}", "\u{d7ff}", "\u{efbf}", "\u{ef}", "ï¿", "-", ".", "0", ":", "_",
+            "\u{b7}", "\u{300}", "\u{2040}", "\u{c0}", "\u{d7}"];
+        let mut texts = Vec::new();
+        for a in pieces {
+            for b in pieces {
+                texts.push(format!("{a}{b}"));
+                for pad in [29, 30, 31, 32, 61] {
+                    texts.push(format!("{}{a}{b}", "x".repeat(pad)));
+                }
+            }
+        }
+        for text in &texts {
+            assert_eq!(all_xml_chars(text), text.chars().all(is_xml_char), "{text:?}");
+            let mut chars = text.chars();
+            let slow = chars.next().is_some_and(name_start) && chars.all(|ch| {
+                name_start(ch) || matches!(ch, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
+            });
+            assert_eq!(check_name(text).is_ok(), slow, "{text:?}");
+        }
+        assert!(all_xml_chars("") && check_name("").is_err());
     }
 }

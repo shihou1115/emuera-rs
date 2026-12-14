@@ -303,8 +303,11 @@ pub(super) fn apply_script_input(
                 value = value.chars().take(1).collect();
             }
             env.console.emit_set_is_timeout(timed_out);
-            env.console.emit_print(&value);
-            env.console.emit_new_line();
+            // C# echoes with Print(str) + PrintFlush(false); an empty string adds no line.
+            if !value.is_empty() {
+                env.console.emit_print(&value);
+                env.console.emit_new_line();
+            }
             env.vars.set_results(value);
             store_mouse_input(env.vars, mouse.0, mouse.1);
         }
@@ -338,7 +341,9 @@ pub(super) fn apply_script_input(
                     result5,
                     results,
                 } => {
-                    if let Some(value) = results {
+                    if env.config.emuera_net_vvii {
+                        env.vars.set_results_at(5, results.as_deref().unwrap_or(""));
+                    } else if let Some(value) = results {
                         env.vars.set_results(value);
                     }
                     [result0, result1, result2, result3, result4, result5]

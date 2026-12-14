@@ -13,13 +13,14 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "Zlib"
 
 [workspace.dependencies]
 smallvec = "1.16"
 flate2 = "1"
+zlib-rs = { version = "0.6", default-features = false, features = ["std", "rust-allocator"] }
 indexmap = { version = "2", features = ["serde"] }
 quick-xml = "0.42"
 bitflags = { version = "2", features = ["serde"] }

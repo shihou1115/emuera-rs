@@ -582,6 +582,80 @@ mod tests {
     }
 
     #[test]
+    fn binary_character_defaults_stay_lazy_and_match_dense_encoding() {
+        let world = make_world(true, false);
+        let empty = || CharacterData::empty(&world.constant, &world.vars.user_def_chara_defs);
+        let ints = VariableCode::CFLAG.slot_index();
+        let strs = VariableCode::CSTR.slot_index();
+        let lazy = CharacterData::empty(&world.constant, &[]);
+        let dense = CharacterData::empty(&world.constant, &[]);
+        for _ in dense.data_integer_array.iter() {}
+        for _ in dense.data_string_array.iter() {}
+        let encode = |ch: &CharacterData| {
+            let mut writer = BinWriter::new();
+            write_chara_binary(&mut writer, ch, &world.vars);
+            writer.buf
+        };
+        let bytes = encode(&lazy);
+        assert_eq!(bytes, encode(&dense));
+        let mut loaded = empty();
+        let mut reader = BinReader { buf: &bytes, pos: 0 };
+        load_chara_binary(&mut reader, &world.idents, &mut loaded).unwrap();
+        for ch in [&lazy, &loaded] {
+            assert!(ch.data_integer_array.unallocated_len_1d(ints).is_some());
+            assert!(ch.data_string_array.unallocated_len_1d(strs).is_some());
+        }
+
+        // A default array following another value for the same key must clear it.
+        let mut w = BinWriter::new();
+        w.with_key("CFLAG", &SaveVal::I1(&[42]));
+        w.default_arr1_with_key("CFLAG", true, 1);
+        w.u8(T_EOC);
+        let mut r = BinReader { buf: &w.buf, pos: 0 };
+        load_chara_binary(&mut r, &world.idents, &mut loaded).unwrap();
+        assert_eq!(loaded.data_integer_array[ints][0], 0);
+    }
+
+    #[test]
+    fn binary_compact_character_resaves_identically() {
+        let world = make_world(true, false);
+        let empty = || CharacterData::empty(&world.constant, &world.vars.user_def_chara_defs);
+        let encode = |ch: &CharacterData| {
+            let mut writer = BinWriter::new();
+            write_chara_binary(&mut writer, ch, &world.vars);
+            writer.buf
+        };
+        let slot = VariableCode::CFLAG.slot_index();
+        let mut dense = empty();
+        dense.data_integer_array[slot][3] = -42;
+        let _ = &dense.user_def_vars[0];
+        let bytes = encode(&dense);
+        let mut loaded = empty();
+        let mut reader = BinReader { buf: &bytes, pos: 0 };
+        load_chara_binary(&mut reader, &world.idents, &mut loaded).unwrap();
+        assert_eq!(encode(&loaded), bytes);
+        assert_eq!(loaded.user_def_vars.unallocated_len_1d(0), Some(5));
+        assert_eq!(loaded.data_integer_array.compact_prefix(slot).unwrap().0, &[0, 0, 0, -42]);
+    }
+
+    #[test]
+    fn binary_default_global_stays_lazy() {
+        let mut world = make_world(true, false);
+        let encode = |vars: &VariableData| {
+            let mut writer = BinWriter::new();
+            write_vars_binary(&mut writer, vars, true);
+            writer.u8(T_EOF);
+            writer.buf
+        };
+        let bytes = encode(&world.vars);
+        let mut reader = BinReader { buf: &bytes, pos: 0 };
+        while load_variable_binary(&mut reader, &world.idents, &mut world.vars, true).unwrap() {}
+        assert_eq!(world.vars.user_def_storage.untouched_default_len(u32::MAX, "UGLOBAL", false), Some(4));
+        let _ = world.vars.user_def_storage.get("UGLOBAL");
+        assert_eq!(encode(&world.vars), bytes);
+    }
+
+    #[test]
     fn binary_roundtrip() {
         roundtrip(true, false);
     }
@@ -1063,5 +1137,19 @@ mod tests {
         tw_alloc.ext_int_2d("DA", 3, 4, &z2);
         tw_alloc.ext_int_3d("TA", 2, 3, 2, &z3);
         assert_eq!(tw_unalloc.out, tw_alloc.out);
+    }
+
+    #[test]
+    fn empty_chara_file_reports_the_text_reader_error() {
+        // C# CheckDataByFilename falls back to the eramaker text reader for any non-binary file
+        // (Survey CHARQUERY_CORRUPT).
+        let dir = TempDir::new("emptychara");
+        let w = make_world(true, true);
+        let path = chara_path(&dir.0, "broken").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        let result = check_chara_data(&dir.0, "broken", &w.config, &w.vars);
+        assert_eq!(result.state, EraDataState::InvalidFile);
+        assert_eq!(result.data_message, "読み取るべき数値がありません");
     }
 }

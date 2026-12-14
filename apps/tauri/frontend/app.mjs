@@ -962,8 +962,14 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   function releaseMouseKey(vk) {
     if (heldMouseKeys.delete(vk)) ctrl.updateHostInput({ vk, key_down: false });
   }
-  viewport.addEventListener("mousedown", (e) => {
-    const onButton = !!e.target.closest?.(".btn");
+  function handleConsoleMouseDown(e) {
+    const btnEl = e.target?.closest?.(".btn");
+    const onButton = !!btnEl;
+    const button = btnEl
+      ? (btnEl.dataset?.btnIsInt === "1"
+        ? { is_integer: true, input_int: Number(btnEl.dataset.btnInt) }
+        : { is_integer: false, input_str: btnEl.dataset?.btnStr ?? "" })
+      : null;
     const pos = viewportCoords(e);
     ctrl.updateHostInput({ mouse_x: pos.x, mouse_y: pos.y, client_width: pos.width, client_height: pos.height,
       is_active: doc.hasFocus?.() ?? true }, { immediate: true });
@@ -972,20 +978,27 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       heldMouseKeys.add(vk);
       ctrl.updateHostInput({ vk, key_down: true });
     }
-    const r = ctrl.onConsoleMouseDown({ button: e.button, x: pos.x, y: pos.y }, { isBacklog: isBacklog(), onButton });
+    const r = ctrl.onConsoleMouseDown({ button: e.button, x: pos.x, y: pos.y }, { isBacklog: isBacklog(), onButton, button });
     if (r.snapToBottom) snapBottom();
     focusInput();
-  });
+  }
+  function handleConsoleWheel(e) {
+    const pos = viewportCoords(e);
+    if (ctrl.onConsoleWheel({ deltaY: e.deltaY, x: pos.x, y: pos.y })) e.preventDefault();
+  }
+  viewport.addEventListener("mousedown", handleConsoleMouseDown);
   viewportBox.addEventListener("wheel", (e) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
     e.stopPropagation();
     setZoom(stepZoom(zoom, e.deltaY < 0 ? 1 : -1));
   }, { passive: false, capture: true });
-  viewport.addEventListener("wheel", (e) => {
-    const pos = viewportCoords(e);
-    if (ctrl.onConsoleWheel({ deltaY: e.deltaY, x: pos.x, y: pos.y })) e.preventDefault();
-  }, { passive: false });
+  viewport.addEventListener("wheel", handleConsoleWheel, { passive: false });
+  const islandEl = $("html-island");
+  if (islandEl) {
+    islandEl.addEventListener("mousedown", handleConsoleMouseDown);
+    islandEl.addEventListener("wheel", handleConsoleWheel, { passive: false });
+  }
   win.addEventListener("mouseup", (e) => {
     releaseMouseKey(mouseKeys[e.button]);
     if (e.button === 2) ctrl.state.mesSkip = false;

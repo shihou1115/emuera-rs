@@ -346,6 +346,14 @@ pub(crate) fn parse_line_borrowed<'a>(
         .unwrap_or(line.len());
     let (cmd, rest) = line.split_at(end);
     let sep = rest.chars().next().unwrap_or('\0');
+    if cmd.is_empty() && sep != '　' {
+        // C# LexicalAnalyzer.ReadFirstIdentifierWord: a line must start with an identifier
+        // (a leading full-width space keeps the SET fallback below).
+        return BorrowedParsedLine::Invalid {
+            raw,
+            message: "不正な文字で行が始まっています".to_owned(),
+        };
+    }
     if cmd.is_empty() || (sep == '　' && !config.system_allow_full_space) {
         return BorrowedParsedLine::Instruction {
             code: FunctionCode::Set,

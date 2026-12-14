@@ -82,8 +82,9 @@ fn phase4_instruction_registration_and_arguments() {
             ("ONEBINPUT", SpInput, "2,1,0", true, false),
             ("ONEBINPUTS", SpInputS, "abc,1,0", true, false),
             ("SKIPLOG", IntExpression, "1", false, true),
-            ("HTML_PRINT_ISLAND", SpHtmlPrint, r#""<b>hi</b>",1"#, false, true),
-            ("HTML_PRINT_ISLAND_CLEAR", Void, "", false, true),
+            ("HTML_PRINT_ISLAND", SpHtmlPrint, r#""<b>hi</b>",99"#, false, true),
+            ("HTML_PRINT_ISLAND_CLEAR", IntExpressionNullable, "99", false, true),
+            ("HTML_PRINT_ISLAND_CLEAR", IntExpressionNullable, "", false, true),
             ("TOOLTIP_SETFONT", StrExpression, r#""Arial""#, false, true),
             ("TOOLTIP_SETFONTSIZE", IntExpression, "12", false, true),
             ("TOOLTIP_CUSTOM", IntExpression, "1", false, true),
@@ -103,6 +104,7 @@ fn phase4_instruction_registration_and_arguments() {
             build_instruction_arg(code, raw, ctx, false)
                 .unwrap_or_else(|err| panic!("{name} {raw}: {err}"));
         }
+        assert!(ctx.diag.warnings().is_empty(), "{:?}", ctx.diag.warnings());
     });
 }
 

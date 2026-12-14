@@ -1,10 +1,10 @@
-use crate::ast::{VarTarget, VariableRef};
+use crate::ast::{Expr, VarTarget, VariableRef};
 use crate::eval::eval_int;
 use crate::value::{EvalContext, Value};
 use emuera_core::{EmueraError, PositionRef};
 use emuera_data::game_base::EMUERA_INTERNAL_VERSION;
 use emuera_data::{
-    CharacterData, CompactIndexMap, CsvNameTable, LocalStore, UserDefCharaArray,
+    CompactIndexMap, CsvNameTable, LocalStore, UserDefCharaArray,
     UserDefinedVarStorage, VariableCode,
 };
 use crate::regex_util::{self, Regex};
@@ -130,18 +130,31 @@ pub fn eval_var_indices(var: &VariableRef, ctx: &mut EvalContext<'_>) -> Result<
             var.name()
         )));
     }
-    if var.args.len() <= 4 {
-        let mut data = [0; 4];
-        for (slot, arg) in data.iter_mut().zip(&var.args) {
-            *slot = eval_int(arg, ctx)?;
+    match var.args.as_ref() {
+        [] => Ok(VarIndices::Inline { data: [0; 4], len: 0 }),
+        [Expr::Int(a)] => Ok(VarIndices::Inline { data: [*a, 0, 0, 0], len: 1 }),
+        [Expr::Int(a), Expr::Int(b)] => Ok(VarIndices::Inline { data: [*a, *b, 0, 0], len: 2 }),
+        [a] => Ok(VarIndices::Inline { data: [eval_int(a, ctx)?, 0, 0, 0], len: 1 }),
+        [a, b] => {
+            let i0 = eval_int(a, ctx)?;
+            let i1 = eval_int(b, ctx)?;
+            Ok(VarIndices::Inline { data: [i0, i1, 0, 0], len: 2 })
         }
-        return Ok(VarIndices::Inline { data, len: var.args.len() as u8 });
+        args if args.len() <= 4 => {
+            let mut data = [0; 4];
+            for (slot, arg) in data.iter_mut().zip(args) {
+                *slot = eval_int(arg, ctx)?;
+            }
+            Ok(VarIndices::Inline { data, len: args.len() as u8 })
+        }
+        args => {
+            let mut indices = Vec::with_capacity(args.len());
+            for arg in args {
+                indices.push(eval_int(arg, ctx)?);
+            }
+            Ok(VarIndices::Heap(indices))
+        }
     }
-    let mut indices = Vec::with_capacity(var.args.len());
-    for arg in &var.args {
-        indices.push(eval_int(arg, ctx)?);
-    }
-    Ok(VarIndices::Heap(indices))
 }
 
 pub fn check_single_index(
@@ -171,10 +184,11 @@ pub fn check_single_index(
     if let Some(&len) = lengths.get(dim_idx)
         && (val < 0 || (val as usize) >= len)
     {
-        return Err(EmueraError::code(format!(
-            "配列変数{}の第{}引数({val})は配列の範囲外です",
+        return Err(EmueraError::code(out_of_range_message(
+            array_kind(var),
             var.name(),
-            arg_pos + 1
+            arg_pos + 1,
+            val,
         )));
     }
     Ok(())
@@ -359,6 +373,13 @@ pub fn get_var_value(var: &VariableRef, ctx: &mut EvalContext<'_>) -> Result<Val
 }
 
 pub fn get_var_int(var: &VariableRef, ctx: &mut EvalContext<'_>) -> Result<i64, EmueraError> {
+    if let VarTarget::UserPrivate { name, slot } = &var.target
+        && !var.is_no_arg
+        && matches!(var.args.as_ref(), [crate::Expr::Int(0)])
+        && let Some(n) = ctx.user_methods.as_deref().and_then(|inv| inv.private_int_at_zero(name, *slot))
+    {
+        return Ok(n);
+    }
     let indices = eval_var_indices(var, ctx)?;
     get_var_int_at(var, &indices, ctx)
 }
@@ -377,33 +398,32 @@ pub fn get_var_int_at(
                 || ctx.constant.variable_int_array_length[code.slot_index()],
                 Vec::len,
             );
-            let idx = check_bound(indices[0], len, var.name(), 1)?;
+            let idx = check_bound_as(ArrayKind::Plain, indices[0], len, var.name(), 1)?;
             Ok(row.and_then(|v| v.get(idx)).copied().unwrap_or(0))
         }
         VarTarget::UserGlobal { name, slot } => {
-            if let Some(len) = ctx.vars.user_def_storage.untouched_default_len(*slot, name, false) {
-                check_bound(indices[0], len, name, 1)?;
-                return Ok(0);
-            }
-            let storage = ctx
-                .vars
-                .user_def_storage
-                .get_slot(*slot, name)
-                .ok_or_else(|| EmueraError::exe(format!("未登録変数: {name}")))?;
+            let storage = match ctx.vars.user_def_storage.read_slot(*slot, name, false) {
+                Some(Ok(storage)) => storage,
+                Some(Err(len)) => {
+                    check_bound_as(ArrayKind::UserDefined, indices[0], len, name, 1)?;
+                    return Ok(0);
+                }
+                None => return Err(EmueraError::exe(format!("未登録変数: {name}"))),
+            };
             match storage {
                 UserDefinedVarStorage::Int1D(v) => {
-                    let i0 = check_bound(indices[0], v.len(), name, 1)?;
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], v.len(), name, 1)?;
                     Ok(v[i0])
                 }
                 UserDefinedVarStorage::Int2D(a) => {
-                    let i0 = check_bound(indices[0], a.d0, name, 1)?;
-                    let i1 = check_bound(indices[1], a.d1, name, 2)?;
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], a.d0, name, 1)?;
+                    let i1 = check_bound_as(ArrayKind::UserDefined, indices[1], a.d1, name, 2)?;
                     Ok(*a.get(i0, i1).unwrap())
                 }
                 UserDefinedVarStorage::Int3D(a) => {
-                    let i0 = check_bound(indices[0], a.d0, name, 1)?;
-                    let i1 = check_bound(indices[1], a.d1, name, 2)?;
-                    let i2 = check_bound(indices[2], a.d2, name, 3)?;
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], a.d0, name, 1)?;
+                    let i1 = check_bound_as(ArrayKind::UserDefined, indices[1], a.d1, name, 2)?;
+                    let i2 = check_bound_as(ArrayKind::UserDefined, indices[2], a.d2, name, 3)?;
                     Ok(*a.get(i0, i1, i2).unwrap())
                 }
                 _ => Err(EmueraError::code(format!(
@@ -416,12 +436,12 @@ pub fn get_var_int_at(
             let ch = &ctx.vars.characters[cidx];
             match ch.user_def_vars.get(*slot as usize) {
                 Some(UserDefCharaArray::Int1D(v)) => {
-                    let i1 = check_bound(indices[1], v.len(), name, 2)?;
+                    let i1 = check_bound_as(ArrayKind::Chara, indices[1], v.len(), name, 2)?;
                     Ok(v[i1])
                 }
                 Some(UserDefCharaArray::Int2D(a)) => {
-                    let i1 = check_bound(indices[1], a.d0, name, 2)?;
-                    let i2 = check_bound(indices[2], a.d1, name, 3)?;
+                    let i1 = check_bound_as(ArrayKind::Chara, indices[1], a.d0, name, 2)?;
+                    let i2 = check_bound_as(ArrayKind::Chara, indices[2], a.d1, name, 3)?;
                     Ok(*a.get(i1, i2).unwrap())
                 }
                 _ => Err(EmueraError::code(format!(
@@ -441,7 +461,7 @@ pub fn get_var_int_at(
                 && !def.is_str
             {
                 let len = def.lengths.first().copied().unwrap_or(def.default_int.len());
-                let i0 = check_bound(indices[0], len, name, 1)?;
+                let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], len, name, 1)?;
                 return Ok(def.default_int.get(i0).copied().unwrap_or(0));
             }
             Err(EmueraError::NotImpl {
@@ -457,11 +477,152 @@ pub fn get_var_str(var: &VariableRef, ctx: &mut EvalContext<'_>) -> Result<Strin
     get_var_str_at(var, &indices, ctx)
 }
 
+/// Every element of a user global array inside `lengths` (one extent per dimension), in
+/// row-major order: what `get_var_int_at` / `get_var_str_at` read index by index, with one
+/// lookup. `None` for other targets, shapes or storage kinds (read those one at a time).
+pub fn user_global_block(var: &VariableRef, lengths: &[usize], ctx: &EvalContext<'_>) -> Option<Vec<Value>> {
+    let VarTarget::UserGlobal { name, slot } = &var.target else { return None };
+    let string = var.value_type == crate::value::ValueType::Str;
+    let text = |s: &Option<String>| Value::Str(s.clone().unwrap_or_default());
+    let fits = |dims: &[usize]| dims.len() == lengths.len() && lengths.iter().zip(dims).all(|(n, d)| n <= d);
+    let mut out = Vec::with_capacity(lengths.iter().product());
+    match ctx.vars.user_def_storage.read_slot(*slot, name, string)? {
+        Err(len) => {
+            let &[n] = lengths else { return None };
+            if n > len { return None; }
+            out.resize(n, if string { Value::Str(String::new()) } else { Value::Int(0) });
+        }
+        Ok(storage) => match storage {
+            UserDefinedVarStorage::Int1D(v) if !string && fits(&[v.len()]) => out.extend(v[..lengths[0]].iter().map(|&n| Value::Int(n))),
+            UserDefinedVarStorage::Str1D(v) if string && fits(&[v.len()]) => out.extend(v[..lengths[0]].iter().map(text)),
+            UserDefinedVarStorage::Int2D(a) if !string && fits(&[a.d0, a.d1]) => {
+                for i0 in 0..lengths[0] {
+                    out.extend((0..lengths[1]).map(|i1| Value::Int(*a.get(i0, i1).unwrap())));
+                }
+            }
+            UserDefinedVarStorage::Str2D(a) if string && fits(&[a.d0, a.d1]) => {
+                for i0 in 0..lengths[0] {
+                    out.extend((0..lengths[1]).map(|i1| text(a.get(i0, i1).unwrap())));
+                }
+            }
+            UserDefinedVarStorage::Int3D(a) if !string && fits(&[a.d0, a.d1, a.d2]) => {
+                for i0 in 0..lengths[0] {
+                    for i1 in 0..lengths[1] {
+                        out.extend((0..lengths[2]).map(|i2| Value::Int(*a.get(i0, i1, i2).unwrap())));
+                    }
+                }
+            }
+            UserDefinedVarStorage::Str3D(a) if string && fits(&[a.d0, a.d1, a.d2]) => {
+                for i0 in 0..lengths[0] {
+                    for i1 in 0..lengths[1] {
+                        out.extend((0..lengths[2]).map(|i2| text(a.get(i0, i1, i2).unwrap())));
+                    }
+                }
+            }
+            _ => return None,
+        },
+    }
+    Some(out)
+}
+
+/// Borrows direct string storage at `indices` without allocating a `String`.
+/// Returns `None` for calculated built-in pseudo-variables and user privates.
+pub(crate) fn stored_str_at<'a>(
+    var: &VariableRef,
+    indices: &[i64],
+    ctx: &'a EvalContext<'_>,
+) -> Option<Result<&'a str, EmueraError>> {
+    match &var.target {
+        VarTarget::Builtin(code) => {
+            if !code.is_str() || code.is_calc() {
+                return None;
+            }
+            if let Some(table) = CsvNameTable::from_var_code(*code) {
+                let list = ctx.constant.csv_name_list(table);
+                return Some(
+                    check_bound_as(ArrayKind::Plain, indices[0], list.len(), code.canonical_name(), 1)
+                        .map(|i0| list[i0].as_deref().unwrap_or_default()),
+                );
+            }
+            Some(stored_builtin_str(*code, indices, ctx))
+        }
+        VarTarget::Local { code, sub_key, slot } => {
+            if !code.is_str() {
+                return None;
+            }
+            let key = match resolve_local_key(*code, sub_key.as_deref(), *slot, ctx) {
+                Ok(k) => k,
+                Err(e) => return Some(Err(e)),
+            };
+            let row = ctx.vars.local_strs.row(key.0, key.1, key.2);
+            let len = row.map_or_else(
+                || ctx.constant.variable_str_array_length[code.slot_index()],
+                Vec::len,
+            );
+            Some(check_bound_as(ArrayKind::Plain, indices[0], len, var.name(), 1).map(|idx| {
+                row.and_then(|v| v.get(idx))
+                    .and_then(|o| o.as_deref())
+                    .unwrap_or("")
+            }))
+        }
+        VarTarget::UserGlobal { name, slot } => {
+            let storage = match ctx.vars.user_def_storage.read_slot(*slot, name, true) {
+                Some(Ok(storage)) => storage,
+                Some(Err(len)) => {
+                    return Some(check_bound_as(ArrayKind::UserDefined, indices[0], len, name, 1).map(|_| ""));
+                }
+                None => return Some(Err(EmueraError::exe(format!("未登録変数: {name}")))),
+            };
+            Some(match storage {
+                UserDefinedVarStorage::Str1D(v) => check_bound_as(ArrayKind::UserDefined, indices[0], v.len(), name, 1)
+                    .map(|i0| v[i0].as_deref().unwrap_or_default()),
+                UserDefinedVarStorage::Str2D(a) => (|| {
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], a.d0, name, 1)?;
+                    let i1 = check_bound_as(ArrayKind::UserDefined, indices[1], a.d1, name, 2)?;
+                    Ok(a.get(i0, i1).unwrap().as_deref().unwrap_or_default())
+                })(),
+                UserDefinedVarStorage::Str3D(a) => (|| {
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], a.d0, name, 1)?;
+                    let i1 = check_bound_as(ArrayKind::UserDefined, indices[1], a.d1, name, 2)?;
+                    let i2 = check_bound_as(ArrayKind::UserDefined, indices[2], a.d2, name, 3)?;
+                    Ok(a.get(i0, i1, i2).unwrap().as_deref().unwrap_or_default())
+                })(),
+                _ => Err(EmueraError::code(format!(
+                    "文字列型でない変数{name}を文字列型として呼び出しました"
+                ))),
+            })
+        }
+        VarTarget::UserChara { name, slot } => {
+            let cidx = match check_chara_bound(indices[0], ctx.vars.characters.len(), name) {
+                Ok(c) => c,
+                Err(e) => return Some(Err(e)),
+            };
+            let ch = &ctx.vars.characters[cidx];
+            Some(match ch.user_def_vars.get(*slot as usize) {
+                Some(UserDefCharaArray::Str1D(v)) => check_bound_as(ArrayKind::Chara, indices[1], v.len(), name, 2)
+                    .map(|i1| v[i1].as_deref().unwrap_or_default()),
+                Some(UserDefCharaArray::Str2D(a)) => (|| {
+                    let i1 = check_bound_as(ArrayKind::Chara, indices[1], a.d0, name, 2)?;
+                    let i2 = check_bound_as(ArrayKind::Chara, indices[2], a.d1, name, 3)?;
+                    Ok(a.get(i1, i2).unwrap().as_deref().unwrap_or_default())
+                })(),
+                _ => Err(EmueraError::code(format!(
+                    "文字列型でない変数{name}を文字列型として呼び出しました"
+                ))),
+            })
+        }
+        VarTarget::UserPrivate { .. } => None,
+    }
+}
+
 pub fn get_var_str_at(
     var: &VariableRef,
     indices: &[i64],
     ctx: &mut EvalContext<'_>,
 ) -> Result<String, EmueraError> {
+    if let Some(res) = stored_str_at(var, indices, ctx) {
+        return res.map(str::to_owned);
+    }
     match &var.target {
         VarTarget::Builtin(code) => get_builtin_str(*code, indices, ctx),
         VarTarget::Local { code, sub_key, slot } => {
@@ -471,61 +632,12 @@ pub fn get_var_str_at(
                 || ctx.constant.variable_str_array_length[code.slot_index()],
                 Vec::len,
             );
-            let idx = check_bound(indices[0], len, var.name(), 1)?;
+            let idx = check_bound_as(ArrayKind::Plain, indices[0], len, var.name(), 1)?;
             Ok(row
                 .and_then(|v| v.get(idx))
                 .and_then(|o| o.as_deref())
                 .unwrap_or("")
                 .to_string())
-        }
-        VarTarget::UserGlobal { name, slot } => {
-            if let Some(len) = ctx.vars.user_def_storage.untouched_default_len(*slot, name, true) {
-                check_bound(indices[0], len, name, 1)?;
-                return Ok(String::new());
-            }
-            let storage = ctx
-                .vars
-                .user_def_storage
-                .get_slot(*slot, name)
-                .ok_or_else(|| EmueraError::exe(format!("未登録変数: {name}")))?;
-            match storage {
-                UserDefinedVarStorage::Str1D(v) => {
-                    let i0 = check_bound(indices[0], v.len(), name, 1)?;
-                    Ok(v[i0].clone().unwrap_or_default())
-                }
-                UserDefinedVarStorage::Str2D(a) => {
-                    let i0 = check_bound(indices[0], a.d0, name, 1)?;
-                    let i1 = check_bound(indices[1], a.d1, name, 2)?;
-                    Ok(a.get(i0, i1).unwrap().clone().unwrap_or_default())
-                }
-                UserDefinedVarStorage::Str3D(a) => {
-                    let i0 = check_bound(indices[0], a.d0, name, 1)?;
-                    let i1 = check_bound(indices[1], a.d1, name, 2)?;
-                    let i2 = check_bound(indices[2], a.d2, name, 3)?;
-                    Ok(a.get(i0, i1, i2).unwrap().clone().unwrap_or_default())
-                }
-                _ => Err(EmueraError::code(format!(
-                    "文字列型でない変数{name}を文字列型として呼び出しました"
-                ))),
-            }
-        }
-        VarTarget::UserChara { name, slot } => {
-            let cidx = check_chara_bound(indices[0], ctx.vars.characters.len(), name)?;
-            let ch = &ctx.vars.characters[cidx];
-            match ch.user_def_vars.get(*slot as usize) {
-                Some(UserDefCharaArray::Str1D(v)) => {
-                    let i1 = check_bound(indices[1], v.len(), name, 2)?;
-                    Ok(v[i1].clone().unwrap_or_default())
-                }
-                Some(UserDefCharaArray::Str2D(a)) => {
-                    let i1 = check_bound(indices[1], a.d0, name, 2)?;
-                    let i2 = check_bound(indices[2], a.d1, name, 3)?;
-                    Ok(a.get(i1, i2).unwrap().clone().unwrap_or_default())
-                }
-                _ => Err(EmueraError::code(format!(
-                    "文字列型でない変数{name}を文字列型として呼び出しました"
-                ))),
-            }
         }
         VarTarget::UserPrivate { name, slot } => {
             {
@@ -539,7 +651,7 @@ pub fn get_var_str_at(
                 && def.is_str
             {
                 let len = def.lengths.first().copied().unwrap_or(def.default_str.len());
-                let i0 = check_bound(indices[0], len, name, 1)?;
+                let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], len, name, 1)?;
                 return Ok(def.default_str.get(i0).cloned().unwrap_or_default());
             }
             Err(EmueraError::NotImpl {
@@ -547,6 +659,7 @@ pub fn get_var_str_at(
                 position: ctx.position.map(PositionRef::to_owned),
             })
         }
+        VarTarget::UserGlobal { .. } | VarTarget::UserChara { .. } => unreachable!(),
     }
 }
 
@@ -590,20 +703,20 @@ pub fn set_var_int_at(
                 .ok_or_else(|| EmueraError::exe(format!("未登録変数: {name}")))?;
             match storage {
                 UserDefinedVarStorage::Int1D(v) => {
-                    let i0 = check_bound(indices[0], v.len(), name, 1)?;
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], v.len(), name, 1)?;
                     v[i0] = value;
                     Ok(())
                 }
                 UserDefinedVarStorage::Int2D(a) => {
-                    let i0 = check_bound(indices[0], a.d0, name, 1)?;
-                    let i1 = check_bound(indices[1], a.d1, name, 2)?;
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], a.d0, name, 1)?;
+                    let i1 = check_bound_as(ArrayKind::UserDefined, indices[1], a.d1, name, 2)?;
                     a.set(i0, i1, value);
                     Ok(())
                 }
                 UserDefinedVarStorage::Int3D(a) => {
-                    let i0 = check_bound(indices[0], a.d0, name, 1)?;
-                    let i1 = check_bound(indices[1], a.d1, name, 2)?;
-                    let i2 = check_bound(indices[2], a.d2, name, 3)?;
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], a.d0, name, 1)?;
+                    let i1 = check_bound_as(ArrayKind::UserDefined, indices[1], a.d1, name, 2)?;
+                    let i2 = check_bound_as(ArrayKind::UserDefined, indices[2], a.d2, name, 3)?;
                     a.set(i0, i1, i2, value);
                     Ok(())
                 }
@@ -617,13 +730,13 @@ pub fn set_var_int_at(
             let ch = &mut ctx.vars.as_mut()?.characters[cidx];
             match ch.user_def_vars.get_mut(*slot as usize) {
                 Some(UserDefCharaArray::Int1D(v)) => {
-                    let i1 = check_bound(indices[1], v.len(), name, 2)?;
+                    let i1 = check_bound_as(ArrayKind::Chara, indices[1], v.len(), name, 2)?;
                     v[i1] = value;
                     Ok(())
                 }
                 Some(UserDefCharaArray::Int2D(a)) => {
-                    let i1 = check_bound(indices[1], a.d0, name, 2)?;
-                    let i2 = check_bound(indices[2], a.d1, name, 3)?;
+                    let i1 = check_bound_as(ArrayKind::Chara, indices[1], a.d0, name, 2)?;
+                    let i2 = check_bound_as(ArrayKind::Chara, indices[2], a.d1, name, 3)?;
                     a.set(i1, i2, value);
                     Ok(())
                 }
@@ -633,11 +746,11 @@ pub fn set_var_int_at(
             }
         }
         VarTarget::UserPrivate { name, slot } => {
-            let pos = ctx.position.map(PositionRef::to_owned);
+            let pos = ctx.position;
             let Some((invoker, mut env)) = ctx.split_user() else {
                 return Err(EmueraError::NotImpl {
                     message: format!("プライベート変数{name}はこのコンテキストでは変更できません"),
-                    position: pos,
+                    position: pos.map(PositionRef::to_owned),
                 });
             };
             invoker.set_private_var_at(name, *slot, indices, Value::Int(value), &mut env)
@@ -660,14 +773,25 @@ pub fn plus_var_int(
     // プライベート変数は invoker が読み書きを 1 回で行うので、先に値を読む必要はない
     // (FOR/NEXT のカウンタ更新で毎周回通るため、無駄な取得を避ける)。
     if let VarTarget::UserPrivate { name, slot } = &var.target {
-        let pos = ctx.position.map(PositionRef::to_owned);
+        let pos = ctx.position;
         let Some((invoker, mut env)) = ctx.split_user() else {
             return Err(EmueraError::NotImpl {
                 message: format!("プライベート変数{name}はこのコンテキストでは変更できません"),
-                position: pos,
+                position: pos.map(PositionRef::to_owned),
             });
         };
         return invoker.plus_private_var_at(name, *slot, &indices, delta, &mut env);
+    }
+    // Loop counters usually already have a row. Resolve and bounds-check it once.
+    if let VarTarget::Local { code, sub_key, slot } = &var.target {
+        let key = resolve_local_key(*code, sub_key.as_deref(), *slot, ctx)?;
+        if let Ok(vars) = ctx.vars.as_mut()
+            && let Some(row) = vars.local_ints.existing_row_mut(key.0, key.1, key.2)
+        {
+            let idx = check_bound_as(ArrayKind::Plain, indices[0], row.len(), var.name(), 1)?;
+            row[idx] = row[idx].wrapping_add(delta);
+            return Ok(row[idx]);
+        }
     }
     let cur = get_var_int_at(var, &indices, ctx)?;
     let next = cur.wrapping_add(delta);
@@ -707,16 +831,7 @@ pub fn plus_var_int(
                 _ => unreachable!(),
             }
         }
-        VarTarget::UserPrivate { name, slot } => {
-            let pos = ctx.position.map(PositionRef::to_owned);
-            let Some((invoker, mut env)) = ctx.split_user() else {
-                return Err(EmueraError::NotImpl {
-                    message: format!("プライベート変数{name}はこのコンテキストでは変更できません"),
-                    position: pos,
-                });
-            };
-            return invoker.plus_private_var_at(name, *slot, &indices, delta, &mut env);
-        }
+        VarTarget::UserPrivate { .. } => unreachable!("handled before reading the value"),
     }
     Ok(next)
 }
@@ -765,20 +880,20 @@ pub fn set_var_str_at(
                 .ok_or_else(|| EmueraError::exe(format!("未登録変数: {name}")))?;
             match storage {
                 UserDefinedVarStorage::Str1D(v) => {
-                    let i0 = check_bound(indices[0], v.len(), name, 1)?;
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], v.len(), name, 1)?;
                     v[i0] = Some(value);
                     Ok(())
                 }
                 UserDefinedVarStorage::Str2D(a) => {
-                    let i0 = check_bound(indices[0], a.d0, name, 1)?;
-                    let i1 = check_bound(indices[1], a.d1, name, 2)?;
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], a.d0, name, 1)?;
+                    let i1 = check_bound_as(ArrayKind::UserDefined, indices[1], a.d1, name, 2)?;
                     a.set(i0, i1, Some(value));
                     Ok(())
                 }
                 UserDefinedVarStorage::Str3D(a) => {
-                    let i0 = check_bound(indices[0], a.d0, name, 1)?;
-                    let i1 = check_bound(indices[1], a.d1, name, 2)?;
-                    let i2 = check_bound(indices[2], a.d2, name, 3)?;
+                    let i0 = check_bound_as(ArrayKind::UserDefined, indices[0], a.d0, name, 1)?;
+                    let i1 = check_bound_as(ArrayKind::UserDefined, indices[1], a.d1, name, 2)?;
+                    let i2 = check_bound_as(ArrayKind::UserDefined, indices[2], a.d2, name, 3)?;
                     a.set(i0, i1, i2, Some(value));
                     Ok(())
                 }
@@ -792,13 +907,13 @@ pub fn set_var_str_at(
             let ch = &mut ctx.vars.as_mut()?.characters[cidx];
             match ch.user_def_vars.get_mut(*slot as usize) {
                 Some(UserDefCharaArray::Str1D(v)) => {
-                    let i1 = check_bound(indices[1], v.len(), name, 2)?;
+                    let i1 = check_bound_as(ArrayKind::Chara, indices[1], v.len(), name, 2)?;
                     v[i1] = Some(value);
                     Ok(())
                 }
                 Some(UserDefCharaArray::Str2D(a)) => {
-                    let i1 = check_bound(indices[1], a.d0, name, 2)?;
-                    let i2 = check_bound(indices[2], a.d1, name, 3)?;
+                    let i1 = check_bound_as(ArrayKind::Chara, indices[1], a.d0, name, 2)?;
+                    let i2 = check_bound_as(ArrayKind::Chara, indices[2], a.d1, name, 3)?;
                     a.set(i1, i2, Some(value));
                     Ok(())
                 }
@@ -808,11 +923,11 @@ pub fn set_var_str_at(
             }
         }
         VarTarget::UserPrivate { name, slot } => {
-            let pos = ctx.position.map(PositionRef::to_owned);
+            let pos = ctx.position;
             let Some((invoker, mut env)) = ctx.split_user() else {
                 return Err(EmueraError::NotImpl {
                     message: format!("プライベート変数{name}はこのコンテキストでは変更できません"),
-                    position: pos,
+                    position: pos.map(PositionRef::to_owned),
                 });
             };
             invoker.set_private_var_at(name, *slot, indices, Value::Str(value), &mut env)
@@ -832,10 +947,14 @@ fn set_local<T: Clone>(
     name: &str,
     value: T,
 ) -> Result<(), EmueraError> {
-    let len = store.row(key.0, key.1, key.2).map_or(default_len, Vec::len);
-    let idx = check_bound(index, len, name, 1)?;
-    let row = store.row_mut(key.0, key.1, key.2, || vec![fill; default_len]);
-    row[idx] = value;
+    if let Some(row) = store.existing_row_mut(key.0, key.1, key.2) {
+        let idx = check_bound_as(ArrayKind::Plain, index, row.len(), name, 1)?;
+        row[idx] = value;
+    } else {
+        let idx = check_bound_as(ArrayKind::Plain, index, default_len, name, 1)?;
+        let row = store.row_mut(key.0, key.1, key.2, || vec![fill; default_len]);
+        row[idx] = value;
+    }
     Ok(())
 }
 
@@ -885,7 +1004,7 @@ fn find_private_def<'a>(
 ) -> Option<&'a emuera_data::UserDefinedVarDef> {
     let defs = ctx.private_var_defs?;
     if let Some((key, def)) = defs.get_index(slot as usize)
-        && (key == name || def.name == name)
+        && (emuera_core::same_name(&def.name, name) || emuera_core::same_name(key, name))
     {
         return Some(def);
     }
@@ -893,11 +1012,59 @@ fn find_private_def<'a>(
     defs.get(&key).or_else(|| defs.get(name))
 }
 
-fn check_bound(val: i64, len: usize, name: &str, arg_no: usize) -> Result<usize, EmueraError> {
+/// Which C# `VariableToken.CheckElement` wording an out-of-range index uses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArrayKind {
+    /// Built-in 1D arrays and LOCAL/ARG (`Int1DVariableToken`, `LocalVariableToken`).
+    Plain,
+    /// Built-in 2D arrays (`Int2DVariableToken`).
+    Dim2,
+    /// Built-in 3D arrays (`Int3DVariableToken`).
+    Dim3,
+    /// `#DIM` / private / REF arrays (`UserDefinedVariableToken`).
+    UserDefined,
+    /// Character arrays (`CharaVariableToken`), indices after the character number.
+    Chara,
+}
+
+/// The C# token class behind `var` (see [`ArrayKind`]).
+pub fn array_kind(var: &VariableRef) -> ArrayKind {
+    match &var.target {
+        _ if var.is_chara => ArrayKind::Chara,
+        VarTarget::UserGlobal { .. } | VarTarget::UserPrivate { .. } => ArrayKind::UserDefined,
+        VarTarget::Builtin(_) if var.dimensions == 3 => ArrayKind::Dim3,
+        VarTarget::Builtin(_) if var.dimensions == 2 => ArrayKind::Dim2,
+        _ => ArrayKind::Plain,
+    }
+}
+
+/// C# `CheckElement` message: `{kind}{name}の第{N}引数({val})は配列の範囲外です` (N fullwidth).
+pub fn out_of_range_message(kind: ArrayKind, name: &str, arg_no: usize, val: i64) -> String {
+    let kind = match kind {
+        ArrayKind::Plain => "配列変数",
+        ArrayKind::Dim2 => "二次元配列",
+        ArrayKind::Dim3 => "三次元配列",
+        ArrayKind::UserDefined => "配列型変数",
+        ArrayKind::Chara => "キャラクタ配列変数",
+    };
+    let n = match arg_no {
+        1 => "１",
+        2 => "２",
+        3 => "３",
+        _ => "?",
+    };
+    format!("{kind}{name}の第{n}引数({val})は配列の範囲外です")
+}
+
+fn check_bound_as(
+    kind: ArrayKind,
+    val: i64,
+    len: usize,
+    name: &str,
+    arg_no: usize,
+) -> Result<usize, EmueraError> {
     if val < 0 || (val as usize) >= len {
-        return Err(EmueraError::code(format!(
-            "配列変数{name}の第{arg_no}引数({val})は配列の範囲外です"
-        )));
+        return Err(EmueraError::code(out_of_range_message(kind, name, arg_no, val)));
     }
     Ok(val as usize)
 }
@@ -963,12 +1130,12 @@ fn get_builtin_int(
         let ch = &ctx.vars.characters[cidx];
         return if code.is_array_2d() {
             let a = &ch.data_integer_array_2d[code.slot_index()];
-            let i1 = check_bound(indices[1], a.d0, name, 2)?;
-            let i2 = check_bound(indices[2], a.d1, name, 3)?;
+            let i1 = check_bound_as(ArrayKind::Chara, indices[1], a.d0, name, 2)?;
+            let i2 = check_bound_as(ArrayKind::Chara, indices[2], a.d1, name, 3)?;
             Ok(*a.get(i1, i2).unwrap())
         } else if code.is_array_1d() {
             let (len, value) = ch.data_integer_array.element_1d(code.slot_index(), indices[1] as usize);
-            check_bound(indices[1], len, name, 2)?;
+            check_bound_as(ArrayKind::Chara, indices[1], len, name, 2)?;
             Ok(value.copied().unwrap_or_default())
         } else {
             Ok(ch.data_integer[code.slot_index()])
@@ -978,18 +1145,18 @@ fn get_builtin_int(
     let name = code.canonical_name();
     if code.is_array_3d() {
         let a = &ctx.vars.data_integer_array_3d[code.slot_index()];
-        let i0 = check_bound(indices[0], a.d0, name, 1)?;
-        let i1 = check_bound(indices[1], a.d1, name, 2)?;
-        let i2 = check_bound(indices[2], a.d2, name, 3)?;
+        let i0 = check_bound_as(ArrayKind::Dim3, indices[0], a.d0, name, 1)?;
+        let i1 = check_bound_as(ArrayKind::Dim3, indices[1], a.d1, name, 2)?;
+        let i2 = check_bound_as(ArrayKind::Dim3, indices[2], a.d2, name, 3)?;
         Ok(*a.get(i0, i1, i2).unwrap())
     } else if code.is_array_2d() {
         let a = &ctx.vars.data_integer_array_2d[code.slot_index()];
-        let i0 = check_bound(indices[0], a.d0, name, 1)?;
-        let i1 = check_bound(indices[1], a.d1, name, 2)?;
+        let i0 = check_bound_as(ArrayKind::Dim2, indices[0], a.d0, name, 1)?;
+        let i1 = check_bound_as(ArrayKind::Dim2, indices[1], a.d1, name, 2)?;
         Ok(*a.get(i0, i1).unwrap())
     } else if code.is_array_1d() {
         let (len, value) = ctx.vars.data_integer_array.element_1d(code.slot_index(), indices[0] as usize);
-        check_bound(indices[0], len, name, 1)?;
+        check_bound_as(ArrayKind::Plain, indices[0], len, name, 1)?;
         Ok(value.copied().unwrap_or(0))
     } else {
         Ok(ctx.vars.data_integer[code.slot_index()])
@@ -1003,7 +1170,7 @@ fn get_builtin_str(
 ) -> Result<String, EmueraError> {
     if let Some(table) = CsvNameTable::from_var_code(code) {
         let list = ctx.constant.csv_name_list(table);
-        let i0 = check_bound(indices[0], list.len(), code.canonical_name(), 1)?;
+        let i0 = check_bound_as(ArrayKind::Plain, indices[0], list.len(), code.canonical_name(), 1)?;
         return Ok(list[i0].clone().unwrap_or_default());
     }
     if code.is_calc() {
@@ -1061,12 +1228,12 @@ pub(crate) fn stored_builtin_str<'a>(
         let ch = &ctx.vars.characters[cidx];
         return if code.is_array_2d() {
             let a = &ch.data_string_array_2d[code.slot_index()];
-            let i1 = check_bound(indices[1], a.d0, name, 2)?;
-            let i2 = check_bound(indices[2], a.d1, name, 3)?;
+            let i1 = check_bound_as(ArrayKind::Chara, indices[1], a.d0, name, 2)?;
+            let i2 = check_bound_as(ArrayKind::Chara, indices[2], a.d1, name, 3)?;
             Ok(a.get(i1, i2).unwrap().as_deref().unwrap_or_default())
         } else if code.is_array_1d() {
             let (len, value) = ch.data_string_array.element_1d(code.slot_index(), indices[1] as usize);
-            check_bound(indices[1], len, name, 2)?;
+            check_bound_as(ArrayKind::Chara, indices[1], len, name, 2)?;
             Ok(value.and_then(Option::as_deref).unwrap_or_default())
         } else {
             Ok(ch.data_string[code.slot_index()].as_deref().unwrap_or_default())
@@ -1075,18 +1242,18 @@ pub(crate) fn stored_builtin_str<'a>(
 
     if code.is_array_3d() {
         let a = &ctx.vars.data_string_array_3d[code.slot_index()];
-        let i0 = check_bound(indices[0], a.d0, name, 1)?;
-        let i1 = check_bound(indices[1], a.d1, name, 2)?;
-        let i2 = check_bound(indices[2], a.d2, name, 3)?;
+        let i0 = check_bound_as(ArrayKind::Dim3, indices[0], a.d0, name, 1)?;
+        let i1 = check_bound_as(ArrayKind::Dim3, indices[1], a.d1, name, 2)?;
+        let i2 = check_bound_as(ArrayKind::Dim3, indices[2], a.d2, name, 3)?;
         Ok(a.get(i0, i1, i2).unwrap().as_deref().unwrap_or_default())
     } else if code.is_array_2d() {
         let a = &ctx.vars.data_string_array_2d[code.slot_index()];
-        let i0 = check_bound(indices[0], a.d0, name, 1)?;
-        let i1 = check_bound(indices[1], a.d1, name, 2)?;
+        let i0 = check_bound_as(ArrayKind::Dim2, indices[0], a.d0, name, 1)?;
+        let i1 = check_bound_as(ArrayKind::Dim2, indices[1], a.d1, name, 2)?;
         Ok(a.get(i0, i1).unwrap().as_deref().unwrap_or_default())
     } else if code.is_array_1d() {
         let (len, value) = ctx.vars.data_string_array.element_1d(code.slot_index(), indices[0] as usize);
-        check_bound(indices[0], len, name, 1)?;
+        check_bound_as(ArrayKind::Plain, indices[0], len, name, 1)?;
         Ok(value.and_then(Option::as_deref).unwrap_or_default())
     } else {
         Ok(ctx.vars.data_string[code.slot_index()]
@@ -1108,13 +1275,13 @@ fn set_builtin_int(
         let ch = &mut vars.characters[cidx];
         if code.is_array_2d() {
             let a = &mut ch.data_integer_array_2d[code.slot_index()];
-            let i1 = check_bound(indices[1], a.d0, name, 2)?;
-            let i2 = check_bound(indices[2], a.d1, name, 3)?;
+            let i1 = check_bound_as(ArrayKind::Chara, indices[1], a.d0, name, 2)?;
+            let i2 = check_bound_as(ArrayKind::Chara, indices[2], a.d1, name, 3)?;
             a.set(i1, i2, value);
         } else if code.is_array_1d() {
-            let a = &mut ch.data_integer_array[code.slot_index()];
-            let i1 = check_bound(indices[1], a.len(), name, 2)?;
-            a[i1] = value;
+            let a = &mut ch.data_integer_array;
+            let i1 = check_bound_as(ArrayKind::Chara, indices[1], a.element_1d(code.slot_index(), 0).0, name, 2)?;
+            a.set_element_1d(code.slot_index(), i1, value);
         } else {
             ch.data_integer[code.slot_index()] = value;
         }
@@ -1123,19 +1290,19 @@ fn set_builtin_int(
 
     if code.is_array_3d() {
         let a = &mut vars.data_integer_array_3d[code.slot_index()];
-        let i0 = check_bound(indices[0], a.d0, name, 1)?;
-        let i1 = check_bound(indices[1], a.d1, name, 2)?;
-        let i2 = check_bound(indices[2], a.d2, name, 3)?;
+        let i0 = check_bound_as(ArrayKind::Dim3, indices[0], a.d0, name, 1)?;
+        let i1 = check_bound_as(ArrayKind::Dim3, indices[1], a.d1, name, 2)?;
+        let i2 = check_bound_as(ArrayKind::Dim3, indices[2], a.d2, name, 3)?;
         a.set(i0, i1, i2, value);
     } else if code.is_array_2d() {
         let a = &mut vars.data_integer_array_2d[code.slot_index()];
-        let i0 = check_bound(indices[0], a.d0, name, 1)?;
-        let i1 = check_bound(indices[1], a.d1, name, 2)?;
+        let i0 = check_bound_as(ArrayKind::Dim2, indices[0], a.d0, name, 1)?;
+        let i1 = check_bound_as(ArrayKind::Dim2, indices[1], a.d1, name, 2)?;
         a.set(i0, i1, value);
     } else if code.is_array_1d() {
-        let a = &mut vars.data_integer_array[code.slot_index()];
-        let i0 = check_bound(indices[0], a.len(), name, 1)?;
-        a[i0] = value;
+        let a = &mut vars.data_integer_array;
+        let i0 = check_bound_as(ArrayKind::Plain, indices[0], a.element_1d(code.slot_index(), 0).0, name, 1)?;
+        a.set_element_1d(code.slot_index(), i0, value);
     } else {
         vars.data_integer[code.slot_index()] = value;
     }
@@ -1155,12 +1322,12 @@ fn set_builtin_str(
         let ch = &mut vars.characters[cidx];
         if code.is_array_2d() {
             let a = &mut ch.data_string_array_2d[code.slot_index()];
-            let i1 = check_bound(indices[1], a.d0, name, 2)?;
-            let i2 = check_bound(indices[2], a.d1, name, 3)?;
+            let i1 = check_bound_as(ArrayKind::Chara, indices[1], a.d0, name, 2)?;
+            let i2 = check_bound_as(ArrayKind::Chara, indices[2], a.d1, name, 3)?;
             a.set(i1, i2, Some(value));
         } else if code.is_array_1d() {
             let a = &mut ch.data_string_array[code.slot_index()];
-            let i1 = check_bound(indices[1], a.len(), name, 2)?;
+            let i1 = check_bound_as(ArrayKind::Chara, indices[1], a.len(), name, 2)?;
             a[i1] = Some(value);
         } else {
             ch.data_string[code.slot_index()] = Some(value);
@@ -1170,18 +1337,18 @@ fn set_builtin_str(
 
     if code.is_array_3d() {
         let a = &mut vars.data_string_array_3d[code.slot_index()];
-        let i0 = check_bound(indices[0], a.d0, name, 1)?;
-        let i1 = check_bound(indices[1], a.d1, name, 2)?;
-        let i2 = check_bound(indices[2], a.d2, name, 3)?;
+        let i0 = check_bound_as(ArrayKind::Dim3, indices[0], a.d0, name, 1)?;
+        let i1 = check_bound_as(ArrayKind::Dim3, indices[1], a.d1, name, 2)?;
+        let i2 = check_bound_as(ArrayKind::Dim3, indices[2], a.d2, name, 3)?;
         a.set(i0, i1, i2, Some(value));
     } else if code.is_array_2d() {
         let a = &mut vars.data_string_array_2d[code.slot_index()];
-        let i0 = check_bound(indices[0], a.d0, name, 1)?;
-        let i1 = check_bound(indices[1], a.d1, name, 2)?;
+        let i0 = check_bound_as(ArrayKind::Dim2, indices[0], a.d0, name, 1)?;
+        let i1 = check_bound_as(ArrayKind::Dim2, indices[1], a.d1, name, 2)?;
         a.set(i0, i1, Some(value));
     } else if code.is_array_1d() {
         let a = &mut vars.data_string_array[code.slot_index()];
-        let i0 = check_bound(indices[0], a.len(), name, 1)?;
+        let i0 = check_bound_as(ArrayKind::Plain, indices[0], a.len(), name, 1)?;
         a[i0] = Some(value);
     } else {
         vars.data_string[code.slot_index()] = Some(value);
@@ -1193,28 +1360,27 @@ fn set_builtin_str(
 // VariableEvaluator operations (`VariableEvaluator.cs`)
 // =========================================================================
 
-pub fn get_palam_lv(pl: i64, max_lv: i64, ctx: &EvalContext<'_>) -> i64 {
-    let palamlv = ctx.vars.int_1d(VariableCode::PALAMLV);
-    let max_possible = palamlv.len().saturating_sub(1) as i64;
-    let clamped = max_lv.clamp(0, max_possible);
-    for i in 0..(clamped as usize) {
-        if pl < palamlv[i + 1] {
-            return i as i64;
+/// C# VariableEvaluator.getPalamLv/getExpLv: loops `(int)maxlv` times over table[i + 1] and
+/// returns `maxlv` itself when nothing matches, so a negative max comes back unchanged and a max
+/// past the table end throws (IndexOutOfRangeException) once the loop reaches it.
+fn level_from_table(pl: i64, max_lv: i64, table: &[i64]) -> Result<i64, EmueraError> {
+    for i in 0..(max_lv as i32).max(0) as usize {
+        let Some(&threshold) = table.get(i + 1) else {
+            return Err(EmueraError::index_out_of_range());
+        };
+        if pl < threshold {
+            return Ok(i as i64);
         }
     }
-    clamped
+    Ok(max_lv)
 }
 
-pub fn get_exp_lv(pl: i64, max_lv: i64, ctx: &EvalContext<'_>) -> i64 {
-    let explv = ctx.vars.int_1d(VariableCode::EXPLV);
-    let max_possible = explv.len().saturating_sub(1) as i64;
-    let clamped = max_lv.clamp(0, max_possible);
-    for i in 0..(clamped as usize) {
-        if pl < explv[i + 1] {
-            return i as i64;
-        }
-    }
-    clamped
+pub fn get_palam_lv(pl: i64, max_lv: i64, ctx: &EvalContext<'_>) -> Result<i64, EmueraError> {
+    level_from_table(pl, max_lv, ctx.vars.int_1d(VariableCode::PALAMLV))
+}
+
+pub fn get_exp_lv(pl: i64, max_lv: i64, ctx: &EvalContext<'_>) -> Result<i64, EmueraError> {
+    level_from_table(pl, max_lv, ctx.vars.int_1d(VariableCode::EXPLV))
 }
 
 pub fn get_chara(no: i64, ctx: &EvalContext<'_>) -> i64 {
@@ -1230,7 +1396,7 @@ pub fn get_chara_use_sp(no: i64, get_sp: bool, ctx: &EvalContext<'_>) -> i64 {
     let cflag_slot = VariableCode::CFLAG.slot_index();
     for (i, ch) in ctx.vars.characters.iter().enumerate() {
         if ch.no() == no {
-            let is_sp = ch.data_integer_array[cflag_slot].first().copied().unwrap_or(0) != 0;
+            let is_sp = ch.data_integer_array.element_1d(cflag_slot, 0).1.copied().unwrap_or(0) != 0;
             if is_sp == get_sp {
                 return i as i64;
             }
@@ -1303,11 +1469,49 @@ pub fn csv_int(
         CsvIntField::Equip => (VariableCode::EQUIP, &tmpl.equip),
         CsvIntField::Juel => (VariableCode::JUEL, &tmpl.juel),
     };
-    let len = ctx.constant.character_int_array_length[var_code.slot_index()];
+    let lengths = &ctx.constant.character_int_array_length;
+    let mut len = lengths[var_code.slot_index()];
+    if var_code == VariableCode::BASE {
+        // C# CharacterTemplate.ArrayLength(BASE): the larger of BASE and MAXBASE.
+        len = len.max(lengths[VariableCode::MAXBASE.slot_index()]);
+    }
     if arg2 < 0 || (arg2 as usize) >= len {
         return Err(EmueraError::code("参照可能範囲外を参照しました"));
     }
     Ok(map.get(&(arg2 as usize)).copied().unwrap_or(0))
+}
+
+#[inline]
+fn with_joined_indices<R>(
+    prefix: &[i64],
+    suffix: &[i64],
+    f: impl FnOnce(&mut [i64]) -> R,
+) -> R {
+    let total = prefix.len() + suffix.len();
+    if total <= 4 {
+        let mut stack = [0i64; 4];
+        stack[..prefix.len()].copy_from_slice(prefix);
+        stack[prefix.len()..total].copy_from_slice(suffix);
+        f(&mut stack[..total])
+    } else {
+        let mut heap = Vec::with_capacity(total);
+        heap.extend_from_slice(prefix);
+        heap.extend_from_slice(suffix);
+        f(&mut heap)
+    }
+}
+
+#[inline]
+fn eq_var_str_at(
+    var: &VariableRef,
+    indices: &[i64],
+    target: &str,
+    ctx: &mut EvalContext<'_>,
+) -> Result<bool, EmueraError> {
+    if let Some(res) = stored_str_at(var, indices, ctx) {
+        return Ok(res? == target);
+    }
+    Ok(get_var_str_at(var, indices, ctx)? == target)
 }
 
 pub fn find_chara(
@@ -1322,29 +1526,20 @@ pub fn find_chara(
     if start >= end {
         return Ok(-1);
     }
-    let iter: Vec<i64> = if is_last {
-        (start..end).rev().collect()
-    } else {
-        (start..end).collect()
-    };
-    for cidx in iter {
-        let mut full = Vec::with_capacity(1 + elem_indices.len());
-        full.push(cidx);
-        full.extend_from_slice(elem_indices);
-        match target {
-            Value::Int(w) => {
-                if get_var_int_at(var, &full, ctx)? == *w {
-                    return Ok(cidx);
-                }
-            }
-            Value::Str(w) => {
-                if &get_var_str_at(var, &full, ctx)? == w {
-                    return Ok(cidx);
-                }
+    with_joined_indices(&[0], elem_indices, |full| {
+        for step in 0..(end - start) {
+            let cidx = if is_last { end - 1 - step } else { start + step };
+            full[0] = cidx;
+            let matched = match target {
+                Value::Int(w) => get_var_int_at(var, full, ctx)? == *w,
+                Value::Str(w) => eq_var_str_at(var, full, w, ctx)?,
+            };
+            if matched {
+                return Ok(cidx);
             }
         }
-    }
-    Ok(-1)
+        Ok(-1)
+    })
 }
 
 pub fn sum_array(
@@ -1354,13 +1549,18 @@ pub fn sum_array(
     end: i64,
     ctx: &mut EvalContext<'_>,
 ) -> Result<i64, EmueraError> {
-    let mut sum = 0i64;
-    for i in start..end {
-        let mut idx = fixed_prefix.to_vec();
-        idx.push(i);
-        sum = sum.wrapping_add(get_var_int_at(var, &idx, ctx)?);
+    if start >= end {
+        return Ok(0);
     }
-    Ok(sum)
+    with_joined_indices(fixed_prefix, &[0], |idx| {
+        let last = idx.len() - 1;
+        let mut sum = 0i64;
+        for i in start..end {
+            idx[last] = i;
+            sum = sum.wrapping_add(get_var_int_at(var, idx, ctx)?);
+        }
+        Ok(sum)
+    })
 }
 
 pub fn sum_carray(
@@ -1370,13 +1570,74 @@ pub fn sum_carray(
     end: i64,
     ctx: &mut EvalContext<'_>,
 ) -> Result<i64, EmueraError> {
-    let mut sum = 0i64;
-    for cidx in start..end {
-        let mut idx = vec![cidx];
-        idx.extend_from_slice(elem_indices);
-        sum = sum.wrapping_add(get_var_int_at(var, &idx, ctx)?);
+    if start >= end {
+        return Ok(0);
     }
-    Ok(sum)
+    with_joined_indices(&[0], elem_indices, |idx| {
+        let mut sum = 0i64;
+        for cidx in start..end {
+            idx[0] = cidx;
+            sum = sum.wrapping_add(get_var_int_at(var, idx, ctx)?);
+        }
+        Ok(sum)
+    })
+}
+
+enum StrRowFast<'a> {
+    Slice(&'a [Option<String>]),
+    AllEmpty(usize),
+}
+
+fn str_row_fast<'a>(var: &VariableRef, prefix: &[i64], ctx: &'a EvalContext<'_>) -> Option<StrRowFast<'a>> {
+    let chara = |i: usize| -> Option<usize> {
+        let c = *prefix.get(i)?;
+        (c >= 0 && (c as usize) < ctx.vars.characters.len()).then_some(c as usize)
+    };
+    match &var.target {
+        VarTarget::Builtin(code)
+            if code.is_array_1d()
+                && !code.is_calc()
+                && code.is_str()
+                && CsvNameTable::from_var_code(*code).is_none() =>
+        {
+            if code.is_chara() {
+                if prefix.len() != 1 {
+                    return None;
+                }
+                let arr = &ctx.vars.characters[chara(0)?].data_string_array;
+                let slot = code.slot_index();
+                if let Some(len) = arr.unallocated_len_1d(slot) {
+                    return Some(StrRowFast::AllEmpty(len));
+                }
+                arr.get_loaded(slot).map(|v| StrRowFast::Slice(v))
+            } else if prefix.is_empty() {
+                Some(StrRowFast::Slice(ctx.vars.str_1d(*code)))
+            } else {
+                None
+            }
+        }
+        VarTarget::Local { code, sub_key, slot } if code.is_str() && prefix.is_empty() => {
+            let key = resolve_local_key(*code, sub_key.as_deref(), *slot, ctx).ok()?;
+            match ctx.vars.local_strs.row(key.0, key.1, key.2) {
+                Some(v) => Some(StrRowFast::Slice(v)),
+                None => Some(StrRowFast::AllEmpty(ctx.constant.variable_str_array_length[code.slot_index()])),
+            }
+        }
+        VarTarget::UserGlobal { name, slot } if prefix.is_empty() => {
+            match ctx.vars.user_def_storage.read_slot(*slot, name, true)? {
+                Ok(UserDefinedVarStorage::Str1D(v)) => Some(StrRowFast::Slice(v)),
+                Err(len) => Some(StrRowFast::AllEmpty(len)),
+                _ => None,
+            }
+        }
+        VarTarget::UserChara { slot, .. } if prefix.len() == 1 => {
+            match ctx.vars.characters[chara(0)?].user_def_vars.get(*slot as usize)? {
+                UserDefCharaArray::Str1D(v) => Some(StrRowFast::Slice(v)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 pub fn match_array(
@@ -1397,25 +1658,37 @@ pub fn match_array(
     {
         return Ok(row[start as usize..end as usize].iter().filter(|&&v| v == *t).count() as i64);
     }
-    let mut count = 0i64;
-    let mut idx = fixed_prefix.to_vec();
-    idx.push(0);
-    for i in start..end {
-        *idx.last_mut().unwrap() = i;
-        match target {
-            Value::Int(t) => {
-                if get_var_int_at(var, &idx, ctx)? == *t {
-                    count += 1;
-                }
+    if let Value::Str(t) = target
+        && let Some(fast) = str_row_fast(var, fixed_prefix, ctx)
+    {
+        match fast {
+            StrRowFast::AllEmpty(len) if (end as usize) <= len => {
+                return Ok(if t.is_empty() { end - start } else { 0 });
             }
-            Value::Str(t) => {
-                if &get_var_str_at(var, &idx, ctx)? == t {
-                    count += 1;
-                }
+            StrRowFast::Slice(row) if (end as usize) <= row.len() => {
+                return Ok(row[start as usize..end as usize]
+                    .iter()
+                    .filter(|s| s.as_deref().unwrap_or("") == t.as_str())
+                    .count() as i64);
             }
+            _ => {}
         }
     }
-    Ok(count)
+    with_joined_indices(fixed_prefix, &[0], |idx| {
+        let last = idx.len() - 1;
+        let mut count = 0i64;
+        for i in start..end {
+            idx[last] = i;
+            let matched = match target {
+                Value::Int(t) => get_var_int_at(var, idx, ctx)? == *t,
+                Value::Str(t) => eq_var_str_at(var, idx, t, ctx)?,
+            };
+            if matched {
+                count += 1;
+            }
+        }
+        Ok(count)
+    })
 }
 
 pub fn cmatch(
@@ -1426,24 +1699,23 @@ pub fn cmatch(
     end: i64,
     ctx: &mut EvalContext<'_>,
 ) -> Result<i64, EmueraError> {
-    let mut count = 0i64;
-    for cidx in start..end {
-        let mut idx = vec![cidx];
-        idx.extend_from_slice(elem_indices);
-        match target {
-            Value::Int(t) => {
-                if get_var_int_at(var, &idx, ctx)? == *t {
-                    count += 1;
-                }
-            }
-            Value::Str(t) => {
-                if &get_var_str_at(var, &idx, ctx)? == t {
-                    count += 1;
-                }
+    if start >= end {
+        return Ok(0);
+    }
+    with_joined_indices(&[0], elem_indices, |idx| {
+        let mut count = 0i64;
+        for cidx in start..end {
+            idx[0] = cidx;
+            let matched = match target {
+                Value::Int(t) => get_var_int_at(var, idx, ctx)? == *t,
+                Value::Str(t) => eq_var_str_at(var, idx, t, ctx)?,
+            };
+            if matched {
+                count += 1;
             }
         }
-    }
-    Ok(count)
+        Ok(count)
+    })
 }
 
 pub fn max_min_array(
@@ -1454,9 +1726,8 @@ pub fn max_min_array(
     is_max: bool,
     ctx: &mut EvalContext<'_>,
 ) -> Result<i64, EmueraError> {
-    if start >= end {
-        return Ok(0);
-    }
+    // C# VariableEvaluator.GetMaxArray(Chara) seeds with element `start` even when the range
+    // is empty or reversed.
     let mut first_idx = fixed_prefix.to_vec();
     first_idx.push(start);
     let mut best = get_var_int_at(var, &first_idx, ctx)?;
@@ -1479,9 +1750,8 @@ pub fn max_min_carray(
     is_max: bool,
     ctx: &mut EvalContext<'_>,
 ) -> Result<i64, EmueraError> {
-    if start >= end {
-        return Ok(0);
-    }
+    // C# VariableEvaluator.GetMaxArray(Chara) seeds with element `start` even when the range
+    // is empty or reversed.
     let mut first_idx = vec![start];
     first_idx.extend_from_slice(elem_indices);
     let mut best = get_var_int_at(var, &first_idx, ctx)?;
@@ -1594,6 +1864,29 @@ pub fn fill_var_row(
         row[start..end].fill(v);
         true
     }
+    fn fill_str(row: &mut [Option<String>], start: usize, end: usize, s: &str) -> bool {
+        if end > row.len() {
+            return false;
+        }
+        if s.is_empty() {
+            for slot in &mut row[start..end] {
+                if slot.is_some() {
+                    *slot = None;
+                }
+            }
+        } else {
+            for slot in &mut row[start..end] {
+                match slot {
+                    Some(cur) => {
+                        cur.clear();
+                        cur.push_str(s);
+                    }
+                    None => *slot = Some(s.to_owned()),
+                }
+            }
+        }
+        true
+    }
     let chara = |ctx: &EvalContext<'_>| -> Option<usize> {
         let c = *prefix.first()?;
         (c >= 0 && (c as usize) < ctx.vars.characters.len()).then_some(c as usize)
@@ -1603,6 +1896,14 @@ pub fn fill_var_row(
         (VarTarget::Builtin(code), Value::Int(n)) if code.is_int() => {
             if code.is_chara() {
                 let Some(c) = chara(ctx) else { return Ok(false) };
+                if *n == 0
+                    && ctx.vars.characters[c]
+                        .data_integer_array
+                        .unallocated_len_1d(code.slot_index())
+                        .is_some_and(|len| end <= len)
+                {
+                    return Ok(true);
+                }
                 fill(&mut ctx.vars.as_mut()?.characters[c].data_integer_array[code.slot_index()], start, end, *n)
             } else {
                 prefix.is_empty() && fill(ctx.vars.as_mut()?.int_1d_mut(*code), start, end, *n)
@@ -1611,9 +1912,17 @@ pub fn fill_var_row(
         (VarTarget::Builtin(code), Value::Str(s)) if code.is_str() => {
             if code.is_chara() {
                 let Some(c) = chara(ctx) else { return Ok(false) };
-                fill(&mut ctx.vars.as_mut()?.characters[c].data_string_array[code.slot_index()], start, end, Some(s.clone()))
+                if s.is_empty()
+                    && ctx.vars.characters[c]
+                        .data_string_array
+                        .unallocated_len_1d(code.slot_index())
+                        .is_some_and(|len| end <= len)
+                {
+                    return Ok(true);
+                }
+                fill_str(&mut ctx.vars.as_mut()?.characters[c].data_string_array[code.slot_index()], start, end, s)
             } else {
-                prefix.is_empty() && fill(ctx.vars.as_mut()?.str_1d_mut(*code), start, end, Some(s.clone()))
+                prefix.is_empty() && fill_str(ctx.vars.as_mut()?.str_1d_mut(*code), start, end, s)
             }
         }
         (VarTarget::Local { code, sub_key, slot }, Value::Int(n)) if prefix.is_empty() => {
@@ -1626,18 +1935,18 @@ pub fn fill_var_row(
             let key = resolve_local_key(*code, sub_key.as_deref(), *slot, ctx)?;
             let len = local_str_len(*code, &key, ctx);
             let row = ctx.vars.as_mut()?.local_strs.row_mut(key.0, key.1, key.2, || vec![None; len]);
-            fill(row, start, end, Some(s.clone()))
+            fill_str(row, start, end, s)
         }
         (VarTarget::UserGlobal { name, slot }, _) if prefix.is_empty() => match (ctx.vars.as_mut()?.user_def_storage.get_slot_mut(*slot, name), value) {
             (Some(UserDefinedVarStorage::Int1D(v)), Value::Int(n)) => fill(v, start, end, *n),
-            (Some(UserDefinedVarStorage::Str1D(v)), Value::Str(s)) => fill(v, start, end, Some(s.clone())),
+            (Some(UserDefinedVarStorage::Str1D(v)), Value::Str(s)) => fill_str(v, start, end, s),
             _ => false,
         },
         (VarTarget::UserChara { slot, .. }, _) if prefix.len() == 1 => {
             let Some(c) = chara(ctx) else { return Ok(false) };
             match (ctx.vars.as_mut()?.characters[c].user_def_vars.get_mut(*slot as usize), value) {
                 (Some(UserDefCharaArray::Int1D(v)), Value::Int(n)) => fill(v, start, end, *n),
-                (Some(UserDefCharaArray::Str1D(v)), Value::Str(s)) => fill(v, start, end, Some(s.clone())),
+                (Some(UserDefCharaArray::Str1D(v)), Value::Str(s)) => fill_str(v, start, end, s),
                 _ => false,
             }
         }
@@ -1691,23 +2000,36 @@ pub fn find_element_regex(
     if start >= end {
         return Ok(-1);
     }
-    let mut idx = fixed_prefix.to_vec();
-    idx.push(0);
-    for n in 0..(end - start) {
-        let i = if is_last { end - 1 - n } else { start + n };
-        *idx.last_mut().unwrap() = i;
-        let s = get_var_str_at(var, &idx, ctx)?;
-        if is_exact {
-            if let Some(m) = regex.find(&s).map_err(|e| regex_util::runtime_err("", e))?
-                && m.end() - m.start() == s.len()
-            {
-                return Ok(i);
+    with_joined_indices(fixed_prefix, &[0], |idx| {
+        let last = idx.len() - 1;
+        for n in 0..(end - start) {
+            let i = if is_last { end - 1 - n } else { start + n };
+            idx[last] = i;
+            if let Some(res) = stored_str_at(var, idx, ctx) {
+                let s = res?;
+                if regex_matches_str(regex, s, is_exact)? {
+                    return Ok(i);
+                }
+            } else {
+                let s = get_var_str_at(var, idx, ctx)?;
+                if regex_matches_str(regex, &s, is_exact)? {
+                    return Ok(i);
+                }
             }
-        } else if regex.is_match(&s).map_err(|e| regex_util::runtime_err("", e))? {
-            return Ok(i);
         }
+        Ok(-1)
+    })
+}
+
+fn regex_matches_str(regex: &Regex, s: &str, is_exact: bool) -> Result<bool, EmueraError> {
+    if is_exact {
+        Ok(regex
+            .find(s)
+            .map_err(|e| regex_util::runtime_err("", e))?
+            .is_some_and(|m| m.end() - m.start() == s.len()))
+    } else {
+        regex.is_match(s).map_err(|e| regex_util::runtime_err("", e))
     }
-    Ok(-1)
 }
 
 pub fn get_joined_str(
@@ -1776,8 +2098,9 @@ pub fn array_msort(vars: &[&VariableRef], ctx: &mut EvalContext<'_>) -> Result<i
             let mut items: Vec<(String, usize)> = Vec::with_capacity(key_len);
             for i in 0..key_len {
                 let s = get_var_str_at(key_var, &[i as i64], ctx)?;
+                // C# ArrayMultiSortMethod: any empty string key (not just a trailing one) fails.
                 if s.is_empty() {
-                    break;
+                    return Ok(0);
                 }
                 items.push((s, i));
             }
@@ -1786,15 +2109,13 @@ pub fn array_msort(vars: &[&VariableRef], ctx: &mut EvalContext<'_>) -> Result<i
         }
     };
 
+    // C# applies the permutation array by array and returns 0 at the first array that is too
+    // short, leaving the earlier ones already sorted.
     let n = perm.len();
     for vref in vars {
-        let lens = var_lengths(vref, ctx)?;
-        if lens[0] < n {
+        if var_lengths(vref, ctx)?[0] < n {
             return Ok(0);
         }
-    }
-
-    for vref in vars {
         permute_var_first_dim(vref, &perm, ctx)?;
     }
     Ok(1)
@@ -1934,19 +2255,3 @@ fn permute_first_dim_generic(
     Ok(())
 }
 
-/// Ensures at least one pseudo/template helper compiles cleanly if used in future phases.
-pub fn add_default_chara(ctx: &mut EvalContext<'_>) {
-    let tmpl = ctx.constant.get_character_template(0);
-    let ch = match tmpl {
-        Some(t) => CharacterData::from_template(
-            t,
-            ctx.constant,
-            ctx.replace,
-            &ctx.vars.user_def_chara_defs,
-        ),
-        None => CharacterData::empty(ctx.constant, &ctx.vars.user_def_chara_defs),
-    };
-    if let Ok(vars) = ctx.vars.as_mut() {
-        vars.characters.push(ch);
-    }
-}

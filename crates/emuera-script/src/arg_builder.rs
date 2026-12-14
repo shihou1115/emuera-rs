@@ -30,6 +30,21 @@ fn lex_opts(ctx: &EvalContext<'_>, debug_mode: bool) -> LexOptions {
     }
 }
 
+// GETBIT (x), (y) is a statement with two grouped arguments. Commas
+// inside calls (or string literals) do not separate statement arguments.
+fn has_top_level_comma(words: &WordCollection) -> bool {
+    let mut depth = 0i32;
+    for entry in &words.collection {
+        match entry.word.word_type() {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn analyse_eol(
     input: &str,
     flags: LexAnalyzeFlag,
@@ -60,8 +75,35 @@ fn fold_var_indices(var: &mut VariableRef, ctx: &mut EvalContext<'_>) -> Result<
 fn expect_var(expr: Expr, what: &str) -> Result<VariableRef, EmueraError> {
     match expr {
         Expr::Var(v) => Ok(*v),
+        _ if what == ASSIGN_DEST => Err(EmueraError::code("代入文の左辺に変数以外を指定することはできません")),
         _ => Err(EmueraError::code(format!("{what}は変数でなければなりません"))),
     }
+}
+
+const ASSIGN_DEST: &str = "代入文の左辺";
+
+/// C# SP_SET_ArgumentBuilder right-hand side: an argument list whose first value must exist and
+/// whose later values cannot be omitted.
+fn parse_assignment_src(wc: &mut WordCollection, ctx: &mut EvalContext<'_>) -> Result<Vec<Expr>, EmueraError> {
+    let src = parse_and_fold_args(wc, ArgsEndWith::EoL, true, ctx)?;
+    if src.first().is_none_or(Option::is_none) {
+        return Err(EmueraError::code("代入文の右辺の読み取りに失敗しました"));
+    }
+    src.into_iter()
+        .map(|e| e.ok_or_else(|| EmueraError::code("代入式の右辺の値は省略できません")))
+        .collect()
+}
+
+/// C# SP_SET_ArgumentBuilder: the destination is read as an argument list.
+fn parse_assignment_dest(wc: &mut WordCollection, pctx: &mut ParseContext<'_>) -> Result<Expr, EmueraError> {
+    let mut dest = parse_arguments(wc, ArgsEndWith::EoL, false, pctx)?;
+    if dest.first().is_none_or(Option::is_none) {
+        return Err(EmueraError::code("代入文の左辺の読み取りに失敗しました"));
+    }
+    if dest.len() != 1 {
+        return Err(EmueraError::code("代入文の左辺に余分な','があります"));
+    }
+    Ok(dest.pop().flatten().expect("checked above"))
 }
 
 fn expect_writable_var(
@@ -74,6 +116,11 @@ fn expect_writable_var(
     let mut var = expect_var(expr, what)?;
     // C# getChangeableVariable は IsConst (__UNCHANGEABLE__) しか見ない。
     // __CALC__ だが __UNCHANGEABLE__ でない WINDOW_TITLE は代入可能 (VariableCode.cs: 「変更可能」)。
+    if what == ASSIGN_DEST
+        && (var.is_const || (var.is_calc && var.var_code() != Some(emuera_data::VariableCode::WINDOW_TITLE)))
+    {
+        return Err(EmueraError::code("代入文の左辺に変更できない変数を指定することはできません"));
+    }
     if var.is_calc && var.var_code() != Some(emuera_data::VariableCode::WINDOW_TITLE) {
         return Err(EmueraError::code(format!(
             "疑似変数{}は変更できません",
@@ -134,7 +181,7 @@ fn parse_and_fold_args(
             None => {
                 if !allow_null {
                     return Err(EmueraError::code(format!(
-                        "第{}引数は省略できません",
+                        "第{}引数を認識できません",
                         idx + 1
                     )));
                 }
@@ -211,7 +258,7 @@ fn parse_single_str(
         if nullable {
             return Ok(None);
         }
-        return Err(EmueraError::code("文字列引数が指定されていません"));
+        return Err(EmueraError::code("引数が足りません"));
     }
     let expr = {
         let mut pctx = ParseContext {
@@ -229,7 +276,7 @@ fn parse_single_str(
         return Err(EmueraError::code("余分な引数が指定されています"));
     }
     if expr.value_type() != ValueType::Str {
-        return Err(EmueraError::code("引数が文字列型ではありません"));
+        return Err(EmueraError::code("第1引数の型が正しくありません"));
     }
     Ok(Some(restructure(expr, ctx)?))
 }
@@ -361,7 +408,11 @@ fn require_arg_at(args: &[Option<Expr>], idx: usize, name: &str) -> Result<Expr,
         .and_then(|a| a.as_ref())
         .cloned()
         .ok_or_else(|| {
-            EmueraError::code(format!("{name}の第{}引数が指定されていません", idx + 1))
+            if idx < args.len() {
+                EmueraError::code(format!("{name}命令:第{}引数を認識できません", idx + 1))
+            } else {
+                EmueraError::code(format!("{name}命令:引数が足りません"))
+            }
         })
 }
 
@@ -369,7 +420,7 @@ fn require_int_at(args: &[Option<Expr>], idx: usize, name: &str) -> Result<Expr,
     let expr = require_arg_at(args, idx, name)?;
     if expr.value_type() != ValueType::Int {
         return Err(EmueraError::code(format!(
-            "{name}の第{}引数が整数型ではありません",
+            "{name}命令:第{}引数の型が正しくありません",
             idx + 1
         )));
     }
@@ -380,7 +431,7 @@ fn require_str_at(args: &[Option<Expr>], idx: usize, name: &str) -> Result<Expr,
     let expr = require_arg_at(args, idx, name)?;
     if expr.value_type() != ValueType::Str {
         return Err(EmueraError::code(format!(
-            "{name}の第{}引数が文字列型ではありません",
+            "{name}命令:第{}引数の型が正しくありません",
             idx + 1
         )));
     }
@@ -396,7 +447,7 @@ fn opt_int_at(
         Some(e) => {
             if e.value_type() != ValueType::Int {
                 return Err(EmueraError::code(format!(
-                    "{name}の第{}引数が整数型ではありません",
+                    "{name}命令:第{}引数の型が正しくありません",
                     idx + 1
                 )));
             }
@@ -415,7 +466,7 @@ fn opt_str_at(
         Some(e) => {
             if e.value_type() != ValueType::Str {
                 return Err(EmueraError::code(format!(
-                    "{name}の第{}引数が文字列型ではありません",
+                    "{name}命令:第{}引数の型が正しくありません",
                     idx + 1
                 )));
             }
@@ -423,6 +474,27 @@ fn opt_str_at(
         }
         None => Ok(None),
     }
+}
+
+/// C# `checkArgumentType` arity rule for builders without `argAny`: extra arguments are a
+/// level-1 warning and are ignored (never evaluated); too few is an error.
+fn check_arg_count(
+    args: &mut Vec<Option<Expr>>,
+    min: usize,
+    max: usize,
+    name: &str,
+    ctx: &mut EvalContext<'_>,
+) -> Result<(), EmueraError> {
+    check_len_range(args, min, usize::MAX, name)?;
+    if args.len() > max {
+        ctx.diag.warn(
+            format!("{name}命令:引数が多すぎます"),
+            ctx.position.map(PositionRef::to_owned),
+            WarningLevel::Warn,
+        );
+        args.truncate(max);
+    }
+    Ok(())
 }
 
 fn check_len_range(args: &[Option<Expr>], min: usize, max: usize, name: &str) -> Result<(), EmueraError> {
@@ -437,6 +509,34 @@ fn check_len_range(args: &[Option<Expr>], min: usize, max: usize, name: &str) ->
 
 /// Parses and validates arguments for a single ERB instruction (`ArgumentBuilder.cs`).
 pub fn build_instruction_arg(
+    code: FunctionCode,
+    raw_arg: &str,
+    ctx: &mut EvalContext<'_>,
+    debug_mode: bool,
+) -> Result<InstructionArg, EmueraError> {
+    build_instruction_arg_inner(code, raw_arg, ctx, debug_mode).map_err(|e| {
+        let msg = e.to_string();
+        if is_builder_warn_message(&msg) && code != FunctionCode::CUSTOMDRAWLINE {
+            EmueraError::code(format!("{}命令:{msg}", code.canonical_name()))
+        } else {
+            e
+        }
+    })
+}
+
+/// Messages that C# `ArgumentBuilder.warn` emits, which it prefixes with `"{name}命令:"`.
+fn is_builder_warn_message(msg: &str) -> bool {
+    if msg.contains("命令:") {
+        return false;
+    }
+    if matches!(msg, "引数がありません" | "引数が足りません" | "引数が設定されていません" | "引数が多すぎます") {
+        return true;
+    }
+    // Every "第N引数..." message comes from a builder `warn`.
+    msg.strip_prefix('第').is_some_and(|rest| rest.contains("引数"))
+}
+
+fn build_instruction_arg_inner(
     code: FunctionCode,
     raw_arg: &str,
     ctx: &mut EvalContext<'_>,
@@ -476,14 +576,14 @@ pub fn build_instruction_arg(
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
             let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
             if args.is_empty() {
-                return Err(EmueraError::code(format!("{fn_name}に引数が指定されていません")));
+                return Err(EmueraError::code("引数が設定されていません"));
             }
             let mut ints = Vec::with_capacity(args.len());
             for (i, a) in args.into_iter().enumerate() {
                 let expr = a.unwrap();
                 if expr.value_type() != ValueType::Int {
                     return Err(EmueraError::code(format!(
-                        "{fn_name}の第{}引数が整数型ではありません",
+                        "第{}引数の型が正しくありません",
                         i + 1
                     )));
                 }
@@ -502,7 +602,8 @@ pub fn build_instruction_arg(
         )?)),
         ArgKind::StrRaw => {
             if code == FunctionCode::CUSTOMDRAWLINE && raw_arg.is_empty() {
-                return Err(EmueraError::code("CUSTOMDRAWLINEに文字が指定されていません"));
+                // C# CUSTOMDRAWLINE_Instruction warns through ParserMediator, without a prefix.
+                return Err(EmueraError::code("引数が設定されていません"));
             }
             if matches!(code, FunctionCode::BEGIN | FunctionCode::FORCE_BEGIN) {
                 let mut st = StringStream::new(raw_arg);
@@ -534,6 +635,10 @@ pub fn build_instruction_arg(
             )?)))
         }
         ArgKind::FormStrNullable => {
+            // DRAWLINEFORM is the only C# FORM_STR (non-nullable) instruction.
+            if raw_arg.is_empty() && code == FunctionCode::DRAWLINEFORM {
+                return Err(EmueraError::code("引数が設定されていません"));
+            }
             if raw_arg.is_empty() {
                 return Ok(InstructionArg::StrForm(Box::new(StrFormExpr {
                     literals: Box::new([Box::from("")]),
@@ -590,16 +695,20 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpForNext => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 3, 4, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            check_arg_count(&mut args, 3, 4, fn_name, ctx)?;
             let raw_var = {
                 // Re-parse without folding Var itself out; parse_arguments folded ints inside Var indices already if we avoided folding Expr::Var.
                 // Note: parse_and_fold_args intentionally preserves `Expr::Var` unless we didn't want folding; look above: `Some(Expr::Var(mut v))` kept `Expr::Var`!
                 require_arg_at(&args, 0, fn_name)?
             };
             let var = expect_writable_var(raw_var, false, Some(ValueType::Int), "FORのカウンタ変数", ctx)?;
-            let start = require_int_at(&args, 1, fn_name)?;
+            // C# `SP_FOR_NEXT_ArgumentBuilder` allows omitting the 2nd arg (`start`), defaulting to 0.
+            let start = opt_int_at(&args, 1, fn_name)?.unwrap_or(Expr::Int(0));
             let end = require_int_at(&args, 2, fn_name)?;
+            if matches!(args.get(3), Some(None)) {
+                return Err(EmueraError::code(format!("{fn_name}の第4引数は省略できません")));
+            }
             let step = opt_int_at(&args, 3, fn_name)?;
             Ok(InstructionArg::For(Box::new(ForArg {
                 var,
@@ -622,8 +731,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpPrintButton => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 2, 2, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 2, 2, fn_name, ctx)?;
             let text = require_str_at(&args, 0, fn_name)?;
             let val = require_arg_at(&args, 1, fn_name)?;
             Ok(InstructionArg::PrintButton(Box::new(PrintButtonArg { text, val })))
@@ -722,8 +831,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpBar => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 3, 3, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 3, 3, fn_name, ctx)?;
             Ok(InstructionArg::Bar(Box::new(BarArg {
                 val: require_int_at(&args, 0, fn_name)?,
                 max: require_int_at(&args, 1, fn_name)?,
@@ -732,8 +841,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpSwap => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 2, 2, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 2, 2, fn_name, ctx)?;
             let lhs = expect_writable_var(require_arg_at(&args, 0, fn_name)?, false, None, "SWAPの第1引数", ctx)?;
             let rhs = expect_writable_var(
                 require_arg_at(&args, 1, fn_name)?,
@@ -749,11 +858,25 @@ pub fn build_instruction_arg(
                 return Ok(InstructionArg::OptionalVar(None));
             }
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
             if args.is_empty() {
                 return Ok(InstructionArg::OptionalVar(None));
             }
-            check_len_range(&args, 0, 1, fn_name)?;
+            check_arg_count(&mut args, 0, 1, fn_name, ctx)?;
+            // C# checkArgumentType then getChangeableVariable(terms, 1).
+            match args.first() {
+                Some(Some(e)) if e.value_type() != ValueType::Int => {
+                    return Err(EmueraError::code("第1引数の型が正しくありません"));
+                }
+                Some(Some(Expr::Var(v))) if v.is_const && !v.is_calc => {
+                    return Err(EmueraError::code("第1引数に変数以外を指定することはできません"));
+                }
+                Some(Some(Expr::Var(v))) if v.is_const => {
+                    return Err(EmueraError::code("第1引数に変更できない変数を指定することはできません"));
+                }
+                Some(Some(Expr::Var(_))) | Some(None) | None => {}
+                Some(Some(_)) => return Err(EmueraError::code("第1引数に変数以外を指定することはできません")),
+            }
             let var = expect_writable_var(
                 require_arg_at(&args, 0, fn_name)?,
                 false,
@@ -779,16 +902,16 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpVarSet => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
-            check_len_range(&args, 1, 4, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            check_arg_count(&mut args, 1, 4, fn_name, ctx)?;
             let var = expect_writable_var(require_arg_at(&args, 0, fn_name)?, true, None, fn_name, ctx)?;
+            let is_no_arg_term = var.is_no_arg && (var.dimensions > 1 || var.is_chara);
             let val = match args.get(1).and_then(|a| a.as_ref()) {
-                Some(e) => {
-                    if e.value_type() != var.value_type {
-                        return Err(EmueraError::code("VARSETの第2引数の型が変数と一致しません"));
-                    }
-                    Some(e.clone())
-                }
+                Some(e) if e.value_type() == var.value_type => Some(e.clone()),
+                // C# `SP_VAR_SET_ArgumentBuilder` skips value-type checking for `VariableNoArgTerm`
+                // (`ArgumentBuilder.cs:1380`), and `IOperandTerm` defaults mismatched reads to "" / 0.
+                Some(_) if is_no_arg_term => None,
+                Some(_) => return Err(EmueraError::code("VARSETの第2引数の型が変数と一致しません")),
                 None => None,
             };
             let start = opt_int_at(&args, 2, fn_name)?;
@@ -802,8 +925,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpCVarSet => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
-            check_len_range(&args, 1, 5, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            check_arg_count(&mut args, 1, 5, fn_name, ctx)?;
             let var = expect_writable_var(require_arg_at(&args, 0, fn_name)?, true, None, fn_name, ctx)?;
             if !var.is_chara {
                 return Err(EmueraError::code(format!(
@@ -823,7 +946,7 @@ pub fn build_instruction_arg(
                             VarTarget::UserChara { name, .. } if ctx.config.use_erd => {
                                 Expr::ErdStrArg(Box::new(ErdStrArgExpr {
                                     var_name: name.clone(),
-                                    dim: 1,
+                                    dim: ctx.constant.erd_chara_first_axis(name),
                                     str_expr: e.clone(),
                                 }))
                             }
@@ -860,11 +983,14 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpArrayShift => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
-            check_len_range(&args, 3, 5, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            check_arg_count(&mut args, 3, 5, fn_name, ctx)?;
             let var = expect_writable_var(require_arg_at(&args, 0, fn_name)?, true, None, fn_name, ctx)?;
-            if var.dimensions == 0 {
-                return Err(EmueraError::code("ARRAYSHIFTの第1引数が配列ではありません"));
+            // C# SP_SHIFT_ARRAY_ArgumentBuilder: IsArray1D (array-type chara vars included).
+            if var.dimensions != 1 {
+                return Err(EmueraError::code(format!(
+                    "{fn_name}命令:第１引数に１次元配列もしくは配列型キャラクタ変数以外を指定することはできません"
+                )));
             }
             let shift = require_int_at(&args, 1, fn_name)?;
             let fill = require_arg_at(&args, 2, fn_name)?;
@@ -883,12 +1009,11 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpArrayRemove => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 3, 3, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 3, 3, fn_name, ctx)?;
+            // C# SP_CONTROL_ARRAY_ArgumentBuilder has no rank check; ARRAYREMOVE rejects
+            // non-1D arrays when executed.
             let var = expect_writable_var(require_arg_at(&args, 0, fn_name)?, true, None, fn_name, ctx)?;
-            if var.dimensions == 0 {
-                return Err(EmueraError::code("ARRAYREMOVEの第1引数が配列ではありません"));
-            }
             let start = require_int_at(&args, 1, fn_name)?;
             let count = require_int_at(&args, 2, fn_name)?;
             Ok(InstructionArg::ArrayRemove(Box::new(ArrayRemoveArg { var, start, count })))
@@ -918,9 +1043,17 @@ pub fn build_instruction_arg(
                 parse_expression(&mut wc, TermEndWith::COMMA, &mut pctx)?
                     .ok_or_else(|| EmueraError::code("ARRAYSORTの第1引数がありません"))?
             };
+            // C# SP_SORT_ARRAY_ArgumentBuilder wording.
+            if !matches!(first, Expr::Var(_)) {
+                return Err(EmueraError::code(format!(
+                    "{fn_name}命令:第１引数に変数以外を指定することはできません"
+                )));
+            }
             let var = expect_writable_var(first, true, None, fn_name, ctx)?;
-            if var.dimensions == 0 {
-                return Err(EmueraError::code("ARRAYSORTの第1引数が配列ではありません"));
+            if var.dimensions != 1 {
+                return Err(EmueraError::code(format!(
+                    "{fn_name}命令:第１引数に１次元配列もしくは配列型キャラクタ変数以外を指定することはできません"
+                )));
             }
             let mut order = SortOrder::Ascending;
             let mut start = None;
@@ -1024,8 +1157,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpArrayCopy => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 2, 2, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 2, 2, fn_name, ctx)?;
             Ok(InstructionArg::ArrayCopy(Box::new(ArrayCopyArg {
                 src: require_str_at(&args, 0, fn_name)?,
                 dst: require_str_at(&args, 1, fn_name)?,
@@ -1033,8 +1166,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpSplit => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
-            check_len_range(&args, 3, 4, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            check_arg_count(&mut args, 3, 4, fn_name, ctx)?;
             let src = require_str_at(&args, 0, fn_name)?;
             let sep = require_str_at(&args, 1, fn_name)?;
             let dst = expect_writable_var(
@@ -1063,10 +1196,10 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpHtmlTagSplit => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
             // Emuera's SP_HTMLSPLIT: only the text is required; the pieces go to RESULTS and
             // the count to RESULT when the variables are omitted.
-            check_len_range(&args, 1, 3, fn_name)?;
+            check_arg_count(&mut args, 1, 3, fn_name, ctx)?;
             let src = require_str_at(&args, 0, fn_name)?;
             let dst = match args.get(1).and_then(|a| a.as_ref()) {
                 Some(e) => Some(expect_writable_var(e.clone(), true, Some(ValueType::Str), "HTML_TAGSPLITの出力先変数", ctx)?),
@@ -1137,10 +1270,7 @@ pub fn build_instruction_arg(
             };
             let mut key_var = expect_var(key_expr, "SORTCHARAの第1引数")?;
             if !key_var.is_chara {
-                return Err(EmueraError::code(format!(
-                    "SORTCHARAの第1引数{}がキャラクタ変数ではありません",
-                    key_var.name()
-                )));
+                return Err(EmueraError::code("SORTCHARA命令:第１引数はキャラクタ変数でなければなりません"));
             }
             fold_var_indices(&mut key_var, ctx)?;
             let is_str = key_var.value_type == ValueType::Str;
@@ -1452,8 +1582,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpSaveData => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 2, 2, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 2, 2, fn_name, ctx)?;
             Ok(InstructionArg::SaveData(Box::new(SaveDataArg {
                 slot: require_int_at(&args, 0, fn_name)?,
                 desc: require_str_at(&args, 1, fn_name)?,
@@ -1476,20 +1606,58 @@ pub fn build_instruction_arg(
             })))
         }
         ArgKind::SpSaveVar => {
+            // C# SP_SAVEVAR_ArgumentBuilder: checkArgumentType (string, string, any...) and then
+            // getChangeableVariable plus the save-specific variable checks.
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 3, usize::MAX, fn_name)?;
+            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            if args.len() < 3 {
+                return Err(EmueraError::code("引数が足りません"));
+            }
+            for (i, arg) in args.iter().enumerate() {
+                let Some(e) = arg else {
+                    return Err(EmueraError::code(format!("第{}引数を認識できません", i + 1)));
+                };
+                if i < 2 && e.value_type() != ValueType::Str {
+                    return Err(EmueraError::code(format!("第{}引数の型が正しくありません", i + 1)));
+                }
+            }
             let filename = require_str_at(&args, 0, fn_name)?;
             let desc = require_str_at(&args, 1, fn_name)?;
-            let mut vars = Vec::with_capacity(args.len() - 2);
-            for i in 2..args.len() {
-                vars.push(expect_writable_var(
-                    require_arg_at(&args, i, fn_name)?,
-                    true,
-                    None,
-                    fn_name,
-                    ctx,
-                )?);
+            let mut vars: Vec<VariableRef> = Vec::with_capacity(args.len() - 2);
+            for (i, arg) in args.into_iter().enumerate().skip(2) {
+                let n = i + 1;
+                let var = match arg.expect("checked above") {
+                    // A `#DIM CONST` reference folds to its value, so C# sees no variable.
+                    Expr::Var(v) if !(v.is_const && !v.is_calc) => *v,
+                    _ => return Err(EmueraError::code(format!("第{n}引数に変数以外を指定することはできません"))),
+                };
+                let message = if var.is_const {
+                    format!("第{n}引数に変更できない変数を指定することはできません")
+                } else if var.is_chara {
+                    format!("キャラクタ変数{}はセーブできません(キャラクタ変数のSAVEにはSAVECHARAを使用します)", var.name())
+                } else if matches!(var.target, VarTarget::UserPrivate { .. }) {
+                    format!("プライベート変数{}はセーブできません", var.name())
+                } else if var.var_code().is_some_and(|c| c.is_local()) {
+                    format!("ローカル変数{}はセーブできません", var.name())
+                } else if var.is_calc {
+                    "疑似変数はセーブできません".to_owned()
+                } else if var.is_ref {
+                    "参照型変数はセーブできません".to_owned()
+                } else {
+                    vars.push(var);
+                    continue;
+                };
+                return Err(EmueraError::code(format!("{fn_name}命令:{message}")));
+            }
+            for (i, a) in vars.iter().enumerate() {
+                if vars[i + 1..].iter().any(|b| b.target == a.target) {
+                    ctx.diag.warn(
+                        format!("{fn_name}命令:変数{}を二度以上保存しようとしています", a.name()),
+                        ctx.position.map(PositionRef::to_owned),
+                        WarningLevel::Warn,
+                    );
+                    return Err(EmueraError::code("命令の引数解析中に特定できないエラーが発生"));
+                }
             }
             Ok(InstructionArg::SaveVar(Box::new(SaveVarArg {
                 filename,
@@ -1543,7 +1711,7 @@ pub fn build_instruction_arg(
                 "RIGHT" => TextAlignment::Right,
                 _ => {
                     return Err(EmueraError::code(format!(
-                        "ALIGNMENTの引数\"{kw}\"はLEFT/CENTER/RIGHTのいずれかでなければなりません"
+                        "ALIGNMENTのキーワード\"{kw}\"は未定義です"
                     )));
                 }
             };
@@ -1600,15 +1768,31 @@ pub fn build_instruction_arg(
                 return Err(EmueraError::code("第１引数を読み取ることができません"));
             }
             let resolved = ctx.idents.resolve_variable(&name, None, ctx.private_var_defs)?;
-            if resolved.is_none() {
-                return Err(EmueraError::code("第１引数に変数以外を指定することはできません"));
+            let not_array = match resolved {
+                None => return Err(EmueraError::code("第１引数に変数以外を指定することはできません")),
+                Some(crate::ResolvedVariable::Builtin(code) | crate::ResolvedVariable::Local(code)) => {
+                    !(code.is_array_1d() || code.is_array_2d() || code.is_array_3d())
+                        || code == emuera_data::VariableCode::RAND
+                }
+                Some(_) => false,
+            };
+            if not_array {
+                return Err(EmueraError::code("第１引数に配列でない変数を指定することはできません"));
+            }
+            LexicalAnalyzer::skip_white_space(&mut st, &opts);
+            if !st.eos() {
+                ctx.diag.warn(
+                    format!("{fn_name}命令:引数の後に余分な文字があります"),
+                    ctx.position.map(PositionRef::to_owned),
+                    WarningLevel::Warn,
+                );
             }
             Ok(InstructionArg::RawStr(name.into_boxed_str()))
         }
         ArgKind::SpPower => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 3, 3, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 3, 3, fn_name, ctx)?;
             let dst = expect_writable_var(
                 require_arg_at(&args, 0, fn_name)?,
                 false,
@@ -1775,8 +1959,21 @@ pub fn build_instruction_arg(
             LexicalAnalyzer::skip_white_space(&mut st, &opts);
             let method_name = LexicalAnalyzer::read_first_identifier(&mut st, &opts)?;
             LexicalAnalyzer::skip_white_space(&mut st, &opts);
-            if st.current() == '(' {
-                let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
+            let parenthesized = st.current() == '(';
+            let mut wc = if parenthesized {
+                analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?
+            } else {
+                let pos = ctx.position.map(PositionRef::to_owned);
+                LexicalAnalyzer::analyse(
+                    &mut st,
+                    LexEndWith::EoL,
+                    LexAnalyzeFlag::NONE,
+                    &opts,
+                    ctx.idents,
+                    Some((ctx.diag, pos.as_ref())),
+                )?
+            };
+            if parenthesized && !has_top_level_comma(&wc) {
                 let expr = {
                     let mut pctx = ParseContext {
                         config: ctx.config,
@@ -1795,20 +1992,14 @@ pub fn build_instruction_arg(
                 let expr = restructure(expr, ctx)?;
                 Ok(InstructionArg::MethodExpr(expr))
             } else {
+                if parenthesized {
+                    wc.shift_next(); // skip the method name
+                }
                 let Some(method_id) = ctx.idents.get_builtin_method(&method_name) else {
                     return Err(EmueraError::code(format!(
                         "\"{method_name}\"は定義された関数ではありません"
                     )));
                 };
-                let pos = ctx.position.map(PositionRef::to_owned);
-                let mut wc = LexicalAnalyzer::analyse(
-                    &mut st,
-                    LexEndWith::EoL,
-                    LexAnalyzeFlag::NONE,
-                    &opts,
-                    ctx.idents,
-                    Some((ctx.diag, pos.as_ref())),
-                )?;
                 let args = if wc.eol() {
                     Vec::new()
                 } else {
@@ -1966,19 +2157,9 @@ fn build_set_arg(
                 allow_private_vars: ctx.private_var_defs,
                 position: pos,
             };
-            parse_expression(&mut wc, TermEndWith::EOL, &mut pctx)?
-                .ok_or_else(|| EmueraError::code("インクリメント・デクリメント対象の変数がありません"))?
+            parse_assignment_dest(&mut wc, &mut pctx)?
         };
-        if !wc.eol() {
-            return Err(EmueraError::code("式が異常です"));
-        }
-        let lhs = expect_writable_var(
-            lhs_expr,
-            false,
-            Some(ValueType::Int),
-            "インクリメント・デクリメント対象変数",
-            ctx,
-        )?;
+        let lhs = expect_writable_var(lhs_expr, false, Some(ValueType::Int), "代入文の左辺", ctx)?;
         return Ok(InstructionArg::Set(Box::new(SetArg {
             lhs,
             op,
@@ -2017,7 +2198,7 @@ fn build_set_arg(
     let mut op = LexicalAnalyzer::read_assignment_operator(&mut st)?;
     if op == OperatorCode::Equal {
         ctx.diag.warn(
-            "代入文で比較演算子\"==\"が使われています(\"=\"として扱います)",
+            "代入演算子に\"==\"が使われています",
             pos.clone(),
             WarningLevel::Info,
         );
@@ -2033,12 +2214,8 @@ fn build_set_arg(
             allow_private_vars: ctx.private_var_defs,
             position: pos.clone(),
         };
-        parse_expression(&mut lhs_wc, TermEndWith::EOL, &mut pctx)?
-            .ok_or_else(|| EmueraError::code("左辺の式が不正です"))?
+        parse_assignment_dest(&mut lhs_wc, &mut pctx)?
     };
-    if !lhs_wc.eol() {
-        return Err(EmueraError::code("左辺が単一の変数ではありません"));
-    }
     let lhs = expect_writable_var(lhs_expr, true, None, "代入文の左辺", ctx)?;
 
     if op == OperatorCode::Assignment && lhs.value_type == ValueType::Str && !ctx.config.system_ignore_string_set {
@@ -2079,10 +2256,7 @@ fn build_set_arg(
 
     if op == OperatorCode::AssignmentStr {
         if lhs.value_type != ValueType::Str {
-            return Err(EmueraError::code(format!(
-                "整数型変数{}に'=演算子は使用できません",
-                lhs.name()
-            )));
+            return Err(EmueraError::code("整数型の代入に演算子'=は使用できません"));
         }
         let mut rhs_wc = LexicalAnalyzer::analyse(
             &mut st,
@@ -2092,19 +2266,11 @@ fn build_set_arg(
             ctx.idents,
             Some((ctx.diag, pos.as_ref())),
         )?;
-        let raw_rhs = parse_and_fold_args(&mut rhs_wc, ArgsEndWith::EoL, false, ctx)?;
-        if raw_rhs.is_empty() {
-            return Err(EmueraError::code("代入文の右辺がありません"));
-        }
+        let raw_rhs = parse_assignment_src(&mut rhs_wc, ctx)?;
         let mut rhs = Vec::with_capacity(raw_rhs.len());
-        for (i, opt) in raw_rhs.into_iter().enumerate() {
-            let e = opt.unwrap();
+        for e in raw_rhs {
             if e.value_type() != ValueType::Str {
-                return Err(EmueraError::code(format!(
-                    "文字列変数{}への代入の第{}値が文字列式ではありません",
-                    lhs.name(),
-                    i + 1
-                )));
+                return Err(EmueraError::code("文字列変数に数値型は代入できません"));
             }
             rhs.push(e);
         }
@@ -2157,19 +2323,15 @@ fn build_set_arg(
             ctx.idents,
             Some((ctx.diag, pos.as_ref())),
         )?;
-        let raw_rhs = parse_and_fold_args(&mut rhs_wc, ArgsEndWith::EoL, false, ctx)?;
-        if raw_rhs.is_empty() {
-            return Err(EmueraError::code("代入文の右辺がありません"));
-        }
+        let raw_rhs = parse_assignment_src(&mut rhs_wc, ctx)?;
         let mut rhs = Vec::with_capacity(raw_rhs.len());
-        for (i, opt) in raw_rhs.into_iter().enumerate() {
-            let e = opt.unwrap();
+        for e in raw_rhs {
             if e.value_type() != lhs.value_type {
-                return Err(EmueraError::code(format!(
-                    "変数{}への代入の第{}値の型が一致しません",
-                    lhs.name(),
-                    i + 1
-                )));
+                return Err(EmueraError::code(if lhs.value_type == ValueType::Int {
+                    "数値型変数に文字列は代入できません"
+                } else {
+                    "文字列変数に数値型は代入できません"
+                }));
             }
             rhs.push(e);
         }
@@ -2197,11 +2359,7 @@ fn build_set_arg(
 
     // Compound assignment (`+=`, `-=`, etc.)
     if lhs.value_type == ValueType::Str && !matches!(op, OperatorCode::Plus | OperatorCode::Mult) {
-        return Err(EmueraError::code(format!(
-            "文字列変数{}に演算子\"{}\"は使用できません",
-            lhs.name(),
-            op.as_str()
-        )));
+        return Err(EmueraError::code("代入式に使用できない演算子が使われました"));
     }
     if lhs.is_no_arg && (lhs.dimensions > 1 || lhs.is_chara) {
         return Err(EmueraError::code(format!(
@@ -2217,31 +2375,25 @@ fn build_set_arg(
         ctx.idents,
         Some((ctx.diag, pos.as_ref())),
     )?;
-    let expr = {
-        let mut pctx = ParseContext {
-            config: ctx.config,
-            constant: ctx.constant,
-            idents: ctx.idents,
-            diag: ctx.diag,
-            allow_private_vars: ctx.private_var_defs,
-            position: pos,
-        };
-        parse_expression(&mut rhs_wc, TermEndWith::EOL, &mut pctx)?
-            .ok_or_else(|| EmueraError::code("代入文の右辺がありません"))?
-    };
-    if !rhs_wc.eol() {
-        return Err(EmueraError::code("代入文の右辺に余分な引数があります"));
+    let mut srcs = parse_assignment_src(&mut rhs_wc, ctx)?;
+    if srcs.len() != 1 {
+        return Err(EmueraError::code(if lhs.value_type == ValueType::Int {
+            "複合代入演算では右辺に複数の値を含めることはできません"
+        } else {
+            "代入文の右辺に余分な','があります"
+        }));
     }
-    let expected_rhs_type = if lhs.value_type == ValueType::Str && op == OperatorCode::Mult {
-        ValueType::Int
-    } else {
-        lhs.value_type
+    let expr = srcs.pop().expect("one source");
+    if lhs.value_type == ValueType::Int && expr.value_type() != ValueType::Int {
+        return Err(EmueraError::code("数値型変数に文字列は代入できません"));
+    }
+    let valid = match (lhs.value_type, op) {
+        (ValueType::Str, OperatorCode::Mult) => expr.value_type() == ValueType::Int,
+        (ValueType::Str, _) => expr.value_type() == ValueType::Str,
+        _ => true,
     };
-    if expr.value_type() != expected_rhs_type {
-        return Err(EmueraError::code(format!(
-            "変数{}への複合代入の型が一致しません",
-            lhs.name()
-        )));
+    if !valid {
+        return Err(crate::parser::binary_type_error(op, lhs.value_type, expr.value_type()));
     }
     let rhs_folded = restructure(expr, ctx)?;
     Ok(InstructionArg::Set(Box::new(SetArg {

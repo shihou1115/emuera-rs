@@ -1,4 +1,5 @@
 use super::*;
+use emuera_core::same_name;
 
 // =====================================================================================
 // REF resolution & private variable storage
@@ -85,12 +86,35 @@ pub(super) fn private_ctx<'s, 'p>(
     })?;
     let label = frame.current_label;
     let linked = program.get_label(label).private_vars().get_index(slot as usize)
-        .filter(|(key, def)| key.as_str() == name || def.name == name)
+        .filter(|(key, def)| {
+            if program.generation() == 0 {
+                debug_assert!(same_name(&def.name, name) || same_name(key, name));
+                true
+            } else {
+                same_name(&def.name, name) || same_name(key, name)
+            }
+        })
         .map(|(key, def)| (slot as usize, key.as_str(), def));
     let (index, key, def) = linked.or_else(|| find_private(program, idents, label, name)).ok_or_else(|| {
         EmueraError::code(format!("プライベート変数{name}の定義が見つかりません"))
     })?;
     Ok((frame, label, index, key, def))
+}
+
+/// A linked slot may be stale after reload. Only use it if the definition still matches.
+pub(super) fn linked_int_scope(
+    program: &Program, label: LabelId, name: &str, index: usize,
+) -> Option<UserDefScope> {
+    let (key, def) = program.get_label(label).private_vars().get_index(index)?;
+    if def.is_ref || def.is_const || def.is_str {
+        return None;
+    }
+    if program.generation() == 0 {
+        debug_assert!(same_name(&def.name, name) || same_name(key, name));
+    } else if !same_name(&def.name, name) && !same_name(key, name) {
+        return None;
+    }
+    Some(def.scope)
 }
 
 pub(super) fn set_private_impl(
@@ -233,8 +257,11 @@ pub(super) fn resolve_ref_core(
 
 pub(super) fn chk(v: i64, len: usize, name: &str, arg_no: usize) -> Result<usize, EmueraError> {
     if v < 0 || (v as usize) >= len {
-        return Err(EmueraError::code(format!(
-            "配列変数{name}の第{arg_no}引数({v})は配列の範囲外です"
+        return Err(EmueraError::code(emuera_script::var_eval::out_of_range_message(
+            emuera_script::var_eval::ArrayKind::Plain,
+            name,
+            arg_no,
+            v,
         )));
     }
     Ok(v as usize)
@@ -320,8 +347,9 @@ pub(super) fn ref_get(
                         let (i, j) = (chk(ix(r, 0), a.d0, name, 2)?, chk(ix(r, 1), a.d1, name, 3)?);
                         a.get(i, j).copied().unwrap_or(0)
                     } else if code.is_array_1d() {
-                        let a = &ch.data_integer_array[s];
-                        a[chk(ix(r, 0), a.len(), name, 2)?]
+                        let (len, value) = ch.data_integer_array.element_1d(s, ix(r, 0) as usize);
+                        chk(ix(r, 0), len, name, 2)?;
+                        value.copied().unwrap_or(0)
                     } else {
                         ch.data_integer[s]
                     })
@@ -352,8 +380,9 @@ pub(super) fn ref_get(
                     let j = chk(ix(r, 1), a.d1, name, 2)?;
                     a.get(i, j).copied().unwrap_or(0)
                 } else if code.is_array_1d() {
-                    let a = &vars.data_integer_array[s];
-                    a[chk(ix(r, 0), a.len(), name, 1)?]
+                    let (len, value) = vars.data_integer_array.element_1d(s, ix(r, 0) as usize);
+                    chk(ix(r, 0), len, name, 1)?;
+                    value.copied().unwrap_or(0)
                 } else {
                     vars.data_integer[s]
                 })
@@ -513,9 +542,9 @@ pub(super) fn ref_set(
                                 (chk(ix(r, 0), a.d0, name, 2)?, chk(ix(r, 1), a.d1, name, 3)?);
                             a.set(i, j, x);
                         } else if code.is_array_1d() {
-                            let a = &mut ch.data_integer_array[s];
-                            let i = chk(ix(r, 0), a.len(), name, 2)?;
-                            a[i] = x;
+                            let a = &mut ch.data_integer_array;
+                            let i = chk(ix(r, 0), a.element_1d(s, 0).0, name, 2)?;
+                            a.set_element_1d(s, i, x);
                         } else {
                             ch.data_integer[s] = x;
                         }
@@ -553,9 +582,9 @@ pub(super) fn ref_set(
                         let j = chk(ix(r, 1), a.d1, name, 2)?;
                         a.set(i, j, x);
                     } else if code.is_array_1d() {
-                        let a = &mut vars.data_integer_array[s];
-                        let i = chk(ix(r, 0), a.len(), name, 1)?;
-                        a[i] = x;
+                        let a = &mut vars.data_integer_array;
+                        let i = chk(ix(r, 0), a.element_1d(s, 0).0, name, 1)?;
+                        a.set_element_1d(s, i, x);
                     } else {
                         vars.data_integer[s] = x;
                     }

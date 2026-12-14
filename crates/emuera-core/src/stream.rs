@@ -405,6 +405,9 @@ fn discover_files_impl(
     sort_with_filename: bool,
     prioritize_hash_dirs: bool,
 ) -> std::io::Result<Vec<(String, PathBuf)>> {
+    if !root_dir.is_dir() {
+        return Ok(Vec::new());
+    }
     let ext_upper = ext.trim_start_matches('.').to_ascii_uppercase();
     let prefix_upper = prefix.map(|p| p.to_ascii_uppercase());
     let mut out = Vec::new();
@@ -429,9 +432,6 @@ fn collect_files(
     ordering: (bool, bool),
     out: &mut Vec<(String, PathBuf)>,
 ) -> std::io::Result<()> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
     let mut subdirs = Vec::new();
     let mut files = Vec::new();
 
@@ -506,6 +506,18 @@ pub fn entry_kind(entry: &std::fs::DirEntry, path: &Path) -> std::io::Result<(bo
     } else {
         (ft.is_dir(), ft.is_file())
     })
+}
+
+/// Precomputable sort key matching [`compare_erb_paths_hash_priority`].
+pub fn erb_path_sort_key(path: &Path, base_dir: &Path) -> Vec<(bool, bool, String)> {
+    let mut comps = path.strip_prefix(base_dir).unwrap_or(path).components().peekable();
+    let mut key = Vec::new();
+    while let Some(comp) = comps.next() {
+        let is_dir = comps.peek().is_some();
+        let s = comp.as_os_str().to_string_lossy();
+        key.push((!is_dir, is_dir && !s.contains('#'), s.to_ascii_lowercase()));
+    }
+    key
 }
 
 /// Compare files in sorted, subdirectory-first discovery order with hash directory priority.
@@ -591,6 +603,34 @@ mod tests {
             compare_erb_paths_hash_priority(&b, &a, base).reverse()
         );
         assert_eq!(compare_erb_paths_hash_priority(&a, &a, base), Ordering::Equal);
+    }
+
+    #[test]
+    fn erb_path_sort_key_matches_compare_erb_paths_hash_priority() {
+        let base = Path::new("erb");
+        let paths: Vec<PathBuf> = [
+            "a.erb",
+            "Z.ERB",
+            "dir#/z.erb",
+            "dir#/A.erb",
+            "alpha/file.erb",
+            "alpha/beta#/inner.erb",
+            "alpha/beta/inner.erb",
+            "alpha/beta",
+            "alpha/beta/sub/deep.erb",
+        ]
+        .into_iter()
+        .map(|p| base.join(p))
+        .collect();
+        for a in &paths {
+            for b in &paths {
+                assert_eq!(
+                    erb_path_sort_key(a, base).cmp(&erb_path_sort_key(b, base)),
+                    compare_erb_paths_hash_priority(a, b, base),
+                    "{a:?} vs {b:?}"
+                );
+            }
+        }
     }
 
     #[test]

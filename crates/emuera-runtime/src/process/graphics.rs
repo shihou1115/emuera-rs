@@ -1,8 +1,10 @@
 use super::*;
 
 pub(super) fn graphics_id(value: i64) -> Result<i32, EmueraError> {
-    i32::try_from(value).ok().filter(|id| *id >= 0)
-        .ok_or_else(|| EmueraError::code(format!("Graphics ID out of range: {value}")))
+    if value < 0 {
+        return Err(EmueraError::code(format!("GraphicsIDに負の値({value})が指定されました")));
+    }
+    i32::try_from(value).map_err(|_| EmueraError::code(format!("GraphicsIDの値({value})が大きすぎます")))
 }
 
 pub(super) fn coordinate(value: i64) -> Result<i32, EmueraError> {
@@ -24,11 +26,12 @@ pub(super) fn image_size(value: i64) -> Result<i32, EmueraError> {
 }
 
 pub(super) fn argb(value: i64) -> Result<u32, EmueraError> {
-    u32::try_from(value).map_err(|_| EmueraError::code(format!("ARGB color out of range: {value}")))
+    u32::try_from(value)
+        .map_err(|_| EmueraError::code(format!("ColorARGB引数に不適切な値(0x{value:08X})が指定されました")))
 }
 
 pub(super) fn graphics_size(contents: &ContentStore, id: i32) -> Option<(i32, i32)> {
-    contents.graphics(id)?.bitmap().map(|image| (image.width() as i32, image.height() as i32))
+    contents.graphics(id)?.size().map(|(w, h)| (w as i32, h as i32))
 }
 
 pub(super) fn in_image(x: i32, y: i32, (w, h): (i32, i32)) -> bool {
@@ -164,6 +167,8 @@ impl RuntimeMethodInvoker<'_> {
             GClear { id, .. } | GFillRectangle { id, .. } | GSetColor { id, .. } |
             GSetBrush { id, .. } | GSetFont { id, .. } | GSetPen { id, .. } => {
                 let id = graphics_id(id)?;
+                // C# GCLEAR reads its color before checking that the image exists.
+                if let GClear { argb: color, .. } = call { argb(color)?; }
                 let Some(size) = graphics_size(contents, id) else { return Ok(0) };
                 let image = contents.graphics_mut(id);
                 match call {
@@ -366,8 +371,8 @@ pub(super) fn cbg_view(cbg: &CbgState, contents: &ContentStore) -> CbgViewSnapsh
             let size = contents
                 .graphics(id)
                 .filter(|g| g.is_created() && entry.graphics_epoch.is_none_or(|e| g.epoch == e))
-                .and_then(|g| g.bitmap())
-                .map(|b| (b.width() as i32, b.height() as i32));
+                .and_then(|g| g.size())
+                .map(|(w, h)| (w as i32, h as i32));
             (CbgLayerKind::Graphics { id }, size, (0, 0))
         } else {
             let name = entry.sprite.clone().unwrap_or_default();

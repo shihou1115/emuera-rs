@@ -172,6 +172,35 @@ fn flags(process: &Process, count: usize) -> &[i64] {
 }
 
 #[test]
+fn private_loop_counters_use_live_values_and_respect_indices() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+#DIM DYNAMIC OUTER
+#DIM STATIC INNER, 2
+FOR OUTER, 0, 4
+    FOR INNER, 0, 4
+        FLAG:0 += OUTER + INNER
+        INNER++
+    NEXT
+    OUTER++
+NEXT
+FLAG:1 = OUTER
+FLAG:2 = INNER
+FOR INNER:1, 3, 0, -1
+    FLAG:3 += INNER:1
+NEXT
+FLAG:4 = INNER
+QUIT
+"#,
+        "",
+        false,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 5), &[8, 4, 4, 6, 4]);
+}
+
+#[test]
 fn default_title_through_turn_end() {
     let (_root, _saves, mut process) = fixture(
         r"
@@ -593,6 +622,87 @@ QUIT
 }
 
 #[test]
+fn arraycopy_copies_globals_and_privates_of_every_shape() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+#DIM P1, 3
+#DIM DYNAMIC P1B, 8
+#DIM DYNAMIC P2, 3, 4
+#DIM DYNAMIC P2S, 2, 4
+#DIM DYNAMIC P2W, 3, 5
+#DIMS DYNAMIC PS, 6
+FOR LOCAL, 0, 5
+    G1:LOCAL = LOCAL + 10
+NEXT
+FOR LOCAL, 0, 3
+    FOR LOCAL:1, 0, 4
+        G2:LOCAL:(LOCAL:1) = LOCAL * 10 + LOCAL:1
+    NEXT
+NEXT
+GS:0 '= "a"
+GS:2 '= "c"
+ARRAYCOPY "G1", "P1"
+FLAG:0 = P1:0 * 100 + P1:1 * 10 + P1:2
+P1B:7 = 99
+ARRAYCOPY "G1", "P1B"
+FLAG:1 = P1B:4 * 1000 + P1B:5 * 100 + P1B:7
+ARRAYCOPY "G2", "P2"
+FLAG:2 = P2:2:3 * 100 + P2:1:2
+ARRAYCOPY "G2", "P2S"
+FLAG:3 = P2S:1:3
+P2W:0:4 = 77
+ARRAYCOPY "G2", "P2W"
+FLAG:4 = P2W:2:3 * 100 + P2W:0:4
+PS:5 '= "z"
+PS:1 '= "x"
+ARRAYCOPY "GS", "PS"
+FLAG:5 = (PS:0 == "a") + (PS:1 == "") * 2 + (PS:2 == "c") * 4 + (PS:5 == "z") * 8
+P1B:6 = 5
+ARRAYCOPY "UNTOUCHED", "P1B"
+FLAG:6 = P1B:0 + P1B:4 + P1B:6 * 10 + P1B:7 * 100
+ARRAYCOPY "INIT", "P1"
+FLAG:7 = P1:0 * 100 + P1:1 * 10 + P1:2
+P2:0:0 = 555
+ARRAYCOPY "P2", "G2"
+FLAG:8 = G2:0:0 * 100 + G2:2:3
+ARRAYCOPY "P1", "P1B"
+FLAG:9 = P1B:2 * 10 + P1B:7 * 1000 + P1B:3
+ARRAYCOPY "P2", "P2S"
+FLAG:10 = P2S:0:0 * 100 + P2S:1:3
+QUIT
+"#,
+        "#DIM G1, 5\n#DIM G2, 3, 4\n#DIMS GS, 4\n#DIM UNTOUCHED, 6\n#DIM INIT, 3 = 1, 2, 3\n",
+        false,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 11), [1122, 14099, 2312, 13, 2377, 15, 9950, 123, 55523, 99030, 55513]);
+}
+
+#[test]
+fn strform_resolves_private_variables_in_the_current_method() {
+    let (_root, _saves, mut process) = fixture(
+        r#"@SYSTEM_TITLE
+#DIM DYNAMIC index
+index = 8
+FLAG:0 = EVALUATE("index + 1", 3)
+FLAG:1 = EVALUATE("index + 2", 5)
+FLAG:2 = TOINT(STRFORM("{index}"))
+QUIT
+@EVALUATE(template, index)
+#FUNCTION
+#DIMS template
+#DIM DYNAMIC index
+RETURNF TOINT(STRFORM("{" + template + "}"))
+"#,
+        "",
+        false,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 3), [4, 7, 8]);
+}
+
+#[test]
 fn builtin_method_as_statement_stores_result_and_results() {
     // era紅魔館protoNTR MAP_PRINT.ERB relies on `TOHALF X` / `TOINT RESULTS` /
     // `TOSTR N` / `TOFULL RESULTS` writing their return values to RESULT/RESULTS.
@@ -617,13 +727,17 @@ SIF RESULTS != "７"
     THROW TOSTR/TOFULL did not store RESULTS
 STRLENS("abcd")
 FLAG:2 = RESULT
+GETBIT (MAX(4, 2)), (1 + 1)
+FLAG:3 = RESULT
+GETBIT(4, 1)
+FLAG:4 = RESULT
 QUIT
 "#,
         "",
         false,
     );
     quit(&mut process);
-    assert_eq!(flags(&process, 3), [0, 22, 4]);
+    assert_eq!(flags(&process, 5), [0, 22, 4, 1, 0]);
 }
 
 #[test]
@@ -777,18 +891,14 @@ fn real_variant_reaches_shop_headlessly() {
 
 #[test]
 fn character_array_reference_declaration_is_rejected() {
-    let (_root, _saves, process) = fixture(
-        r#"
-@SYSTEM_TITLE
-#DIM CHARADATA REF ALIAS, 0
-REF ALIAS, CUSTOM
-REFBYNAME ALIAS, "CUSTOM"
-QUIT
-"#,
-        "#DIM CHARADATA CUSTOM, 3\n",
-        false,
-    );
-    assert!(process.game().diag.warnings().iter().any(|warning| {
+    // The failed private #DIM also stops start-up (C# ErbLoader noError = false).
+    let (_root, game) = parity_game("", &[
+        ("erb/test.erh", "#DIM CHARADATA CUSTOM, 3\n"),
+        ("erb/test.erb", "@SYSTEM_TITLE\n#DIM CHARADATA REF ALIAS, 0\nREF ALIAS, CUSTOM\nREFBYNAME ALIAS, \"CUSTOM\"\nQUIT\n"),
+    ]);
+    let load_error = game.program.load_error.clone().expect("load error recorded");
+    assert!(load_error.message.contains("CHARADATA") && load_error.message.contains("ローカル変数"), "{load_error:?}");
+    assert!(game.diag.warnings().iter().any(|warning| {
         warning.level >= WarningLevel::Error
             && warning.message.contains("CHARADATA")
             && warning.message.contains("ローカル変数")
@@ -1050,6 +1160,9 @@ fn phase5_html_history_and_pending_buffer() {
         r#"@SYSTEM_TITLE
 HTML_PRINT "<b>first</b>"
 HTML_PRINT "second"
+IF HTML_GETPRINTEDSTR() != HTML_GETPRINTEDSTR(0)
+    THROW omitted line number should read the newest line
+ENDIF
 IF HTML_GETPRINTEDSTR(0) != "<p align='left'><nobr>second</nobr></p>"
     THROW unexpected newest line
 ENDIF
@@ -1282,7 +1395,11 @@ QUIT
     process.console_mut().configure(&config, &replace);
     quit(&mut process);
     assert_eq!(phase5_display_line(&process, 0).to_plain_text(), "keep");
-    assert_eq!(process.console().html_get_printed_str(1).unwrap(), "");
+    // The line before "keep" is the "Now Loading..." load label.
+    assert_eq!(
+        process.console().html_get_printed_str(1).unwrap(),
+        "<p align='left'><nobr>Now Loading...</nobr></p>"
+    );
 }
 
 #[test]
@@ -1516,7 +1633,8 @@ QUIT
 
     let console = out.take().expect("captured console");
     assert_eq!(console.tooltip().duration_ms, 32767);
-    let display = console.display_lines();
+    // Skip the "Now Loading..." load label line.
+    let display = &console.display_lines()[1..];
     // Line 0: "[0]" + "Name" joined into a single button (H2) with generation 0 (H1).
     assert_eq!(display[0].buttons.len(), 1);
     assert!(display[0].buttons[0].is_button && display[0].buttons[0].input_int == 0);
@@ -1558,6 +1676,35 @@ fn parity_game(config: &str, files: &[(&str, &str)]) -> (TempDir, RuntimeGame) {
     let game = RuntimeGame::load_with_options(&root.0, None, false, false, true, &mut warnings)
         .unwrap_or_else(|error| panic!("{error}\n{warnings:#?}"));
     (root, game)
+}
+
+#[test]
+fn charadata_erd_accepts_selector_numbering_only_when_first_table_is_absent() {
+    let (_root, game) = parity_game("UseERD:YES\n", &[
+        ("erb/slots@2.erd", "1,TROOP\n2,ESCAPE\n"),
+        ("erb/both@1.erd", "0,TROOP\n"),
+        ("erb/both@2.erd", "1,TROOP\n"),
+        ("erb/test.erh", "#DIM CHARADATA SLOTS, 3, 3\n#DIM CHARADATA BOTH, 3, 3\n"),
+        ("erb/test.erb", r#"
+@SYSTEM_TITLE
+ADDVOIDCHARA
+LOCALS '= "TROOP"
+SLOTS:0:(LOCALS):0 = 41
+SLOTS:0:ESCAPE:1 = 42
+BOTH:0:TROOP:TROOP = 43
+FLAG:0 = SLOTS:0:1:0
+FLAG:1 = SLOTS:0:2:1
+FLAG:2 = BOTH:0:0:1
+FLAG:3 = GETNUM(SLOTS, "TROOP", 1)
+CVARSET SLOTS, "TROOP", 44
+FLAG:4 = SLOTS:0:1:0
+QUIT
+"#),
+    ]);
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    quit(&mut process);
+    assert_eq!(flags(&process, 5), [41, 42, 43, -1, 44]);
 }
 
 #[test]
@@ -2105,8 +2252,8 @@ fn em_ee_phase6_compat_fixes_found_by_the_sample_game() {
         r#"@SYSTEM_TITLE
 SIF COLOR_FROMNAME("") != -1 || COLOR_FROMNAME("nosuchcolor") != -1 || COLOR_FROMNAME("red") != 0xFF0000
     THROW COLOR_FROMNAME unknown names return -1
-SIF STRFIND("abc", "b", -1) != -1 || STRFINDU("abc", "b", -5) != -1 || STRFIND("abc", "c", 1) != 2
-    THROW STRFIND negative start returns -1
+SIF STRFIND("abc", "b", -1) != 1 || STRFINDU("abc", "b", -5) != -1 || STRFIND("abc", "c", 1) != 2
+    THROW STRFIND negative start searches from 0 and STRFINDU negative start returns -1
 SIF MOVETEXTBOX(10, 20, 300) != 1 || RESUMETEXTBOX() != 1
     THROW MOVETEXTBOX / RESUMETEXTBOX
 QUIT
@@ -2311,6 +2458,8 @@ fn string_assignment_keeps_leading_fullwidth_space() {
 
 #[test]
 fn tryc_goto_form_and_tryc_call_reach_catch_when_missing() {
+    // C# GOTO_Instruction: a constant missing label (folded at load, also through TOSTR)
+    // falls through to the next line; TRYCCALL still reaches CATCH.
     let (_root, _saves, mut process) = fixture(
         r#"
 @SYSTEM_TITLE
@@ -2326,9 +2475,9 @@ $TARGET_OK
 FLAG:0 = 1
 
 TRYCGOTO NO_SUCH_LBL
-    THROW unexpected fallthrough 1
+FLAG:1 = 1
 CATCH
-    FLAG:1 = 1
+    THROW unexpected catch 1
 ENDCATCH
 
 TRYCGOTOFORM %"FORM_OK"%
@@ -2339,9 +2488,9 @@ $FORM_OK
 FLAG:2 = 1
 
 TRYCGOTOFORM %"NO_SUCH_" + TOSTR(1)%
-    THROW unexpected fallthrough 3
+FLAG:3 = 1
 CATCH
-    FLAG:3 = 1
+    THROW unexpected catch 3
 ENDCATCH
 
 TRYCCALL MISSING_SUB
@@ -2419,4 +2568,910 @@ QUIT
     );
     quit(&mut process);
     assert_eq!(flags(&process, 2), [7, 1]);
+}
+
+#[test]
+fn ref_formal_param_with_subscript_executes_like_csharp() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+LOCALS:0 = a
+LOCALS:1 = b
+CALL UPDATE_BOTH(1, LOCALS, LOCALS:1)
+SIF LOCALS:0 != "x" || LOCALS:1 != "y"
+    THROW %LOCALS:0%/%LOCALS:1%
+RESULTS:0 '= LOCALS:0
+RESULTS:1 '= LOCALS:1
+QUIT
+
+@UPDATE_BOTH(NUM_ARG, STR_REF, STR_REF:1)
+#DIM NUM_ARG
+#DIMS REF STR_REF
+STR_REF:0 = x
+STR_REF:1 = y
+RETURN
+"#,
+        "",
+        false,
+    );
+    quit(&mut process);
+    let results = process.game().var_data.str_1d(VariableCode::RESULTS);
+    assert_eq!(
+        [results[0].as_deref(), results[1].as_deref()],
+        [Some("x"), Some("y")]
+    );
+}
+
+#[test]
+fn calling_errored_function_reports_load_error_not_missing() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+CALL BROKEN_SUB(1)
+QUIT
+
+@BROKEN_SUB(123)
+RETURN
+"#,
+        "",
+        false,
+    );
+    let err = process.run(1_000).unwrap_err().to_string();
+    assert!(
+        err.contains("代入可能な変数") && !err.contains("見つかりません"),
+        "expected original Pass-2 error for CALL @BROKEN_SUB, got: {err}"
+    );
+
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+LOCAL = BROKEN_FN(1)
+QUIT
+
+@BROKEN_FN(123)
+#FUNCTION
+RETURNF 1
+"#,
+        "",
+        false,
+    );
+    let err = process.run(1_000).unwrap_err().to_string();
+    assert!(
+        err.contains("代入可能な変数") && !err.contains("見つかりません"),
+        "expected original Pass-2 error for BROKEN_FN(), got: {err}"
+    );
+}
+
+#[test]
+fn variant_compat_for_omitted_start_findelement_5arg_and_varset_2d() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+#DIM ARR = 10, 20, 30, 20
+#DIMS S2D, 2, 2
+FOR LOCAL, , 4
+    FLAG:0 += LOCAL
+NEXT
+SIF FLAG:0 != 6
+    THROW FOR omitted start: {FLAG:0}
+SIF FINDELEMENT(ARR, 20, 0, 4, BUMP_FIVE()) != 1
+    THROW FINDELEMENT 5arg
+SIF FINDLASTELEMENT(ARR, 20, 0, 4, BUMP_FIVE()) != 3
+    THROW FINDLASTELEMENT 5arg
+SIF FLAG:1 != 2
+    THROW 5th arg side effect: {FLAG:1}
+S2D:0:0 = foo
+S2D:1:1 = bar
+VARSET S2D, -1
+SIF S2D:0:0 != "" || S2D:1:1 != ""
+    THROW VARSET S2D: [%S2D:0:0%]/[%S2D:1:1%]
+QUIT
+
+@BUMP_FIVE
+#FUNCTION
+FLAG:1 += 1
+RETURNF 1
+"#,
+        "",
+        false,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 2), [6, 2]);
+}
+
+#[test]
+fn variant_compat_use_rename_in_chara_csv() {
+    let dir = TempDir::new();
+    let saves = TempDir::new();
+    let csv = dir.0.join("csv");
+    let erb = dir.0.join("erb");
+    fs::create_dir_all(&csv).unwrap();
+    fs::create_dir_all(&erb).unwrap();
+    fs::write(
+        csv.join("GAMEBASE.CSV"),
+        "コード,1\nバージョン,100\nタイトル,RenameCharaTest\n",
+    )
+    .unwrap();
+    fs::write(dir.0.join("emuera.config"), "_Rename.csvを利用する:YES\n").unwrap();
+    fs::write(dir.0.join("setting.json"), r#"{"UseRenameInCharaCSV":true}"#).unwrap();
+    fs::write(csv.join("_Rename.csv"), "401,スキル:ディア\n").unwrap();
+    fs::write(csv.join("ABL.CSV"), "0,スキル1\n").unwrap();
+    fs::write(
+        csv.join("Chara0.csv"),
+        "番号,0\n名前,ピクシー\n能力,0,[[スキル:ディア]]\n",
+    )
+    .unwrap();
+    fs::write(
+        erb.join("MAIN.ERB"),
+        "@SYSTEM_TITLE\nADDCHARA 0\nFLAG:0 = ABL:0:0\nQUIT\n",
+    )
+    .unwrap();
+
+    let game = RuntimeGame::load_from_dir(&dir.0, Some(saves.0.clone()), false, false).unwrap();
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    quit(&mut process);
+    assert_eq!(flags(&process, 1), [401]);
+}
+
+#[test]
+fn console_history_matches_native_load_label_warnings_and_outputlog_notice() {
+    // Emuera Compatibility Survey 1.3.0 (Native 1824+v24): the console starts with the
+    // LoadLabel line, load warnings print as `警告Lv{n}:{file}:{line}行目:{message}` plus the raw
+    // source line, and OUTPUTLOG prints a notice after writing (EVENT_PRI_DUPLICATE_20261115,
+    // ARRAYCOPY274_SELF).
+    let (_root, _saves, mut process) = fixture(
+        "\n@SYSTEM_TITLE\nPRINTL before\nOUTPUTLOG\nPRINTL after\nQUIT\n@EVENTFIRST\n#PRI\n#PRI\nRETURN\n",
+        "",
+        true,
+    );
+    quit(&mut process);
+    let lines: Vec<String> = process.console().plain_log_text().lines().map(str::to_owned).collect();
+    assert_eq!(
+        lines,
+        [
+            "Now Loading...",
+            "警告Lv1:test.erb:9行目:#PRIが重複して使われています",
+            "#PRI",
+            "before",
+            "※※※ログファイルをemuera.logに出力しました※※※",
+            "after",
+        ]
+    );
+}
+
+#[test]
+fn array_shift_remove_sort_follow_csharp_order_and_bounds() {
+    // C# Process.ScriptProc / VariableEvaluator (Survey ARRAYSHIFTEFFECT181_*, ARRAYREMOVE278_*,
+    // ARRAYSORT_BOUNDARY_20261114_*): ARRAYSHIFT evaluates the fill value last and skips it
+    // when shift or count is 0; start >= length is an error.
+    let (_root, _saves, mut process) = fixture(
+        "\n@SYSTEM_TITLE\nZZ:0 = 1\nZZ:1 = 2\nZZ:2 = 3\nARRAYSHIFT ZZ, 0, FILL()\nARRAYSHIFT ZZ, 1, FILL(), 0, 0\nFLAG:0 = TRACE\nARRAYSHIFT ZZ, 1, FILL(), 1\nFLAG:1 = TRACE\nFLAG:2 = ZZ:1\nFLAG:3 = ZZ:2\nQUIT\n@FILL\n#FUNCTION\nTRACE += 1\nRETURNF 9\n",
+        "#DIM ZZ, 3\n#DIM TRACE\n",
+        true,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 4), [0, 1, 9, 2]);
+
+    for (body, message) in [
+        ("ARRAYREMOVE ZZ, 3, 1", "命令ARRAYREMOVEの第２引数(3)が配列ZZの範囲を超えています"),
+        ("ARRAYREMOVE ZZ, -1, 1", "ARRAYREMOVEの第２引数が負の値(-1)です"),
+        ("ARRAYREMOVE ZZ, 1, -1", "ARRAYREMOVEの第３引数が負の値(1)です"),
+        ("ARRAYSORT ZZ, FORWARD, 3", "命令ARRAYSORTの第３引数(3)が配列ZZの範囲を超えています"),
+        ("ARRAYSORT ZZ, FORWARD, 1, 3", "命令ARRAYSORTの第３引数(1)と第4変数(3)の和が配列ZZの範囲を超えています"),
+        ("ARRAYSHIFT ZZ, 1, 0, 3", "命令ARRAYSHIFTの第４引数(3)が配列ZZの範囲を超えています"),
+    ] {
+        let (_root, _saves, mut process) =
+            fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n"), "#DIM ZZ, 3\n", true);
+        let err = process.run(1_000_000).unwrap_err();
+        assert!(err.to_string().contains(message), "{body}: {err}");
+    }
+}
+
+#[test]
+fn array_search_functions_evaluate_range_then_indices_then_target_like_csharp() {
+    // C# MatchMethod / SumArrayMethod / FindElementMethod (Survey MATCHARRAY_PARENT_20261116_*,
+    // ARRAY_BOUNDARY_NORMAL_CORRECTED_20261115): start/end first, then every index of the
+    // variable (GetFixedVariableTerm), then the target value.
+    let (_root, _saves, mut process) = fixture(
+        "\n@SYSTEM_TITLE\nORD = 0\nFLAG:0 = MATCH(ZZ:T(1, 0), T(2, 0), T(3, 0), T(4, 3))\nFLAG:1 = ORD\nORD = 0\nFLAG:2 = SUMARRAY(ZZ:T(1, 0), T(2, 0), T(3, 3))\nFLAG:3 = ORD\nQUIT\n@T(N, V)\n#FUNCTION\nORD = ORD * 10 + N\nRETURNF V\n",
+        "#DIM ZZ, 3\n#DIM ORD\n",
+        true,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 4), [3, 3412, 0, 231]);
+}
+
+#[test]
+fn setcolor_masks_packed_values_and_checks_components_like_csharp() {
+    // C# ScriptProc SETCOLOR/SETBGCOLOR (Survey SETCOLOR_SETBGCOLOR_COMPONENT_AND_PACKED_BOUNDARIES_20261115).
+    let (_root, _saves, mut process) = fixture(
+        "\n@SYSTEM_TITLE\nSETCOLOR -1\nGETCOLOR\nFLAG:0 = RESULT\nSETBGCOLOR 16777216\nGETBGCOLOR\nFLAG:1 = RESULT\nQUIT\n",
+        "",
+        true,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 2), [0xFF_FFFF, 0]);
+    for (body, message) in [
+        ("SETCOLOR 256, 0, 0", "SETCOLORの引数に255を超える値が指定されました"),
+        ("SETBGCOLOR 0, -1, 0", "SETCOLORの引数に0未満の値が指定されました"),
+        ("SETCOLORBYNAME Transparent", "無色透明(Transparent)は色として指定できません"),
+    ] {
+        let (_root, _saves, mut process) = fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n"), "", true);
+        let err = process.run(1_000_000).unwrap_err();
+        assert!(err.to_string().contains(message), "{body}: {err}");
+    }
+}
+
+#[test]
+fn runtime_error_wording_follows_csharp_messages() {
+    // C# ScriptProc / Creator.Method error texts (Survey round 5 message pairs).
+    for (body, message) in [
+        ("POWER FLAG:0, 10, 30", "累乗結果(1E+30)が64ビット符号付き整数の範囲外です"),
+        ("FORCEKANA 4", "命令FORCEKANAの引数が指定可能な範囲(0～3)を超えています"),
+        ("PRINTS \"A\" * -1", "文字列に負の値(-1)を乗算しようとしました"),
+        ("PRINTS \"A\" * 10000", "文字列に10000以上の値(10000)を乗算しようとしました"),
+        ("PRINTS TOSTR(1, \"Z\")", "TOSTR関数の書式指定が間違っています"),
+        ("PRINTS STRJOIN(LOCALS, \",\", 0, -1)", "STRJOINの第4引数(-1)が負の値になっています"),
+        ("BAR 1, 0, 10", "BARの最大値が正の値ではありません"),
+        ("FLAG:0 = FINDCHARA(NO, 0, 5)", "関数の第3引数(5)はキャラクタ位置の範囲外です"),
+    ] {
+        let (_root, _saves, mut process) = fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n"), "", true);
+        let err = process.run(1_000_000).expect_err(body);
+        assert!(err.to_string().contains(message), "{body}: {err}");
+    }
+}
+
+#[test]
+fn graphics_methods_check_the_image_before_reading_later_arguments_like_csharp() {
+    // C# ReadGraphics + IsCreated early returns (Survey GRAPHICS232/233/234/235, GQUERY230):
+    // a refused call never evaluates its later arguments, and ID/color errors name the method.
+    let (_root, _saves, mut process) = fixture(
+        "\n@SYSTEM_TITLE\nFLAG:1 = GSETFONT(MK(1, 9), \"Arial\", MK(2, 12))\nFLAG:2 = GGETCOLOR(MK(3, 9), MK(4, 0), MK(5, 0))\nFLAG:3 = SPRITEANIMECREATE(\"\", MK(6, 4), MK(7, 4))\nFLAG:4 = GLOAD(MK(8, 9), MK(9, 0))\nQUIT\n@MK(ARG, ARG:1)\n#FUNCTION\nFLAG:0 = FLAG:0 * 10 + ARG\nRETURNF ARG:1\n",
+        "",
+        true,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 5), [1389, 0, -1, 0, 0]);
+    for (body, message) in [
+        ("FLAG:0 = GLOAD(-1, 0)", "GLOAD関数:GraphicsIDに負の値(-1)が指定されました"),
+        ("FLAG:0 = GCLEAR(9, 0x100000000)", "GCLEAR関数:ColorARGB引数に不適切な値(0x100000000)が指定されました"),
+    ] {
+        let (_root, _saves, mut process) = fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n"), "", true);
+        let err = process.run(1_000_000).expect_err(body);
+        assert!(err.to_string().contains(message), "{body}: {err}");
+    }
+}
+
+#[test]
+fn strform_and_shape_errors_follow_csharp_wording() {
+    // C# StrFormMethod wraps expansion errors; toUInt32inArg checks PRINT_RECT/PRINT_SPACE
+    // arguments one at a time (Survey STRFORM_INTERP_20261116, SHAPEIMG229).
+    for (body, message) in [
+        ("PRINTS STRFORM(\"L{1+}R\")", "STRFORM関数:文字列\"L{1+}R\"の展開エラー:式が異常です"),
+        ("PRINT_RECT -1, 1 / (A - A)", "PRINT_RECTの第1引数に負の値(-1)が指定されました"),
+        ("PRINT_SPACE 2147483648", "PRINT_SPACEの第1引数の値(2147483648)が大きすぎます"),
+    ] {
+        let (_root, _saves, mut process) = fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n"), "", true);
+        let err = process.run(1_000_000).expect_err(body);
+        assert!(err.to_string().contains(message), "{body}: {err}");
+    }
+}
+
+fn printed_lines(process: &Process) -> Vec<String> {
+    (0..process.console().line_count())
+        .map(|i| {
+            let html = process.console().html_get_printed_str(i).unwrap();
+            html.trim_start_matches("<p align='left'><nobr>").trim_end_matches("</nobr></p>").to_string()
+        })
+        .rev()
+        .collect()
+}
+
+#[test]
+fn operators_evaluate_in_csharp_order() {
+    // C# OperatorMethod / SETBIT_Instruction / CompoundAssignment ordering
+    // (Survey OPCONT262, OPCONT268, COMPOUND248, BITINDEXEFFECT185).
+    let script = "\n@SYSTEM_TITLE\n\
+A = 0\nB:(GETIDX()) ++\nPRINTFORML {A} {B:1}\n\
+A = 0\nB:1 = 0\nB:(GETIDX()) += 5\nPRINTFORML {A} {B:1}\n\
+PRINTFORML S{\"a\" <= \"b\"}{\"a\" >= \"b\"}{\"a\" >= \"a\"}\n\
+C = -9223372036854775807 - 1\nD = -C\nPRINTFORML {D}\n\
+QUIT\n\
+@GETIDX\n#FUNCTION\nA += 1\nRETURNF 1\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let _ = process.run(1_000_000);
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("1 1\n1 5"), "{lines}");
+    // C# compares strings with `< 0` for both <= and >=.
+    assert!(lines.contains("S110"), "{lines}");
+    assert!(lines.contains("整数型最小値(-9223372036854775808)は-を取っても値は変化しません"), "{lines}");
+    assert!(lines.contains("-9223372036854775808"), "{lines}");
+
+    for (body, message) in [
+        // Div/Mod check the right operand before reading the left.
+        ("A = F2() / 0", "0による除算が行なわれました"),
+        ("SETBIT A, 64", "第2引数がビットのレンジ(0から63)を超えています"),
+    ] {
+        let (_root, _saves, mut process) =
+            fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n@F2\n#FUNCTION\nPRINTL LEFT\nRETURNF 1\n"), "", true);
+        let err = process.run(1_000_000).expect_err(body);
+        assert!(err.to_string().contains(message), "{body}: {err}");
+        assert!(!printed_lines(&process).iter().any(|l| l.contains("LEFT")), "{body}");
+    }
+}
+
+#[test]
+fn sortchara_sorts_the_list_directly_with_stable_ties_and_pinned_master() {
+    // C# VariableEvaluator.SortChara sorts in place (ties by current order) and keeps MASTER
+    // at its index; it does not reuse PICKUPCHARA's swap algorithm (Survey SORTCHARA195).
+    let script = "\n@SYSTEM_TITLE\n\
+ADDVOIDCHARA\nADDVOIDCHARA\nADDVOIDCHARA\nADDVOIDCHARA\nADDVOIDCHARA\n\
+NO:0 = 30\nNO:1 = 10\nNO:2 = 20\nNO:3 = 0\nNO:4 = 40\n\
+CFLAG:0:1 = 2\nCFLAG:1:1 = -1\nCFLAG:2:1 = 2\nCFLAG:3:1 = 0\nCFLAG:4:1 = 1\n\
+MASTER = -1\nTARGET = 0\nASSI = 2\n\
+SORTCHARA CFLAG:0:1\nPRINTFORML A {NO:0} {NO:1} {NO:2} {NO:3} {NO:4} T{TARGET} S{ASSI}\n\
+SORTCHARA CFLAG:0:1, BACK\nPRINTFORML B {NO:0} {NO:1} {NO:2} {NO:3} {NO:4}\n\
+MASTER = 1\nSORTCHARA NO\nPRINTFORML C {NO:0} {NO:1} {NO:2} {NO:3} {NO:4} M{MASTER}\n\
+QUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("A 10 0 40 30 20 T3 S4"), "{lines}");
+    assert!(lines.contains("B 30 20 40 0 10"), "{lines}");
+    assert!(lines.contains("C 0 20 10 30 40 M1"), "{lines}");
+}
+
+#[test]
+fn nosames_evaluates_every_argument_before_comparing() {
+    // C# NosamesMethod collects all values first (Survey VARIADIC261).
+    let script = "\n@SYSTEM_TITLE\nA = NOSAMES(1, 1, 1 / (A - A))\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("NOSAMES must evaluate the third argument");
+    assert!(err.to_string().contains("0による除算が行なわれました"), "{err}");
+}
+
+#[test]
+fn getbit_negative_literal_is_checked_after_the_first_argument() {
+    // C# GetbitMethod.CheckArgumentType only sees unreduced SingleTerms, so `-1` is checked at
+    // run time after argument 0 is evaluated (Survey MATHSTATIC257).
+    let script = "\n@SYSTEM_TITLE\nGETBIT 1 / (A - A), -1\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("GETBIT");
+    assert!(err.to_string().contains("0による除算が行なわれました"), "{err}");
+    let (_root, _saves, mut process) = fixture("\n@SYSTEM_TITLE\nA = GETBIT(1, -1)\nQUIT\n", "", true);
+    let err = process.run(1_000_000).expect_err("GETBIT -1");
+    assert!(err.to_string().contains("GETBIT関数の第２引数(-1)が範囲(０～６３)を超えています"), "{err}");
+}
+
+#[test]
+fn savetext_and_loadtext_read_the_file_index_before_flags() {
+    // C# SAVETEXT/LOADTEXT evaluate the index first and return before reading the flags when it
+    // is out of range (Survey TEXTFILEINVOKE).
+    let script = "\n@SYSTEM_TITLE\n\
+A = 0\nB = SAVETEXT(\"x\", -1, 1 / A)\nPRINTFORML S{B}\n\
+RESULTS '= LOADTEXT(-1, 1 / A)\nPRINTFORML L[%RESULTS%]\n\
+QUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("S0") && lines.contains("L[]"), "{lines}");
+}
+
+#[test]
+fn strfind_start_at_the_end_returns_minus_one_even_for_an_empty_word() {
+    // C# StrfindMethod returns -1 when `UFTstart >= target.Length` (Survey STRINGINVOKE, SEARCH02).
+    let script = "\n@SYSTEM_TITLE\n\
+PRINTFORML F{STRFIND(\"abc\", \"\", 3)} {STRFINDU(\"abc\", \"\", 3)} {STRFIND(\"abc\", \"\", 2)} {STRFIND(\"\", \"\")}\n\
+QUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("F-1 -1 2 -1"), "{lines}");
+}
+
+#[test]
+fn strfind_negative_start_searches_from_the_beginning_and_strcount_reads_the_pattern_first() {
+    // C# StrfindMethod maps a negative start through GetUFTIndex (-> 0); STRFINDU keeps -1.
+    // C# StrCountMethod builds the Regex from argument 1 before reading argument 0
+    // (Survey SEARCH02, STRING_METHOD_NEXT STRCOUNT).
+    let script = "\n@SYSTEM_TITLE\n\
+PRINTFORML F{STRFIND(\"AxA\", \"A\", -1)} {STRFINDU(\"AxA\", \"A\", -1)}\n\
+B = 0\nA = STRCOUNT(S(1), S(2))\nPRINTFORML C{A} {B}\n\
+QUIT\n@S(X)\n#FUNCTIONS\nB = B * 10 + X\nRETURNF X == 1 ? \"aaaa\" # \"\"\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("F0 -1"), "{lines}");
+    assert!(lines.contains("C5 21"), "{lines}");
+}
+
+#[test]
+fn varset_and_cvarset_evaluate_arguments_in_csharp_order() {
+    // C# VARSET: end, start, value; CVARSET: index, start, end, value (Survey VARCVARSET192).
+    let script = "\n@SYSTEM_TITLE\nADDVOIDCHARA\n\
+B = 0\nVARSET LOCAL:0, MARK(2), MARK(3), MARK(4)\nPRINTFORML V{B}\n\
+B = 0\nCVARSET CFLAG, MARK(1), MARK(5), MARK(0), MARK(1)\nPRINTFORML C{B}\n\
+QUIT\n@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF X\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("V432"), "{lines}");
+    assert!(lines.contains("C1015"), "{lines}");
+}
+
+#[test]
+fn getchara_ignores_the_second_argument_without_compati_sp_chara() {
+    // C# GetcharaMethod skips argument 1 entirely unless CompatiSPChara is on (Survey SPCHARAINVOKE).
+    let script = "\n@SYSTEM_TITLE\nADDVOIDCHARA\nNO:0 = 7\nPRINTFORML G{GETCHARA(7, 1 / (A - A))}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("G0"), "{lines}");
+}
+
+#[test]
+fn string_case_to_skips_the_upper_bound_when_the_lower_fails() {
+    // C# CaseExpression.GetBool(string) short-circuits with `&&` (Survey SELECT277).
+    let script = "\n@SYSTEM_TITLE\nSELECTCASE \"b\"\nCASE \"c\" TO HI()\nPRINTL BODY\nENDSELECT\nPRINTFORML H{A}\nQUIT\n\
+@HI\n#FUNCTIONS\nA = 1\nRETURNF \"z\"\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("H0") && !lines.contains("BODY"), "{lines}");
+}
+
+#[test]
+fn strlens_counts_a_non_bmp_character_as_two_replacement_bytes() {
+    // .NET Shift-JIS GetByteCount emits one '?' per UTF-16 unit (Survey FUNCTION276).
+    let script = "\n@SYSTEM_TITLE\nPRINTFORML L{STRLENS(\"😀\")} {STRLENS(\"あ\")}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("L2 2"), "{lines}");
+}
+
+#[test]
+fn strlen_instruction_measures_the_raw_argument_text() {
+    // C# STRLEN/STRLENU use STR_NULLABLE, so quotes are part of the text (Survey ARGBOUND246).
+    let script = "\n@SYSTEM_TITLE\nSTRLEN \"abc\"\nPRINTFORML L{RESULT}\nSTRLENU abc\nPRINTFORML U{RESULT}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("L5") && lines.contains("U3"), "{lines}");
+}
+
+#[test]
+fn html_tagsplit_writes_the_count_first_and_fills_the_array_from_zero() {
+    // C# HTML_TAGSPLIT sets the count and then copies into `Var.GetArray()`, ignoring the
+    // destination subscript (Survey HTMLTEXT201).
+    let script = "\n@SYSTEM_TITLE\n\
+HTML_TAGSPLIT \"a<b>c\", LOCALS:MARK(2), LOCAL:MARK(1)\n\
+PRINTFORML T{B} {LOCAL:1} [%LOCALS:0%][%LOCALS:1%][%LOCALS:2%]\nQUIT\n\
+@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF X\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("T1 3 [a][&lt;b&gt;][c]"), "{lines}");
+}
+
+#[test]
+fn spritemove_returns_zero_for_a_missing_sprite_before_reading_the_point() {
+    // C# SpriteSetPosMethod checks the sprite before ReadPoint (Survey SPRITEPOS221).
+    let script = "\n@SYSTEM_TITLE\nB = SPRITEMOVE(\"NOSPRITE\", 1 / (A - A), 0)\nC = SPRITESETPOS(\"NOSPRITE\", 0, 1 / (A - A))\nPRINTFORML M{B}{C}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("M00"), "{lines}");
+}
+
+#[test]
+fn getexplv_follows_csharp_loop_bounds() {
+    // C# getExpLv returns a negative max unchanged and overruns the table past its end
+    // (Survey LEVEL_BOUNDARY).
+    let script = "\n@SYSTEM_TITLE\nPRINTFORML L{GETEXPLV(5, -1)} {GETPALAMLV(0, 1001)}\nA = GETEXPLV(9223372036854775807, VARSIZE(\"EXPLV\"))\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("GETEXPLV past the table end");
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("L-1 0"), "{lines}");
+    assert!(err.to_string().contains("インデックスが配列の境界外です"), "{err}");
+}
+
+#[test]
+fn convert_checks_the_radix_before_reading_the_value() {
+    // C# ConvertMethod evaluates and validates the radix first (Survey COVCONVERT, CONVERT_FINAL).
+    let script = "\n@SYSTEM_TITLE\nPRINTS CONVERT(1 / (A - A), 3)\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("CONVERT radix 3");
+    assert!(err.to_string().contains("CONVERT関数の第２引数は2, 8, 10, 16のいずれかでなければなりません"), "{err}");
+}
+
+#[test]
+fn encodetouni_follows_csharp_checks() {
+    // C# EncodeToUniMethod: "" returns -1 without reading the position, bad positions throw with
+    // its "ENCOIDETOUNI" wording, and a surrogate pair yields the code point (Survey ENCODETOUNI*).
+    let script = "\n@SYSTEM_TITLE\nPRINTFORML E{ENCODETOUNI(\"\", 1 / (A - A))} {ENCODETOUNI(\"😀\", 0)}\nB = ENCODETOUNI(\"A\", 1)\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("ENCODETOUNI out of range");
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("E-1 128512"), "{lines}");
+    assert!(err.to_string().contains("ENCOIDETOUNI関数の第２引数(1)が第１引数の文字列(A)の文字数を超えています"), "{err}");
+}
+
+#[test]
+fn getnumb_rejects_an_unknown_variable_before_reading_the_key() {
+    // C# GetnumBMethod resolves the name first (Survey GETNUMBORDER01, GETNUM222).
+    let script = "\n@SYSTEM_TITLE\nLOCALS '= \"NO_SUCH_VAR\"\nA = GETNUMB(LOCALS, KEYFN())\nQUIT\n@KEYFN\n#FUNCTIONS\nPRINTL KEY_EVAL\nRETURNF \"X\"\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("GETNUMB unknown variable");
+    assert!(err.to_string().contains("GETNUMBの1番目の引数(\"NO_SUCH_VAR\")が変数名ではありません"), "{err}");
+    assert!(!printed_lines(&process).iter().any(|l| l.contains("KEY_EVAL")));
+}
+
+#[test]
+fn arraymsort_rejects_any_empty_string_key_and_applies_arrays_in_turn() {
+    // C# ArrayMultiSortMethod returns 0 on an empty string key anywhere in the array, and
+    // permutes arrays one at a time (Survey ARRAYMSORTINVOKE176, ARRAYMSORTPARTIAL177).
+    let script = "\n@SYSTEM_TITLE\n\
+LOCALS:0 '= \"c\"\nLOCALS:2 '= \"b\"\nLOCAL:0 = 30\nLOCAL:2 = 20\n\
+PRINTFORML E{ARRAYMSORT(LOCALS, LOCAL)} {LOCAL:0}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("E0 30"), "{lines}");
+}
+
+#[test]
+fn empty_input_takes_the_default_value_like_csharp() {
+    // C# EmueraConsole.doInputToEmueraProgram substitutes the default for an empty line, and an
+    // empty string echo adds no line (Survey ONEINPUTS_DEFAULT_EMPTY01, ONEINPUTS_DYNAMIC_DEFAULT01).
+    let script = "\n@SYSTEM_TITLE\nINPUTS XY\nPRINTFORML A=[%RESULTS%]\nINPUT 7\nPRINTFORML B=[{RESULT}]\nINPUTS\nPRINTFORML C=[%RESULTS%]\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    for _ in 0..3 {
+        let RunOutcome::WaitInput(_) = process.run(1_000_000).unwrap() else { panic!("expected input") };
+        process.submit_input(InputResponse::Str(String::new())).unwrap();
+    }
+    assert_eq!(process.run(1_000_000).unwrap(), RunOutcome::Quit);
+    let lines = printed_lines(&process);
+    let joined = lines.join("\n");
+    assert!(joined.contains("A=[XY]") && joined.contains("B=[7]"), "{joined}");
+    let c = lines.iter().position(|l| l == "C=[]").unwrap();
+    assert!(lines[c - 1].contains("B=[7]"), "{joined}");
+}
+
+#[test]
+fn color_fromrgb_checks_each_component_as_it_is_read() {
+    // C# ColorFromRGBMethod (Survey COLORORDER01, COLORNEGFAULT01).
+    let script = "\n@SYSTEM_TITLE\nA = COLOR_FROMRGB(256, 1 / (B - B), 0)\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("COLOR_FROMRGB");
+    assert!(err.to_string().contains("第１引数が0から255の範囲外です"), "{err}");
+}
+
+#[test]
+fn goto_to_a_missing_label_uses_the_csharp_wording() {
+    // C# GOTO_Instruction warns "指定されたラベル名…は現在の関数内に存在しません" (Survey GOTO_MISSING_LOCAL_LABEL).
+    let script = "\n@SYSTEM_TITLE\nGOTO NOWHERE\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("GOTO missing label");
+    let all = format!("{err}\n{}", printed_lines(&process).join("\n"));
+    assert!(all.contains("指定されたラベル名\"$NOWHERE\"は現在の関数内に存在しません"), "{all}");
+}
+
+#[test]
+fn erb_load_errors_stop_before_title_unless_compati_error_line() {
+    // C# ErbLoader sets noError = false for a failed `#` line, and Process.BeginTitle then
+    // refuses to start unless CompatiErrorLine is on (Survey SG_STATIC_DUPLICATE, PERSIST_LOCAL).
+    let script = "@SYSTEM_TITLE\nCALL PROBE\nPRINTL AFTER\nQUIT\n@PROBE\n#DIM STATIC STATIC BAD\nRETURN\n";
+    let (_root, game) = parity_game("", &[("erb/test.erb", script)]);
+    let load_error = game.program.load_error.clone().expect("load error recorded");
+    assert_eq!((load_error.line_no, load_error.message.as_str()), (6, "STATICキーワードが二重に指定されています"));
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    let error = process.begin_title().unwrap_err();
+    assert_eq!(error.to_string(), "ERBコードに解釈不可能な行があるためEmueraを終了します");
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("※互換性オプション「解釈不可能な行があっても実行する」により強制的に動作させることができます"), "{lines}");
+
+    let (_root, game) = parity_game("解釈不可能な行があっても実行する:YES\n", &[("erb/test.erb", script)]);
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+}
+
+#[test]
+fn split_never_evaluates_the_destination_subscript() {
+    // C# SPLIT writes the bare destination array from index 0 (Survey SPLITCOMMAND191).
+    let script = "\n@SYSTEM_TITLE\nB = 0\nSPLIT \"x,y\", \",\", LOCALS:MARK(3), LOCAL:MARK(4)\nPRINTFORML S%LOCALS:0%%LOCALS:1% {LOCAL:1} {B}\nQUIT\n@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF 1\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("Sxy 2 4"), "{lines}");
+}
+
+#[test]
+fn times_evaluates_the_destination_subscript_for_the_read_and_the_write() {
+    // C# TIMES_Instruction: GetIntValue then SetValue (Survey TIMES_DESTINATION_SIDE_EFFECT).
+    let script = "\n@SYSTEM_TITLE\nB = 0\nLOCAL:0 = 10\nLOCAL:1 = 7\nTIMES LOCAL:MARK(), 2\nPRINTFORML T{B} {LOCAL:0} {LOCAL:1}\nQUIT\n@MARK\n#FUNCTION\nB += 1\nRETURNF B - 1\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("T2 10 20"), "{lines}");
+}
+
+#[test]
+fn getlinestr_empty_and_unknown_color_names_are_errors() {
+    // C# GetLineStrMethod and the SETCOLORBYNAME argument builder (Survey HTMLBUFFER219,
+    // SETCOLORBYNAME_UNKNOWN).
+    for (script, message) in [
+        ("\n@SYSTEM_TITLE\nPRINTS GETLINESTR(\"\")\nQUIT\n", "GETLINESTR関数の引数が空文字列です"),
+        ("\n@SYSTEM_TITLE\nSETCOLORBYNAME nosuchcolor\nQUIT\n", "指定された色名\"nosuchcolor\"は無効な色名です"),
+        ("\n@SYSTEM_TITLE\nSETBGCOLORBYNAME nosuchcolor\nQUIT\n", "指定された色名\"nosuchcolor\"は無効な色名です"),
+    ] {
+        let (_root, _saves, mut process) = fixture(script, "", true);
+        let error = process.run(1_000_000).unwrap_err();
+        assert_eq!(error.to_string(), message);
+    }
+}
+
+#[test]
+fn pickupchara_matches_assi_against_the_rewritten_pick_list_like_csharp() {
+    // C# PickUpChara rewrites pickList while swapping, so ASSI (character 0) is lost when the
+    // list is 2, 0 (Survey PICKUPCHARA_NEGATIVE_SPECIAL_TARGET_CHARANUM).
+    let script = "\n@SYSTEM_TITLE\nADDVOIDCHARA\nADDVOIDCHARA\nADDVOIDCHARA\nTARGET = 2\nMASTER = 1\nASSI = 0\nPICKUPCHARA 2, 0\nPRINTFORML P{CHARANUM}|{TARGET}|{MASTER}|{ASSI}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("P2|0|-1|-1"), "{lines}");
+}
+
+#[test]
+fn continue_reports_a_failing_loop_condition_at_the_loop_line() {
+    // C# CONTINUE_Instruction throws CodeEE(tFunc.ErrMes, tFunc.Position) for the LOOP line
+    // (Survey CONTINUE_CONDITION_ERROR).
+    let script = "\n@SYSTEM_TITLE\nDO\nCONTINUE\nLOOP 1 / 0\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let error = process.run(1_000_000).unwrap_err();
+    assert_eq!(error.position().map(|p| p.line_no), Some(5), "{error:?}");
+}
+
+#[test]
+fn skipdisp_skips_print_family_lines_without_evaluating_arguments() {
+    // C# Process skips IS_PRINT lines outright while skipPrint is on (Survey DISPLAYLINES202).
+    let script = "\n@SYSTEM_TITLE\nB = 0\nSKIPDISP 1\nPRINTFORML {MARK(1)}\nCLEARLINE MARK(2)\nBAR MARK(3), 10, 10\nSKIPDISP 0\nPRINTFORML K{B}\nQUIT\n@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF X\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("K0"), "{lines}");
+}
+
+#[test]
+fn addchara_adds_each_character_before_reading_the_next_argument_and_power_writes_last() {
+    // C# ADDCHARA_Instruction (Survey ADDSPCHARA215) and ScriptProc POWER (Survey BITPOWERSWAP184).
+    let script = "\n@SYSTEM_TITLE\nC = 0\nADDCHARA PRE(1), PRE(1)\nPRINTFORML A{C}\nB = 0\nPOWER LOCAL:MARK(1), MARK(2), MARK(3)\nPRINTFORML P{B} {LOCAL:1}\nQUIT\n@PRE(X)\n#FUNCTION\nC = C * 10 + CHARANUM\nRETURNF X\n@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF X\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("A1"), "{lines}");
+    assert!(lines.contains("P231 8"), "{lines}");
+}
+
+#[test]
+fn addcopychara_copies_each_character_before_reading_the_next_argument() {
+    // C# ADDCOPYCHARA_Instruction (Survey BOUNDARY241).
+    let script = "\n@SYSTEM_TITLE\nADDVOIDCHARA\nC = 0\nADDCOPYCHARA PRE(0), PRE(0)\nPRINTFORML A{C} {CHARANUM}\nQUIT\n@PRE(X)\n#FUNCTION\nC = C * 10 + CHARANUM\nRETURNF X\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("A12 3"), "{lines}");
+}
+
+#[test]
+fn bar_count_wraps_like_the_unchecked_csharp_product() {
+    // C# CreateBar computes (int)(var * length / max) unchecked (Survey BARCONFIG194).
+    let script = "\n@SYSTEM_TITLE\nBAR 9223372036854775807, 9223372036854775807, 3\nPRINTL |\nPRINTS BARSTR(9223372036854775807, 9223372036854775807, 3)\nPRINTL |\nBAR 5, 10, 4\nPRINTL |\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("[...]|"), "{lines}");
+    assert!(lines.contains("[**..]|"), "{lines}");
+    assert!(!lines.contains("[***]"), "{lines}");
+}
+
+#[test]
+fn trycgoto_to_a_missing_constant_label_runs_the_next_line() {
+    // C# GOTO_Instruction returns when a constant label was not found at load, and only a
+    // computed label jumps to CATCH (Survey TRYCGOTOFORM01/02).
+    let script = "\n@SYSTEM_TITLE\nLOCALS = MISS\nTRYCGOTOFORM MISSING{1}\nPRINTL NEXT1\nCATCH\nPRINTL CATCH1\nENDCATCH\nTRYCGOTOFORM %LOCALS%\nPRINTL NEXT2\nCATCH\nPRINTL CATCH2\nENDCATCH\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("NEXT1") && !lines.contains("CATCH1"), "{lines}");
+    assert!(lines.contains("CATCH2") && !lines.contains("NEXT2"), "{lines}");
+}
+
+#[test]
+fn forcekana_hiragana_keeps_vu_as_katakana() {
+    // VB StrConv(Hiragana | Wide) turns ｳﾞ into ヴ, not ゔ (Survey KANALITERAL213).
+    let script = "\n@SYSTEM_TITLE\nFORCEKANA 3\nPRINTK ｳﾞｱ\nPRINTL |\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("ヴあ|"), "{lines}");
+}
+
+#[test]
+fn html_toplaintext_strips_tags_without_newlines_and_rejects_bad_entities() {
+    // C# Html2PlainText: Regex.Replace(str, "\<[^<]*\>", "") then Unescape (Survey BARHTML_GUARDS).
+    let script = "\n@SYSTEM_TITLE\nPRINTFORML [%HTML_TOPLAINTEXT(\"a<br>b&amp;c\")%]\nPRINTFORML [%HTML_TOPLAINTEXT(\"x&y\")%]\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).unwrap_err();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("[ab&amp;c]"), "{lines}");
+    assert!(err.to_string().contains("'&'に対応する';'がみつかりません"), "{err}");
+}
+
+#[test]
+fn erh_load_errors_stop_at_title_and_global_ref_conflicts_are_checked_first() {
+    // C# Process.Initialize stops after a failed ERH load, and UserDefinedVariableData.Create
+    // checks keyword conflicts before rejecting a global REF (Survey MODIFIER_CONST_REF, DEFINE_*).
+    for (erh, message) in [
+        ("#DIM REF CONST AUD = 7\n", "CONSTとREFキーワードは同時に指定できません"),
+        ("#DIM GLOBAL REF AUD\n", "REFとGLOBALキーワードは同時に指定できません"),
+        ("#DIM REF AUD\n", "この機能は現バージョンでは使えません"),
+    ] {
+        let script = "@SYSTEM_TITLE\nPRINTL AFTER\nQUIT\n";
+        let (_root, game) = parity_game("", &[("erb/test.erb", script), ("erb/probe.erh", erh)]);
+        let header_error = game.program.header_load_error.clone().expect("header load error recorded");
+        assert_eq!((header_error.line_no, header_error.message.as_str()), (1, message), "{erh}");
+        let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+        let error = process.begin_title().unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+        let lines = printed_lines(&process).join("\n");
+        assert!(lines.contains("ERHの読み込み中にエラーが発生したため処理を終了しました"), "{lines}");
+        assert!(!lines.contains("AFTER"), "{lines}");
+    }
+}
+
+#[test]
+fn nested_noskip_overwrites_the_single_saved_skip_flag_like_csharp() {
+    // C# NOSKIP saves skipPrint into one `saveSkip` field, so an inner NOSKIP (seeing false)
+    // makes the outer ENDNOSKIP leave skipping off (Survey SKIPDISP_COMMAND_NESTING_NORMAL_NESTED).
+    let script = "\n@SYSTEM_TITLE\nSKIPDISP 1\nNOSKIP\nCALL INNER\nENDNOSKIP\nPRINTFORML AFTER={ISSKIP()}\nSKIPDISP 0\nQUIT\n@INNER\nNOSKIP\nENDNOSKIP\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("AFTER=0"), "{lines}");
+}
+
+#[test]
+fn tryc_pairs_with_catch_and_an_unclosed_catch_is_reported_at_the_catch() {
+    // C# ErbLoader pops the TRYC at CATCH and pushes the CATCH, so a missing ENDCATCH is
+    // reported on the CATCH line and the TRYC still finds it (Survey CATCH_REQUIRED_MISSING_ENDCATCH).
+    let script = "\n@SYSTEM_TITLE\nPRINTL BEFORE\nTRYCCALL MISSING_INNER\nPRINTL AFTER_TRY\nCATCH\nPRINTL CATCH_BODY\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("警告Lv2:test.erb:6行目:CATCHに対応するENDCATCHが見つかりません"), "{lines}");
+    assert!(lines.contains("BEFORE\nCATCH_BODY"), "{lines}");
+}
+
+#[test]
+fn a_duplicate_define_name_stops_the_erh_load_only_at_the_next_header_line() {
+    // C# analyzeSharpDefine sets the `noError` field, which loadHeaderFile checks only when it
+    // reads the next line (Survey DEFINE_DUPLICATE_NAME).
+    let script = "@SYSTEM_TITLE\nPRINTFORML V={DDUP}\nQUIT\n";
+    let (_root, game) = parity_game("", &[("erb/test.erb", script), ("erb/a.erh", "#DEFINE DDUP 1\n#DEFINE DDUP 2\n")]);
+    assert!(game.program.header_load_error.is_none());
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("マクロ名DDUPは既にマクロ名に使用されています"), "{lines}");
+    assert!(lines.contains("V=1"), "{lines}");
+    assert!(!lines.contains("#DEFINE DDUP 2"), "ERH warnings print no raw line: {lines}");
+
+    let (_root, game) = parity_game("", &[
+        ("erb/test.erb", script),
+        ("erb/a.erh", "#DEFINE DDUP 1\n#DEFINE DDUP 2\n#DEFINE OTHER 3\n"),
+    ]);
+    assert!(game.program.header_load_error.is_some());
+}
+
+#[test]
+fn returnf_of_the_other_type_reads_as_zero_or_empty_without_load_reduction() {
+    // C# checks RETURNF's type only for arguments parsed at load; at run time the caller reads
+    // SingleTerm.Int / .Str of the other type (Survey FUNCTION_OPPOSITE_RETURN_STRING).
+    let script = "\n@SYSTEM_TITLE\nPRINTFORML I={FI()} S=[%FS()%]\nQUIT\n@FI\n#FUNCTION\nRETURNF \"wrong\"\n@FS\n#FUNCTIONS\nRETURNF 5\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("I=0 S=[]"), "{lines}");
+    assert!(!lines.contains("警告"), "{lines}");
+}
+
+#[test]
+fn a_bare_define_line_loads_without_a_warning() {
+    // C# ReadSingleIdentifier returns "" rather than null (Survey DEFINE_MISSING_IDENTIFIER).
+    let script = "@SYSTEM_TITLE\nPRINTL AFTER\nQUIT\n";
+    let (_root, game) = parity_game("", &[("erb/test.erb", script), ("erb/a.erh", "#DEFINE\n")]);
+    assert!(game.program.header_load_error.is_none(), "{:?}", game.diag.warnings());
+}
+
+#[test]
+fn varsize_with_a_negative_dimension_throws_like_the_csharp_variable_classes() {
+    // C# user-defined and character variables index `sizes[dimension]`, so -1 throws
+    // IndexOutOfRangeException; built-in arrays report the CodeEE (Survey VARSIZE_EXPR_DIM_*_NEG).
+    for (expr, expected) in [
+        ("VARSIZE(\"ZZV2\", -1)", "System.IndexOutOfRangeException:インデックスが配列の境界外です。"),
+        ("VARSIZE(\"CFLAG\", -1)", "System.IndexOutOfRangeException:インデックスが配列の境界外です。"),
+        ("VARSIZE(\"FLAG\", -1)", "配列型変数FLAGの存在しない次元の長さを取得しようとしました"),
+        ("VARSIZE(\"ZZV2\", 0x100000001)", "OK4"),
+    ] {
+        let script = format!("\n@SYSTEM_TITLE\nPRINTFORML OK{{{expr}}}\nQUIT\n");
+        let (_root, _saves, mut process) = fixture(&script, "#DIM ZZV2,3,4\n", true);
+        match process.run(1_000_000) {
+            Err(err) => assert_eq!(err.to_string(), expected, "{expr}"),
+            Ok(_) => assert!(printed_lines(&process).join("\n").contains(expected), "{expr}"),
+        }
+    }
+}
+
+#[test]
+fn spriteanimeaddframe_on_a_missing_sprite_throws_a_null_reference() {
+    // C# SpriteAnimeAddFrameMethod checks `img == null && !img.IsCreated` (Survey GRAPHICS234).
+    let script = "\n@SYSTEM_TITLE\nB=SPRITEANIMEADDFRAME(\"MISS\",0,0,0,4,3,0,0,100)\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).unwrap_err();
+    assert!(err.to_string().starts_with("System.NullReferenceException:"), "{err}");
+}
+
+#[test]
+fn adddefchara_also_adds_the_gamebase_default_character() {
+    // C# ADDDEFCHARA adds CSV character 0, then GameBase's 最初からいるキャラ when > 0
+    // (Survey ADDDEFCHARA_DEFAULTCHARACTER10).
+    let script = "@SYSTEM_TITLE\nADDDEFCHARA\nPRINTFORML N={CHARANUM} A1={NO:1} [%NAME:1%]\nQUIT\n";
+    let (_root, game) = parity_game("", &[
+        ("erb/test.erb", script),
+        ("csv/GameBase.csv", "コード,1\n最初からいるキャラ,10\n"),
+        ("csv/Chara0.csv", "番号,0\n名前,N0\n"),
+        ("csv/Chara10.csv", "番号,10\n名前,N10\n"),
+    ]);
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("N=2 A1=10 [N10]"), "{lines}");
+}
+
+#[test]
+fn a_repeated_global_keyword_is_accepted_like_csharp() {
+    // C# UserDefinedVariableData.Create has no duplicate check for GLOBAL (Survey SG_GLOBAL_DUPLICATE).
+    let script = "@SYSTEM_TITLE\nQUIT\n";
+    let (_root, game) = parity_game("", &[("erb/test.erb", script), ("erb/a.erh", "#DIM GLOBAL GLOBAL SG_NUM, 1\n")]);
+    assert!(game.program.header_load_error.is_none(), "{:?}", game.diag.warnings());
+}
+
+#[test]
+fn array_assignment_evaluates_every_value_before_the_destination_index() {
+    // C# SET_Instruction builds the value array, then VariableDest.SetValue (Survey SETTRACE01).
+    let script = "\n@SYSTEM_TITLE\nFLAG:0 = 0\nLOCAL:(IDX()) = V(2), V(6)\nPRINTFORML O={FLAG:0} {LOCAL:4} {LOCAL:5}\nQUIT\n@IDX\n#FUNCTION\nFLAG:0 = FLAG:0 * 10 + 5\nRETURNF 4\n@V(X)\n#FUNCTION\nFLAG:0 = FLAG:0 * 10 + X\nRETURNF X * 10\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("O=265 20 60"), "{lines}");
+}
+
+#[test]
+fn csvbase_accepts_indices_up_to_the_larger_of_base_and_maxbase() {
+    // C# CharacterTemplate.ArrayLength(BASE) (Survey CSVBASE_ASYM_BASE_LT_MAXBASE).
+    let script = "@SYSTEM_TITLE\nPRINTFORML V={CSVBASE(10, 100)}\nQUIT\n";
+    let (_root, game) = parity_game("", &[
+        ("erb/test.erb", script),
+        ("csv/Chara10.csv", "番号,10\n名前,A\n基礎,100,1902\n"),
+        ("csv/VariableSize.csv", "BASE,100\nMAXBASE,101\n"),
+    ]);
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("V=1902"), "{lines}");
 }

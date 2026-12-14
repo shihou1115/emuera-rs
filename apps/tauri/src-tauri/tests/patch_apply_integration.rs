@@ -587,7 +587,7 @@ fn new_static_analysis_rules_offer_safe_fixes() {
     let edits = |a: &emuera_tauri::diag_analysis::DiagnosticAnalysis| a.quick_fixes.iter()
         .filter_map(|f| f.edit.as_ref().map(|e| e.replacement.clone())).collect::<Vec<_>>();
 
-    let unclosed = at("IFに対応するENDIFがありません", 5);
+    let unclosed = at("IFに対応するENDIFが見つかりません", 5);
     assert_eq!(unclosed.category, Category::ControlFlow);
     assert_eq!(edits(&unclosed), ["ENDIF\nPRINTL after"], "inserted where the indentation ends");
 

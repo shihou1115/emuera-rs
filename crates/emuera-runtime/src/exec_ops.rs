@@ -19,7 +19,7 @@ pub(crate) fn position<'p>(env: &ExecEnv<'p>) -> Option<PositionRef<'p>> {
     let line = env.state.current_line()?;
     let program: &'p Program = env.program;
     let fl = program.labels.get(line.label.0)?;
-    let l = fl.lines.get(line.index)?;
+    let l = fl.lines().get(line.index)?;
     Some(PositionRef::new(fl.position.filename(), l.line_no))
 }
 
@@ -30,9 +30,13 @@ fn display(value: Value) -> String {
     }
 }
 
-fn text(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<String, EmueraError> {
+fn text_at<'p>(
+    env: &mut ExecEnv<'p>,
+    arg: &InstructionArg,
+    pos: Option<PositionRef<'p>>,
+) -> Result<String, EmueraError> {
     use InstructionArg::*;
-    env.with_eval_ctx(position(env), |ctx| match arg {
+    env.with_eval_ctx(pos, |ctx| match arg {
         RawStr(s) => Ok(s.to_string()),
         StrForm(form) => eval_str_form(form, ctx),
         Str(expr) | Int(expr) => Ok(display(eval_expr(expr, ctx)?)),
@@ -54,8 +58,17 @@ fn text(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<String, EmueraErr
 }
 
 pub(crate) fn ints(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<Vec<i64>, EmueraError> {
+    let pos = position(env);
+    ints_at(env, arg, pos)
+}
+
+fn ints_at<'p>(
+    env: &mut ExecEnv<'p>,
+    arg: &InstructionArg,
+    pos: Option<PositionRef<'p>>,
+) -> Result<Vec<i64>, EmueraError> {
     use InstructionArg::*;
-    env.with_eval_ctx(position(env), |ctx| match arg {
+    env.with_eval_ctx(pos, |ctx| match arg {
         Int(expr) | OptInt(Some(expr)) => Ok(vec![eval_int(expr, ctx)?]),
         IntVec(exprs) => exprs.iter().map(|e| eval_int(e, ctx)).collect(),
         Void | OptInt(None) => Ok(Vec::new()),
@@ -68,11 +81,20 @@ pub(crate) fn exec_non_flow_instruction(
     code: FunctionCode,
     arg: &InstructionArg,
 ) -> Result<StepResult, EmueraError> {
-    use FunctionCode::*;
     let pos = position(env);
+    exec_non_flow_instruction_at(env, code, arg, pos)
+}
+
+pub(crate) fn exec_non_flow_instruction_at<'p>(
+    env: &mut ExecEnv<'p>,
+    code: FunctionCode,
+    arg: &InstructionArg,
+    pos: Option<PositionRef<'p>>,
+) -> Result<StepResult, EmueraError> {
+    use FunctionCode::*;
     match code {
         LLM_CHAT | LLM_STREAM | LLM_JSON | LLM_CANCEL | LLM_MEM_ADD | LLM_MEM_SEARCH | LLM_HISTORY_ADD | LLM_HISTORY_CLEAR | LLM_HISTORY_POP | LLM_IMAGE => {
-            return exec_llm(env, code, arg);
+            return exec_llm(env, code, arg, pos);
         }
         PRINT | PRINTL | PRINTW | PRINTV | PRINTVL | PRINTVW | PRINTS | PRINTSL | PRINTSW
         | PRINTFORM | PRINTFORML | PRINTFORMW | PRINTFORMS | PRINTFORMSL | PRINTFORMSW
@@ -90,7 +112,7 @@ pub(crate) fn exec_non_flow_instruction(
                 return Ok(StepResult::Continue);
             }
             let props = code.print_props().expect("PRINT code has print_props");
-            let s = print_text(env, arg, props.dynamic_form)?;
+            let s = print_text(env, arg, props.dynamic_form, pos)?;
             env.console.emit_set_use_user_style(true);
             let s = if props.kana {
                 convert_kana(s, env.state.force_kana)
@@ -119,7 +141,7 @@ pub(crate) fn exec_non_flow_instruction(
             if env.state.skip_print() {
                 return Ok(StepResult::Continue);
             }
-            let value = print_text(env, arg, code == PRINTFORMSN)?;
+            let value = print_text(env, arg, code == PRINTFORMSN, pos)?;
             env.console.emit_set_use_user_style(true);
             env.console.emit_set_use_set_color_style(true);
             env.console.emit_print(&value);
@@ -128,22 +150,25 @@ pub(crate) fn exec_non_flow_instruction(
             return env.request_script_input(req, PendingScriptInput::Wait);
         }
         SKIPLOG => {
-            let skip = ints(env, arg)?.first().copied().unwrap_or(0) != 0;
+            let skip = ints_at(env, arg, pos)?.first().copied().unwrap_or(0) != 0;
             env.console.emit_set_messkip(skip);
         }
-        HTML_PRINT_ISLAND_CLEAR => env.console.emit_clear_html_island(),
+        HTML_PRINT_ISLAND_CLEAR => {
+            let layer = ints_at(env, arg, pos)?.first().copied();
+            env.console.emit_clear_html_island(layer);
+        }
         TOOLTIP_SETFONT => {
-            let name = text(env, arg)?;
+            let name = text_at(env, arg, pos)?;
             env.console.emit_set_tooltip_font(&name);
         }
         TOOLTIP_SETFONTSIZE => {
-            let size = ints(env, arg)?.first().copied().unwrap_or(0);
+            let size = ints_at(env, arg, pos)?.first().copied().unwrap_or(0);
             let size = i32::try_from(size).ok().filter(|size| *size > 0)
                 .ok_or_else(|| EmueraError::code("TOOLTIP_SETFONTSIZE requires a positive i32"))?;
             env.console.emit_set_tooltip_font_size(size);
         }
         TOOLTIP_CUSTOM | TOOLTIP_FORMAT | TOOLTIP_IMG => {
-            let value = ints(env, arg)?.first().copied().unwrap_or(0);
+            let value = ints_at(env, arg, pos)?.first().copied().unwrap_or(0);
             match code {
                 TOOLTIP_CUSTOM => env.console.emit_set_tooltip_custom(value != 0),
                 TOOLTIP_FORMAT => env.console.emit_set_tooltip_format(value.clamp(0, 2) as i32),
@@ -173,7 +198,7 @@ pub(crate) fn exec_non_flow_instruction(
         | PRINT_SPACE | DRAWLINE | DRAWLINEFORM | CUSTOMDRAWLINE | BAR | BARL | PRINT_ABL | PRINT_TALENT
         | PRINT_MARK | PRINT_EXP | PRINT_PALAM | PRINT_ITEM | PRINT_SHOPITEM | REUSELASTLINE => {
             if !env.state.skip_print() {
-                print_extra(env, code, arg)?;
+                print_extra(env, code, arg, pos)?;
             }
         }
         Null => {}
@@ -226,7 +251,7 @@ pub(crate) fn exec_non_flow_instruction(
                 Ok(())
             })?;
         }
-        Set | TIMES | SWAP | SETBIT | CLEARBIT | INVERTBIT | POWER => mutate(env, code, arg)?,
+        Set | TIMES | SWAP | SETBIT | CLEARBIT | INVERTBIT | POWER => mutate(env, code, arg, pos)?,
         VARSET | CVARSET | ARRAYSHIFT | ARRAYREMOVE | ARRAYSORT | ARRAYSORTLOCALE | MATCHALL | ARRAYCOPY | SPLIT
         | HTML_TAGSPLIT | ADDCHARA | ADDSPCHARA | ADDDEFCHARA | ADDVOIDCHARA | DELCHARA
         | DELALLCHARA | PICKUPCHARA | SWAPCHARA | COPYCHARA | ADDCOPYCHARA | SORTCHARA
@@ -234,17 +259,17 @@ pub(crate) fn exec_non_flow_instruction(
             return chara_ops::exec_chara_or_array_instruction(env, code, arg);
         }
         FORCEKANA => {
-            let mode = ints(env, arg)?
+            let mode = ints_at(env, arg, pos)?
                 .first()
                 .copied()
                 .ok_or_else(|| EmueraError::code("FORCEKANAの引数が不足しています"))?;
             if !(0..=3).contains(&mode) {
-                return Err(EmueraError::code("FORCEKANA requires a mode from 0 to 3"));
+                return Err(EmueraError::code("命令FORCEKANAの引数が指定可能な範囲(0～3)を超えています"));
             }
             env.state.force_kana = mode;
         }
         CLEARLINE => {
-            let count = ints(env, arg)?.first().copied().unwrap_or(1).max(0);
+            let count = ints_at(env, arg, pos)?.first().copied().unwrap_or(1).max(0);
             env.console.emit_clear_lines(count as usize);
         }
         CLEARTEXTBOX => env.console.emit_clear_text_box(),
@@ -254,21 +279,38 @@ pub(crate) fn exec_non_flow_instruction(
                     let values = env.with_eval_ctx(pos, |ctx| {
                         args.iter().map(|e| eval_int(e, ctx)).collect::<Result<Vec<_>, _>>()
                     })?;
+                    // C# ScriptProc SETCOLOR/SETBGCOLOR: the packed form is masked, the
+                    // component form is range-checked (both instructions say "SETCOLOR").
                     match values.as_slice() {
-                        [packed] if (0..=0xffffff).contains(packed) => *packed,
-                        [r, g, b] if values.iter().all(|v| (0..=255).contains(v)) => {
+                        [packed] => *packed & 0xFF_FFFF,
+                        [r, g, b] => {
+                            if *r < 0 || *g < 0 || *b < 0 {
+                                return Err(EmueraError::code("SETCOLORの引数に0未満の値が指定されました"));
+                            }
+                            if *r > 255 || *g > 255 || *b > 255 {
+                                return Err(EmueraError::code("SETCOLORの引数に255を超える値が指定されました"));
+                            }
                             (r << 16) | (g << 8) | b
                         }
                         _ => return Err(EmueraError::code("Invalid RGB color")),
                     }
                 }
                 InstructionArg::ColorByName(name) => {
+                    if name.eq_ignore_ascii_case("transparent") {
+                        return Err(EmueraError::code("無色透明(Transparent)は色として指定できません"));
+                    }
                     let expr = emuera_script::Expr::BuiltinCall {
                         id: emuera_script::BuiltinMethodId::ColorFromName,
                         args: Box::new([Some(emuera_script::Expr::Str(name.clone()))]),
                         return_type: emuera_script::ValueType::Int,
                     };
-                    env.with_eval_ctx(pos, |ctx| eval_int(&expr, ctx))?
+                    let color = env.with_eval_ctx(pos, |ctx| eval_int(&expr, ctx))?;
+                    // C# ArgumentBuilder (built when the line first runs): Color.FromName with
+                    // alpha 0 is an unknown name.
+                    if color < 0 {
+                        return Err(EmueraError::code(format!("指定された色名\"{name}\"は無効な色名です")));
+                    }
+                    color
                 }
                 _ => return Err(EmueraError::code("Expected a color")),
             };
@@ -290,11 +332,11 @@ pub(crate) fn exec_non_flow_instruction(
         }
         FONTREGULAR => env.console.emit_set_font_style(0),
         FONTSTYLE => {
-            let style = ints(env, arg)?.first().copied().unwrap_or(0) & 0xf;
+            let style = ints_at(env, arg, pos)?.first().copied().unwrap_or(0) & 0xf;
             env.console.emit_set_font_style(style);
         }
         SETFONT => {
-            let name = text(env, arg)?;
+            let name = text_at(env, arg, pos)?;
             env.console.emit_set_font((!name.is_empty()).then_some(name.as_str()));
         }
         ALIGNMENT => {
@@ -303,7 +345,7 @@ pub(crate) fn exec_non_flow_instruction(
             }
         }
         REDRAW => {
-            let redraw = ints(env, arg)?.first().copied().unwrap_or(1);
+            let redraw = ints_at(env, arg, pos)?.first().copied().unwrap_or(1);
             env.console.emit_set_redraw(redraw & 1 != 0);
         }
         TOOLTIP_SETCOLOR => {
@@ -319,7 +361,7 @@ pub(crate) fn exec_non_flow_instruction(
             }
         }
         TOOLTIP_SETDELAY | TOOLTIP_SETDURATION => {
-            let raw = ints(env, arg)?
+            let raw = ints_at(env, arg, pos)?
                 .first()
                 .copied()
                 .ok_or_else(|| EmueraError::code("TOOLTIP設定の引数が不足しています"))?;
@@ -338,16 +380,16 @@ pub(crate) fn exec_non_flow_instruction(
                 match code {
                     DEBUGCLEAR => env.console.emit_debug_clear(),
                     ASSERT => {
-                        let cond = ints(env, arg)?
+                        let cond = ints_at(env, arg, pos)?
                             .first()
                             .copied()
                             .ok_or_else(|| EmueraError::code("ASSERTの引数が不足しています"))?;
                         if cond == 0 {
-                            return Err(EmueraError::code("ASSERT failed"));
+                            return Err(EmueraError::code("ASSERT文の引数が0です"));
                         }
                     }
                     _ => {
-                        let s = text(env, arg)?;
+                        let s = text_at(env, arg, pos)?;
                         env.console.emit_debug_print(&s);
                         if matches!(code, DEBUGPRINTL | DEBUGPRINTFORML) {
                             env.console.emit_debug_new_line();
@@ -357,7 +399,7 @@ pub(crate) fn exec_non_flow_instruction(
             }
         }
         PUTFORM => {
-            let s = text(env, arg)?;
+            let s = text_at(env, arg, pos)?;
             let mut saved = env.vars.savedata_text().to_owned();
             saved.push_str(&s);
             env.vars.set_savedata_text(saved);
@@ -367,7 +409,6 @@ pub(crate) fn exec_non_flow_instruction(
                 InstructionArg::StrOptInt(soi) => (soi.text.as_ref(), soi.int.as_ref()),
                 _ => (None, None),
             };
-            let pos = position(env);
             let (name, hide_info) = env.with_eval_ctx(pos, |ctx| -> Result<_, EmueraError> {
                 let name = file.map(|e| emuera_script::eval_str(e, ctx)).transpose()?.unwrap_or_default();
                 let hide = hide_info.map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(0) != 0;
@@ -384,10 +425,15 @@ pub(crate) fn exec_non_flow_instruction(
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            env.console.emit_output_log(&path, hide_info, env.config)?;
+            if env.console.emit_output_log(&path, hide_info, env.config)? {
+                // C# EmueraConsole.OutputLog: PrintSystemLine after a successful write.
+                let shown = if name.is_empty() { "emuera.log" } else { name.as_str() };
+                env.console.emit_set_use_user_style(false);
+                env.console.emit_print_single_line(&format!("※※※ログファイルを{shown}に出力しました※※※"));
+            }
         }
         RANDOMIZE => {
-            let seed = ints(env, arg)?.first().copied().unwrap_or(0);
+            let seed = ints_at(env, arg, pos)?.first().copied().unwrap_or(0);
             *env.rng = Sfmt19937::from_seed(seed);
         }
         DUMPRAND => {
@@ -404,7 +450,7 @@ pub(crate) fn exec_non_flow_instruction(
             env.vars.set_results(now.format("%Y/%m/%d %H:%M:%S").to_string());
         }
         STRLEN | STRLENFORM | STRLENU | STRLENFORMU => {
-            let s = text(env, arg)?;
+            let s = text_at(env, arg, pos)?;
             let length = if matches!(code, STRLENU | STRLENFORMU) {
                 s.encode_utf16().count()
             } else {
@@ -425,17 +471,22 @@ pub(crate) fn exec_non_flow_instruction(
             }
         }
         ENCODETOUNI => {
-            let s = text(env, arg)?;
+            let s = text_at(env, arg, pos)?;
+            // C# checks the UTF-16 length against RESULT's size minus the length slot.
+            let utf16_len = s.encode_utf16().count();
+            let max = env.vars.int_1d(VariableCode::RESULT).len().saturating_sub(1);
+            if utf16_len > max {
+                return Err(EmueraError::code(format!(
+                    "ENCODETOUNIの引数が長すぎます（現在{utf16_len}文字。最大{max}文字まで）"
+                )));
+            }
             let mut values = vec![0];
             values.extend(s.chars().map(|c| i64::from(u32::from(c))));
             values[0] = values.len() as i64 - 1;
-            if values.len() > env.vars.int_1d(VariableCode::RESULT).len() {
-                return Err(EmueraError::code("ENCODETOUNI exceeds RESULT capacity"));
-            }
             env.vars.set_result_x(&values);
         }
         VARSIZE => {
-            let name = text(env, arg)?;
+            let name = text_at(env, arg, pos)?;
             let var = chara_ops::named_var(env, &name)?;
             let sizes = Operand::resolve(env, &var)?.lengths(env)?;
             let mut values = Vec::with_capacity(3);
@@ -473,7 +524,6 @@ pub(crate) fn exec_non_flow_instruction(
                 InstructionArg::StrOptInt(soi) => (soi.text.as_ref(), soi.int.as_ref()),
                 _ => (None, None),
             };
-            let pos = position(env);
             let (file, count) = env.with_eval_ctx(pos, |ctx| -> Result<_, EmueraError> {
                 let file = file.map(|e| emuera_script::eval_str(e, ctx)).transpose()?.unwrap_or_default();
                 let count = count.map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(1);
@@ -482,13 +532,13 @@ pub(crate) fn exec_non_flow_instruction(
             env.console.emit_sound(emuera_core::SoundCommand::PlaySound { file, count });
         }
         PLAYBGM => {
-            let file = text(env, arg)?;
+            let file = text_at(env, arg, pos)?;
             env.console.emit_sound(emuera_core::SoundCommand::PlayBgm { file });
         }
         STOPSOUND => env.console.emit_sound(emuera_core::SoundCommand::StopSound),
         STOPBGM => env.console.emit_sound(emuera_core::SoundCommand::StopBgm),
         SETSOUNDVOLUME | SETBGMVOLUME => {
-            let volume = ints(env, arg)?.first().copied().unwrap_or(100).clamp(0, 100);
+            let volume = ints_at(env, arg, pos)?.first().copied().unwrap_or(100).clamp(0, 100);
             env.console.emit_sound(if code == SETSOUNDVOLUME {
                 emuera_core::SoundCommand::SoundVolume(volume)
             } else {
@@ -496,7 +546,7 @@ pub(crate) fn exec_non_flow_instruction(
             });
         }
         BITMAP_CACHE_ENABLE => {
-            ints(env, arg)?;
+            ints_at(env, arg, pos)?;
         }
         // No network access: report "not allowed by config" (4) or "could not reach the URL" (3).
         UPDATECHECK => env.vars.set_result(if env.config.forbid_update_check { 4 } else { 3 }),
@@ -508,11 +558,16 @@ pub(crate) fn exec_non_flow_instruction(
 }
 
 
-fn print_extra(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) -> Result<(), EmueraError> {
+fn print_extra<'p>(
+    env: &mut ExecEnv<'p>,
+    code: FunctionCode,
+    arg: &InstructionArg,
+    pos: Option<PositionRef<'p>>,
+) -> Result<(), EmueraError> {
     use FunctionCode::*;
     match (code, arg) {
         (PRINTBUTTON | PRINTBUTTONC | PRINTBUTTONLC, InstructionArg::PrintButton(pb)) => {
-            let (s, value) = env.with_eval_ctx(position(env), |ctx| {
+            let (s, value) = env.with_eval_ctx(pos, |ctx| {
                 Ok::<_, EmueraError>((emuera_script::eval_str(&pb.text, ctx)?, eval_expr(&pb.val, ctx)?))
             })?;
             env.console.emit_set_use_user_style(true);
@@ -530,26 +585,26 @@ fn print_extra(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) 
             }
         }
         (HTML_PRINT | HTML_PRINT_ISLAND, InstructionArg::HtmlPrint(hp)) => {
-            let (html, no_newline) = env.with_eval_ctx(position(env), |ctx| {
-                Ok::<_, EmueraError>((emuera_script::eval_str(&hp.html, ctx)?, hp.no_newline.as_ref().map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(0) != 0))
+            let (html, second) = env.with_eval_ctx(pos, |ctx| {
+                Ok::<_, EmueraError>((emuera_script::eval_str(&hp.html, ctx)?, hp.no_newline.as_ref().map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(0)))
             })?;
             let contents = &*env.contents;
             match &mut env.console {
                 crate::console::ExecConsole::Runtime(console) if code == HTML_PRINT_ISLAND =>
-                    console.print_html_island_with_sprites(&html, no_newline, Some(&crate::console::ContentSprites(contents)))?,
+                    console.print_html_island_with_sprites(&html, second, Some(&crate::console::ContentSprites(contents)))?,
                 crate::console::ExecConsole::Query(console) if code == HTML_PRINT_ISLAND =>
-                    console.emit_print_html_island(&html, no_newline, Some(&|name| contents.sprite_base_size(name)))?,
+                    console.emit_print_html_island(&html, second, Some(&|name| contents.sprite_base_size(name)))?,
                 crate::console::ExecConsole::Runtime(console) => console.print_html_with_sprites(
-                    &html, no_newline, Some(&crate::console::ContentSprites(contents)),
+                    &html, second != 0, Some(&crate::console::ContentSprites(contents)),
                 )?,
                 crate::console::ExecConsole::Query(console) => console.emit_print_html_with_lookup(
-                    &html, no_newline, Some(&|s| contents.sprite_base_size(s)),
+                    &html, second != 0, Some(&|s| contents.sprite_base_size(s)),
                 )?,
             }
         }
         (PRINT_IMG, InstructionArg::PrintImg(pi)) if pi.srcs.len() > 1 || !pi.dims.is_empty() => {
             // EM+EE 拡張形式は HTML_PRINT の <img> タグと等価 (改行しない)。
-            let (srcs, dims) = env.with_eval_ctx(position(env), |ctx| {
+            let (srcs, dims) = env.with_eval_ctx(pos, |ctx| {
                 let srcs = pi.srcs.iter().map(|e| emuera_script::eval_str(e, ctx)).collect::<Result<Vec<_>, _>>()?;
                 let dims = pi.dims.iter().map(|e| eval_int(e, ctx)).collect::<Result<Vec<_>, _>>()?;
                 Ok::<_, EmueraError>((srcs, dims))
@@ -573,7 +628,7 @@ fn print_extra(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) 
             }
         }
         (PRINT_IMG | DRAWLINEFORM | CUSTOMDRAWLINE | REUSELASTLINE, _) => {
-            let s = text(env, arg)?;
+            let s = text_at(env, arg, pos)?;
             let contents = &*env.contents;
             match code {
                 PRINT_IMG => match &mut env.console {
@@ -596,12 +651,30 @@ fn print_extra(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) 
             env.console.emit_new_line();
         }
         (PRINT_SPACE | PRINT_RECT, _) => {
-            let params = ints(env, arg)?.into_iter().map(i32::try_from)
-                .collect::<Result<Vec<_>, _>>().map_err(|_| EmueraError::code("Shape parameter out of range"))?;
+            // C# toUInt32inArg: each argument is evaluated and checked before the next one.
+            let name = code.canonical_name();
+            let to_u32 = |value: i64, n: usize| -> Result<i32, EmueraError> {
+                if value < 0 {
+                    Err(EmueraError::code(format!("{name}の第{n}引数に負の値({value})が指定されました")))
+                } else {
+                    i32::try_from(value)
+                        .map_err(|_| EmueraError::code(format!("{name}の第{n}引数の値({value})が大きすぎます")))
+                }
+            };
+            let params = env.with_eval_ctx(pos, |ctx| match arg {
+                InstructionArg::Int(expr) | InstructionArg::OptInt(Some(expr)) => Ok(vec![to_u32(eval_int(expr, ctx)?, 1)?]),
+                InstructionArg::IntVec(exprs) => exprs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| to_u32(eval_int(e, ctx)?, i + 1))
+                    .collect(),
+                InstructionArg::Void | InstructionArg::OptInt(None) => Ok(Vec::new()),
+                _ => Err(EmueraError::code("Expected integer arguments")),
+            })?;
             env.console.emit_print_shape(if code == PRINT_SPACE { "space" } else { "rect" }, &params);
         }
         (BAR | BARL, InstructionArg::Bar(b)) => {
-            let (val, max, width) = env.with_eval_ctx(position(env), |ctx| {
+            let (val, max, width) = env.with_eval_ctx(pos, |ctx| {
                 Ok::<_, EmueraError>((eval_int(&b.val, ctx)?, eval_int(&b.max, ctx)?, eval_int(&b.width, ctx)?))
             })?;
             if max <= 0 {
@@ -613,7 +686,7 @@ fn print_extra(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) 
             if width >= 100 {
                 return Err(EmueraError::code("BARが長すぎます"));
             }
-            let filled = (i128::from(val.clamp(0, max)) * i128::from(width) / i128::from(max)) as usize;
+            let filled = emuera_script::methods::string::bar_filled_count(val, max, width);
             let s = format!("[{}{}]", env.replace.bar_char1.to_string().repeat(filled),
                 env.replace.bar_char2.to_string().repeat(width as usize - filled));
             env.console.emit_print(&s);
@@ -622,7 +695,7 @@ fn print_extra(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) 
             }
         }
         (PRINT_ABL | PRINT_TALENT | PRINT_MARK | PRINT_EXP, _) => {
-            let target = ints(env, arg)?
+            let target = ints_at(env, arg, pos)?
                 .first()
                 .copied()
                 .ok_or_else(|| EmueraError::code("キャラクタ番号が指定されていません"))?;
@@ -637,13 +710,13 @@ fn print_extra(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) 
             env.console.emit_new_line();
         }
         (PRINT_PALAM, _) => {
-            let raw = ints(env, arg)?
+            let raw = ints_at(env, arg, pos)?
                 .first()
                 .copied()
                 .ok_or_else(|| EmueraError::code("キャラクタ番号が指定されていません"))?;
             let index = usize::try_from(raw)
-                .map_err(|_| EmueraError::code("Invalid character index"))?;
-            let chara = env.vars.characters.get(index).ok_or_else(|| EmueraError::code("Invalid character index"))?;
+                .map_err(|_| EmueraError::code("存在しない登録キャラクタを参照しようとしました"))?;
+            let chara = env.vars.characters.get(index).ok_or_else(|| EmueraError::code("存在しない登録キャラクタを参照しようとしました"))?;
             let len = chara.data_integer_array[VariableCode::PALAM.slot_index()].len();
             let mut count = 0i32;
             for i in 0..len.min(100) {
@@ -686,14 +759,16 @@ fn print_extra(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) 
     Ok(())
 }
 
-fn exec_llm(
-    env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg,
+fn exec_llm<'p>(
+    env: &mut ExecEnv<'p>,
+    code: FunctionCode,
+    arg: &InstructionArg,
+    pos: Option<PositionRef<'p>>,
 ) -> Result<StepResult, EmueraError> {
     use emuera_script::eval_str;
     if env.in_method {
         return Err(EmueraError::code("LLM instructions cannot run inside #FUNCTION"));
     }
-    let pos = position(env);
     let mut history = None;
     let kind = match (code, arg) {
         (FunctionCode::LLM_CANCEL, InstructionArg::Void) => {
@@ -821,9 +896,13 @@ fn exec_llm(
     Ok(StepResult::AwaitAsync(AsyncLlmRequest { request_id, kind, history }))
 }
 
-fn mutate(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) -> Result<(), EmueraError> {
+fn mutate<'p>(
+    env: &mut ExecEnv<'p>,
+    code: FunctionCode,
+    arg: &InstructionArg,
+    pos: Option<PositionRef<'p>>,
+) -> Result<(), EmueraError> {
     use InstructionArg::*;
-    let pos = position(env);
     match arg {
         Set(set) if !set.is_array_set && (set.raw_str.is_some() || set.rhs.len() <= 1) => {
             // 高速経路 (C# SET_Instruction と同じ順序): 右辺を評価してから左辺の添字を評価して代入する。
@@ -832,6 +911,26 @@ fn mutate(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) -> Re
             let (lhs, op, rhs, raw_str) = (&set.lhs, set.op, &set.rhs, &set.raw_str);
             env.with_eval_ctx(pos, |ctx| {
                 use emuera_script::var_eval::{get_var_value, set_var_int, set_var_str};
+                // C# SpSetArgument.AddConst (`++X`, `--X`, `X += c`, `X -= c`) adds through
+                // PlusValue, evaluating the destination's indices once; other compound
+                // assignments read and then write the variable, evaluating them twice.
+                let add_const = matches!(op, OperatorCode::Increment | OperatorCode::Decrement)
+                    || (matches!(op, OperatorCode::Plus | OperatorCode::Minus)
+                        && lhs.value_type == emuera_script::ValueType::Int
+                        && matches!(rhs.first(), Some(emuera_script::Expr::Int(_))));
+                let pinned;
+                let lhs = if add_const && lhs.args.iter().any(|a| !a.is_const_literal()) {
+                    let mut v = lhs.clone();
+                    for a in v.args.iter_mut() {
+                        if !a.is_const_literal() {
+                            *a = literal(eval_expr(a, ctx)?);
+                        }
+                    }
+                    pinned = v;
+                    &pinned
+                } else {
+                    lhs
+                };
                 let value = if let Some(form) = raw_str {
                     Value::Str(eval_str_form(form, ctx)?)
                 } else if matches!(op, OperatorCode::Assignment | OperatorCode::AssignmentStr) {
@@ -841,9 +940,18 @@ fn mutate(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) -> Re
                     let n = get_var_value(lhs, ctx)?.as_int()?;
                     Value::Int(if op == OperatorCode::Increment { n.wrapping_add(1) } else { n.wrapping_sub(1) })
                 } else {
-                    let previous = get_var_value(lhs, ctx)?;
                     let expr = rhs.first().ok_or_else(|| EmueraError::code("Missing assignment value"))?;
-                    let value = eval_expr(expr, ctx)?;
+                    // `X /= e` / `X %= e` evaluate `e` (and reject zero) before reading X.
+                    let (previous, value) = if matches!(op, OperatorCode::Div | OperatorCode::Mod) {
+                        let value = eval_expr(expr, ctx)?;
+                        if value.as_int().ok() == Some(0) {
+                            return Err(EmueraError::code("0による除算が行なわれました"));
+                        }
+                        (get_var_value(lhs, ctx)?, value)
+                    } else {
+                        let previous = get_var_value(lhs, ctx)?;
+                        (previous, eval_expr(expr, ctx)?)
+                    };
                     let combined = emuera_script::make_binary_expr(op, literal(previous), literal(value))?;
                     eval_expr(&combined, ctx)?
                 };
@@ -856,14 +964,22 @@ fn mutate(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) -> Re
         }
         Set(set) => {
             let (lhs, op, rhs, raw_str, is_array_set) = (&set.lhs, set.op, &set.rhs, &set.raw_str, set.is_array_set);
-            let dst = Operand::resolve(env, lhs)?;
+            let plain = matches!(op, OperatorCode::Assignment | OperatorCode::AssignmentStr);
+            // C# SET_Instruction evaluates every value of `X:i = a, b` before it resolves the
+            // destination (VariableDest.SetValue(values)).
+            let values_first = is_array_set || (plain && rhs.len() > 1);
+            let early_dst = if values_first { None } else { Some(Operand::resolve(env, lhs)?) };
             let values = env.with_eval_ctx(pos, |ctx| {
                 if let Some(form) = raw_str {
                     return Ok(vec![Value::Str(eval_str_form(form, ctx)?)]);
                 }
                 rhs.iter().map(|expr| eval_expr(expr, ctx)).collect::<Result<Vec<_>, _>>()
             })?;
-            if is_array_set || matches!(op, OperatorCode::Assignment | OperatorCode::AssignmentStr) {
+            let dst = match early_dst {
+                Some(dst) => dst,
+                None => Operand::resolve(env, lhs)?,
+            };
+            if is_array_set || plain {
                 if values.len() <= 1 && !is_array_set {
                     let value = values.into_iter().next().ok_or_else(|| EmueraError::code("Missing assignment value"))?;
                     dst.write(env, value)?;
@@ -880,20 +996,21 @@ fn mutate(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) -> Re
                     let lhs = literal(previous);
                     let rhs = literal(value);
                     let expr = emuera_script::make_binary_expr(op, lhs, rhs)?;
-                    env.with_eval_ctx(position(env), |ctx| eval_expr(&expr, ctx))?
+                    env.with_eval_ctx(pos, |ctx| eval_expr(&expr, ctx))?
                 };
                 dst.write(env, next)?;
             }
         }
         Times(t) => {
-            let dst = Operand::resolve(env, &t.var)?;
-            let n = dst.read(env)?.as_int()?;
+            // C# TIMES_Instruction reads with GetIntValue and writes with SetValue, so the
+            // destination's subscripts are evaluated once for each access.
+            let n = Operand::resolve(env, &t.var)?.read(env)?.as_int()?;
             let next = if env.config.times_not_rigorous_calculation {
-                ((n as f64) * t.coeff) as i64
+                dotnet_f64_to_i64((n as f64) * t.coeff)
             } else {
                 times_decimal(n, t.coeff)
             };
-            dst.write(env, Value::Int(next))?;
+            Operand::resolve(env, &t.var)?.write(env, Value::Int(next))?;
         }
         Swap(sw) => {
             let a = Operand::resolve(env, &sw.lhs)?;
@@ -906,30 +1023,33 @@ fn mutate(env: &mut ExecEnv<'_>, code: FunctionCode, arg: &InstructionArg) -> Re
             b.write(env, x)?;
         }
         BitOp(bo) => {
-            let dst = Operand::resolve(env, &bo.var)?;
-            let mut value = dst.read(env)?.as_int()?;
-            let bits = env.with_eval_ctx(pos, |ctx| bo.bits.iter().map(|e| eval_int(e, ctx)).collect::<Result<Vec<_>, _>>())?;
-            for bit in bits {
-                if !(0..64).contains(&bit) {
-                    return Err(EmueraError::code("Bit index must be in 0..64"));
+            // C# SETBIT_Instruction: for each bit argument, evaluate it, check the range, then
+            // read and write the variable (its indices are evaluated by each access).
+            env.with_eval_ctx(pos, |ctx| {
+                use emuera_script::var_eval::{get_var_value, set_var_int};
+                for e in bo.bits.iter() {
+                    let bit = eval_int(e, ctx)?;
+                    if !(0..64).contains(&bit) {
+                        return Err(EmueraError::code("第2引数がビットのレンジ(0から63)を超えています"));
+                    }
+                    let mut value = get_var_value(&bo.var, ctx)?.as_int()?;
+                    let mask = 1_i64 << bit;
+                    match code {
+                        FunctionCode::SETBIT => value |= mask,
+                        FunctionCode::CLEARBIT => value &= !mask,
+                        _ => value ^= mask,
+                    }
+                    set_var_int(&bo.var, value, ctx)?;
                 }
-                let mask = 1_i64 << bit;
-                match code {
-                    FunctionCode::SETBIT => value |= mask,
-                    FunctionCode::CLEARBIT => value &= !mask,
-                    _ => value ^= mask,
-                }
-            }
-            dst.write(env, Value::Int(value))?;
+                Ok::<_, EmueraError>(())
+            })?;
         }
         Power(p) => {
-            let dst = Operand::resolve(env, &p.dst)?;
+            // C# ScriptProc POWER: X, Y, the range checks, then VariableDest.SetValue (which
+            // evaluates the destination's subscripts last).
             let (base, exp) = env.with_eval_ctx(pos, |ctx| Ok::<_, EmueraError>((eval_int(&p.base, ctx)?, eval_int(&p.exp, ctx)?)))?;
-            let value = (base as f64).powf(exp as f64);
-            if !(-9223372036854775808.0..9223372036854775808.0).contains(&value) {
-                return Err(EmueraError::code("POWER result out of range"));
-            }
-            dst.write(env, Value::Int(value as i64))?;
+            let value = emuera_script::methods::math::checked_f64_to_i64((base as f64).powf(exp as f64), "累乗")?;
+            Operand::resolve(env, &p.dst)?.write(env, Value::Int(value))?;
         }
         _ => return Err(EmueraError::code("Invalid mutation arguments")),
     }
@@ -950,7 +1070,9 @@ fn convert_kana(text: Cow<'_, str>, mode: i64) -> Cow<'_, str> {
             '\u{3041}'..='\u{3096}' | '\u{309D}'..='\u{309E}' => char::from_u32(ch as u32 + 0x60).unwrap_or(ch),
             _ => ch,
         }).collect()),
+        // VB StrConv(Hiragana) (LCMapString) leaves ヴ as katakana (Survey KANALITERAL213).
         2 | 3 => Cow::Owned(text.chars().map(|ch| match ch {
+            '\u{30F4}' => ch,
             '\u{30A1}'..='\u{30F6}' | '\u{30FD}'..='\u{30FE}' => char::from_u32(ch as u32 - 0x60).unwrap_or(ch),
             _ => ch,
         }).collect()),
@@ -958,19 +1080,20 @@ fn convert_kana(text: Cow<'_, str>, mode: i64) -> Cow<'_, str> {
     }
 }
 
-fn print_text<'a>(
-    env: &mut ExecEnv<'_>,
+fn print_text<'a, 'p>(
+    env: &mut ExecEnv<'p>,
     arg: &'a InstructionArg,
     dynamic_form: bool,
+    pos: Option<PositionRef<'p>>,
 ) -> Result<Cow<'a, str>, EmueraError> {
     if !dynamic_form {
         return match arg {
             InstructionArg::RawStr(s) | InstructionArg::Str(Expr::Str(s)) => Ok(Cow::Borrowed(s)),
-            _ => text(env, arg).map(Cow::Owned),
+            _ => text_at(env, arg, pos).map(Cow::Owned),
         };
     }
-    let source = text(env, arg)?;
-    env.with_eval_ctx(position(env), |ctx| {
+    let source = text_at(env, arg, pos)?;
+    env.with_eval_ctx(pos, |ctx| {
         let mut escaped = String::new();
         let mut chars = source.chars().peekable();
         while let Some(ch) = chars.next() {
@@ -994,8 +1117,18 @@ fn print_text<'a>(
     })
 }
 
+/// C# `unchecked((Int64)double)` on x64 (cvttsd2si): NaN and values outside the Int64 range
+/// give Int64.MinValue instead of saturating like Rust's `as`.
+fn dotnet_f64_to_i64(d: f64) -> i64 {
+    if d.is_nan() || d >= 9_223_372_036_854_775_808.0 || d < -9_223_372_036_854_775_808.0 {
+        i64::MIN
+    } else {
+        d as i64
+    }
+}
+
 fn times_decimal(n: i64, coeff: f64) -> i64 {
-    let fallback = || ((n as f64) * coeff) as i64;
+    let fallback = || dotnet_f64_to_i64((n as f64) * coeff);
     if !coeff.is_finite() {
         return fallback();
     }
@@ -1121,7 +1254,7 @@ mod tests {
         assert_eq!(*env.next_request_id, 42);
         assert!(env.state.pending_input_kind.is_none());
 
-        env.state.noskip_depth = 1;
+        env.state.skip_disp = false;
         let result = exec_non_flow_instruction(&mut env, FunctionCode::PRINTW, &arg).unwrap();
         assert_eq!(result, StepResult::WaitInput(crate::console::InputRequest::new(42, InputType::EnterKey)));
         assert!(matches!(env.state.pending_input_kind, Some(PendingScriptInput::Wait)));
@@ -1131,6 +1264,10 @@ mod tests {
 
     #[test]
     fn times_decimal_matches_csharp_exact_multiplication() {
+        // Survey TIMES_INT64_MAX_X2_MODE_*: the overflow falls back to (Int64)(double).
+        assert_eq!(times_decimal(i64::MAX, 2.0), i64::MIN);
+        assert_eq!(dotnet_f64_to_i64((i64::MAX as f64) * 2.0), i64::MIN);
+        assert_eq!(dotnet_f64_to_i64(-1.5), -1);
         assert_eq!(times_decimal(100, 0.29), 29);
         assert_eq!(times_decimal(-100, 0.29), -29);
         assert_eq!(times_decimal(100, -0.29), -29);

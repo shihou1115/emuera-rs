@@ -1,0 +1,12 @@
+{
+  "name": "eraFL 0.4900・スロット5から休憩を繰り返す",
+  "auto_wait": true,
+  "counter": "(\\d+)期目",
+  "startup": [
+    {"label": "続きから", "wait": "IntValue", "expect": "続きから", "input": "1"},
+    {"label": "領地をロード", "wait": "StrValue", "expect": "名もなき領地", "input": "5"}
+  ],
+  "cycle": [
+    {"label": "休憩", "wait": "IntValue", "expect": "休憩", "input": "81"}
+  ]
+}

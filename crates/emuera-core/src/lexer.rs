@@ -623,9 +623,8 @@ impl LexicalAnalyzer {
         {
             return Ok(false);
         }
-        let Ok(significand) = Self::read_digits(st, from_base) else {
-            return Ok(false);
-        };
+        // C# NumericCheck lets readDigits' CodeEE (overflow, bad binary digit) escape.
+        let significand = Self::read_digits(st, from_base)?;
         if matches!(st.current(), 'p' | 'P') {
             exp_base = 2;
         } else if matches!(st.current(), 'e' | 'E') {
@@ -636,9 +635,7 @@ impl LexicalAnalyzer {
             if st.eos() || !st.current().is_ascii_digit() {
                 return Ok(false);
             }
-            let Ok(exp_val) = Self::read_digits(st, from_base) else {
-                return Ok(false);
-            };
+            let exp_val = Self::read_digits(st, from_base)?;
             exponent = exp_val as i32;
         }
         let st_end_pos = st.position();
@@ -1638,9 +1635,14 @@ mod tests {
         );
 
         // v24: non-numeric inputs return Ok(false) rather than Err
-        for invalid in &["", "abc", "-", "0x", "0b102", "12e"] {
+        for invalid in &["", "abc", "0x", "12e"] {
             let mut s = StringStream::new(invalid);
             assert!(!LexicalAnalyzer::numeric_check(&mut s).unwrap());
+        }
+        // C# readDigits throws inside NumericCheck (Survey NUMOVER06_ISNUMERIC_I64_OVERFLOW).
+        for fault in &["-", "0b102", "9223372036854775808"] {
+            let mut s = StringStream::new(fault);
+            assert!(LexicalAnalyzer::numeric_check(&mut s).is_err(), "{fault}");
         }
         let mut valid = StringStream::new("0x1A");
         assert!(LexicalAnalyzer::numeric_check(&mut valid).unwrap());

@@ -7,7 +7,7 @@ use crate::var_code::{
 use emuera_core::stream::skip_line_white_space;
 use emuera_core::{
     Config, DiagnosticSink, EmueraError, EraStreamReader, LexOptions, LexicalAnalyzer,
-    ScriptPosition, StringStream, WarningLevel, discover_files,
+    RenameMap, ScriptPosition, StringStream, WarningLevel, discover_files,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -488,6 +488,15 @@ impl ConstantData {
         config: &Config,
         diag: &mut DiagnosticSink,
     ) -> Result<Self, EmueraError> {
+        Self::load_data_with_rename(csv_dir, config, None, diag)
+    }
+
+    pub fn load_data_with_rename(
+        csv_dir: &Path,
+        config: &Config,
+        rename: Option<&RenameMap>,
+        diag: &mut DiagnosticSink,
+    ) -> Result<Self, EmueraError> {
         let mut data = Self::new();
         data.load_variable_size_data(&emuera_core::ci_join(csv_dir, "VariableSize.CSV"), config, diag)?;
 
@@ -566,7 +575,7 @@ impl ConstantData {
             }
         }
 
-        data.load_character_data(csv_dir, config, diag)?;
+        data.load_character_data(csv_dir, config, rename, diag)?;
         data.load_var_ext(csv_dir, config, diag)?;
 
         for tmpl in &data.character_templates {
@@ -651,6 +660,18 @@ impl ConstantData {
 
     pub fn is_erd_defined(&self, var_name: &str, key: &str) -> bool {
         (1..=3).any(|dim| self.erd_keyword_to_int(var_name, dim, key).is_some())
+    }
+
+    /// Some CHARADATA scripts count the character selector as the first
+    /// subscript and supply only @2 for the first data axis. Keep explicit
+    /// GETNUM/ERDNAME dimensions and existing @1 tables authoritative.
+    pub fn erd_chara_first_axis(&self, var_name: &str) -> u8 {
+        let mut key = (normalize_erd(var_name, self.erd.ic_variable), 1);
+        if self.erd.dims.contains_key(&key) {
+            return 1;
+        }
+        key.1 = 2;
+        if self.erd.dims.contains_key(&key) { 2 } else { 1 }
     }
 
     pub fn erd_keyword_to_int(&self, var_name: &str, dim: u8, key: &str) -> Option<i64> {
@@ -1317,6 +1338,7 @@ impl ConstantData {
         &mut self,
         csv_dir: &Path,
         config: &Config,
+        rename: Option<&RenameMap>,
         diag: &mut DiagnosticSink,
     ) -> Result<(), EmueraError> {
         if !csv_dir.is_dir() {
@@ -1329,8 +1351,25 @@ impl ConstantData {
             config.search_subdirectory,
             config.sort_with_filename,
         )?;
-        for (rel_name, full_path) in csv_paths {
-            self.load_character_data_file(&full_path, &rel_name, config, diag)?;
+        // Opening and decoding the files takes most of the time on variants with thousands of
+        // them (eraMegaten: 2298): do that on worker threads and parse them here in file order.
+        let lang = config.use_language;
+        let use_rename = rename.is_some_and(|map| !map.is_empty());
+        let mut first_err = None;
+        emuera_core::parallel::for_each_ordered(
+            &csv_paths,
+            |(rel_name, full_path)| EraStreamReader::open(full_path, Some(rel_name), lang, use_rename),
+            |index, reader| {
+                if first_err.is_none()
+                    && let Err(e) = reader
+                        .and_then(|reader| self.load_character_data_file(reader, &csv_paths[index].0, config, rename, diag))
+                {
+                    first_err = Some(e);
+                }
+            },
+        );
+        if let Some(e) = first_err {
+            return Err(e);
         }
 
         if config.compati_callname {
@@ -1379,19 +1418,19 @@ impl ConstantData {
 
     fn load_character_data_file(
         &mut self,
-        csv_path: &Path,
+        mut reader: EraStreamReader,
         csv_name: &str,
         config: &Config,
+        rename: Option<&RenameMap>,
         diag: &mut DiagnosticSink,
     ) -> Result<(), EmueraError> {
-        let mut reader = EraStreamReader::open(csv_path, Some(csv_name), config.use_language, false)?;
         let lex_opts = LexOptions {
             system_allow_full_space: config.system_allow_full_space,
             ..LexOptions::default()
         };
         let mut tmpl: Option<CharacterTemplateBuilder> = None;
 
-        while let Some((line_no, raw_line)) = reader.read_enabled_line_numbered(false, None, &lex_opts)? {
+        while let Some((line_no, raw_line)) = reader.read_enabled_line_numbered(false, rename, &lex_opts)? {
             let line = skip_line_white_space(&raw_line, &lex_opts);
             let mut parts = line.split(',');
             let t0 = parts.next().unwrap_or("");
@@ -1956,8 +1995,21 @@ fn read_indexed_names(
 }
 
 fn try_csv_int64(raw: &str) -> Option<i64> {
-    if raw.is_empty() {
+    // Plain decimal digits (nearly every CSV value) parse directly; a radix prefix or an exponent
+    // goes through the lexer. Like the lexer, anything after the number is ignored.
+    let (sign, unsigned) = match raw.as_bytes().first()? {
+        b'-' => (-1i64, &raw[1..]),
+        b'+' => (1, &raw[1..]),
+        _ => (1, raw),
+    };
+    let digits = unsigned.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
         return None;
+    }
+    let next = unsigned.as_bytes().get(digits);
+    let radix_prefix = digits == 1 && unsigned.starts_with('0') && matches!(next, Some(b'x' | b'X' | b'b' | b'B'));
+    if !radix_prefix && !matches!(next, Some(b'e' | b'E' | b'p' | b'P')) {
+        return unsigned[..digits].parse::<i64>().ok().map(|v| v.wrapping_mul(sign));
     }
     let mut st = StringStream::new(raw);
     let mut sign = 1i64;
@@ -1979,6 +2031,31 @@ fn try_csv_int64(raw: &str) -> Option<i64> {
 #[cfg(test)]
 mod var_ext_tests {
     use super::*;
+
+    #[test]
+    fn csv_integers_parse_like_the_lexer() {
+        fn by_lexer(raw: &str) -> Option<i64> {
+            let mut st = StringStream::new(raw);
+            let mut sign = 1i64;
+            if st.current() == '+' {
+                st.shift_next();
+            } else if st.current() == '-' {
+                sign = -1;
+                st.shift_next();
+            }
+            if !st.current().is_ascii_digit() {
+                return None;
+            }
+            LexicalAnalyzer::read_int64(&mut st, false).ok().map(|v| v.wrapping_mul(sign))
+        }
+        for raw in [
+            "", "+", "-", "0", "7", "-12", "+34", "0012", "12abc", "5 ", "12 34", "1e3", "2E2", "3p2", "5e",
+            "0x1F", "-0x10", "0b101", "0b102", "00x5", "0e5", "9223372036854775807", "9223372036854775808",
+            "-9223372036854775808", "99999999999999999999", "１２", "12３", "x12", " 12", "-+1", "1.5",
+        ] {
+            assert_eq!(try_csv_int64(raw), by_lexer(raw), "{raw:?}");
+        }
+    }
 
     #[test]
     fn loads_optional_sorted_varext_files() {
@@ -2014,6 +2091,33 @@ mod var_ext_tests {
         assert!(cfg.is_global_dt("DT_TEST") && cfg.is_save_dt("slot") && cfg.is_static_dt("cache"));
         assert_eq!(diagnostics.warnings().len(), 1);
         assert!(diagnostics.warnings()[0].message.contains("UNKNOWN"));
+    }
+
+    #[test]
+    fn loads_character_csv_with_optional_rename_expansion() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("chara-rename-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("ABL.CSV"), "0,スキル1\n").unwrap();
+        std::fs::write(root.join("_Rename.csv"), "401,スキル:ディア\n").unwrap();
+        std::fs::write(
+            root.join("Chara0.csv"),
+            "番号,0\n名前,ピクシー\n能力,0,[[スキル:ディア]]\n",
+        )
+        .unwrap();
+
+        let config = Config::default();
+        let mut diag = DiagnosticSink::default();
+        let rename = RenameMap::load_from_file(&root.join("_Rename.csv"), config.use_language).unwrap();
+
+        let without_rename = ConstantData::load_data(&root, &config, &mut diag).unwrap();
+        assert_eq!(without_rename.character_templates[0].abl.get(&0), Some(&1));
+
+        let with_rename = ConstantData::load_data_with_rename(&root, &config, Some(&rename), &mut diag).unwrap();
+        assert_eq!(with_rename.character_templates[0].abl.get(&0), Some(&401));
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

@@ -82,9 +82,7 @@ pub fn save_global(
         w.int64(gb.unique_code);
         w.int64(gb.version);
         w.string("");
-        for (key, v) in collect_vars(vars, true) {
-            w.with_key(&key, &v);
-        }
+        write_vars_binary(&mut w, vars, true);
         w.u8(T_EOF);
         write_em_section(&mut w, &constant.var_ext, &vars.em_ext, true)?;
         w.finish(config)?

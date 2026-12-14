@@ -10,15 +10,15 @@ pub(crate) fn step_env(env: &mut ExecEnv<'_>) -> Result<StepResult, EmueraError>
     if env.state.current_frame().is_none() {
         return Ok(StepResult::Continue);
     }
-    let line_id = match env.state.current_line() {
-        Some(l) if l.index < program.get_label(l.label).lines.len() => l,
-        _ => {
-            function_end(env);
-            return Ok(StepResult::Continue);
-        }
+    let Some(line_id) = env.state.current_line() else {
+        function_end(env);
+        return Ok(StepResult::Continue);
     };
     let fl = program.get_label(line_id.label);
-    let line = &fl.lines[line_id.index];
+    let Some(line) = fl.lines().get(line_id.index) else {
+        function_end(env);
+        return Ok(StepResult::Continue);
+    };
     // 性能: 位置と関数名は複製せず参照で渡す (毎ステップの確保を避ける)。
     let pos = PositionRef::new(fl.position.filename(), line.line_no);
     if let Some(frame) = env.state.current_frame() {
@@ -33,10 +33,16 @@ pub(crate) fn step_env(env: &mut ExecEnv<'_>) -> Result<StepResult, EmueraError>
         } else {
             inv.message.to_string()
         })),
-        LineKind::Instruction(node) => match instruction_arg(env, fl, node, pos) {
-            Ok(arg) => exec_instruction(env, line_id, node, arg, pos),
-            Err(e) => Err(e),
-        },
+        LineKind::Instruction(node) => {
+            if !node.is_error && node.code.is_debug() && !env.debug_mode {
+                shift(env)
+            } else {
+                match instruction_arg(env, fl, node, pos) {
+                    Ok(arg) => exec_instruction(env, line_id, node, arg, pos),
+                    Err(e) => Err(e),
+                }
+            }
+        }
     };
     result.map_err(|e| attach_pos(e, Some(pos)))
 }
@@ -58,7 +64,7 @@ pub(super) fn instruction_arg<'n>(
     let debug_mode = env.debug_mode;
     node.arg.get_or_try_init(|| {
         env.with_eval_ctx(Some(pos), |ctx| {
-            build_instruction_arg(node.code, node.raw_arg(&fl.raw_arg_buf), ctx, debug_mode)
+            build_instruction_arg(node.code, node.raw_arg(fl.raw_arg_buf()), ctx, debug_mode)
         })
     })
 }
@@ -132,12 +138,12 @@ pub(super) fn do_return(env: &mut ExecEnv<'_>, ret: i64) {
     }
 }
 
-pub(super) fn exec_instruction(
-    env: &mut ExecEnv<'_>,
+pub(super) fn exec_instruction<'p>(
+    env: &mut ExecEnv<'p>,
     line_id: LineId,
     node: &InstructionNode,
     arg: &InstructionArg,
-    pos: PositionRef<'_>,
+    pos: PositionRef<'p>,
 ) -> Result<StepResult, EmueraError> {
     use FunctionCode as C;
     if node.is_error {
@@ -156,9 +162,14 @@ pub(super) fn exec_instruction(
     }
     if env.in_method && !code.is_method_safe() {
         return Err(EmueraError::code(format!(
-            "#FUNCTION指定された関数の中で命令{}は使用できません",
+            "{}命令は#FUNCTION中で使うことはできません",
             code.canonical_name()
         )));
+    }
+    // C# Process.runScriptProc: `if (skipPrint && func.Function.IsPrint())` skips the line
+    // without building or evaluating its argument.
+    if env.state.skip_print() && code.is_skipped_while_skipping_print() {
+        return shift(env);
     }
     let label = line_id.label;
     let idx = line_id.index;
@@ -190,7 +201,7 @@ pub(super) fn exec_instruction(
             if ev_int(env, pos, e)? != 0 {
                 return shift(env);
             }
-            let len = env.program.get_label(label).lines.len();
+            let len = env.program.get_label(label).lines().len();
             match node.jump_to_line() {
                 Some(target) if target < len => env.state.jump_to(LineId {
                     label,
@@ -304,7 +315,13 @@ pub(super) fn exec_instruction(
                 .method_return_type
                 .unwrap_or(ValueType::Int);
             let value = match arg {
-                InstructionArg::ReturnF(Some(e)) => coerce_value(ev_val(env, pos, e)?, ty)?,
+                // C# hands the SingleTerm back as is; the caller reads `Int`/`Str` of the other
+                // type as 0 / null.
+                InstructionArg::ReturnF(Some(e)) => match (ev_val(env, pos, e)?, ty) {
+                    (Value::Str(_), ValueType::Int) => Value::Int(0),
+                    (Value::Int(_), ValueType::Str) => Value::Str(String::new()),
+                    (v, _) => v,
+                },
                 _ => default_value(ty),
             };
             env.state.return_f(value);
@@ -553,7 +570,6 @@ pub(super) fn exec_instruction(
             env.state.clear_function_list();
             env.state.set_current_line(None);
             env.state.skip_disp = false;
-            env.state.noskip_depth = 0;
             env.state.calltrain_active = false;
             env.state.calltrain_count = 0;
             env.state.calltrain_index = 0;
@@ -657,12 +673,17 @@ pub(super) fn exec_instruction(
             if node.jump_to_end().is_none() {
                 return Err(EmueraError::code("対応するENDNOSKIPのないNOSKIPです"));
             }
-            env.state.noskip_depth += 1;
+            // C# NOSKIP: saveSkip = skipPrint; skipPrint = false.
+            env.state.save_skip = env.state.skip_disp;
+            env.state.skip_disp = false;
             env.console.emit_set_is_skip(env.state.skip_print());
             shift(env)
         }
         C::ENDNOSKIP => {
-            env.state.noskip_depth = env.state.noskip_depth.saturating_sub(1);
+            // C# ENDNOSKIP: if (saveSkip) skipPrint = true.
+            if env.state.save_skip {
+                env.state.skip_disp = true;
+            }
             env.console.emit_set_is_skip(env.state.skip_print());
             shift(env)
         }
@@ -761,7 +782,7 @@ pub(super) fn exec_instruction(
         // ---------------- everything else ----------------
         _ => {
             let _ = idx;
-            match exec_ops::exec_non_flow_instruction(env, code, arg)? {
+            match exec_ops::exec_non_flow_instruction_at(env, code, arg, Some(pos))? {
                 StepResult::Continue => shift(env),
                 StepResult::WaitInput(req) => Ok(StepResult::WaitInput(req)),
                 StepResult::Await { ms } => {

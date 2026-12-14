@@ -123,7 +123,8 @@ input[type=color] { width: 44px; height: 28px; padding: 2px; border: 1px solid v
 .cbg-fg { z-index: 2; }
 /* EM+EE: SETBGIMAGE layers sit behind everything; HTML_PRINT_ISLAND floats above the log, unscrolled. */
 .bg-images { position: absolute; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
-.html-island { position: absolute; top: 0; left: 0; right: 0; z-index: 3; font-family: var(--font-family); font-size: var(--font-size); line-height: var(--line-height); }
+.html-island { position: absolute; top: 0; left: 0; right: 0; z-index: 3; font-family: var(--font-family); font-size: var(--font-size); line-height: var(--line-height); pointer-events: none; }
+.html-island .btn, .html-island .seg, .html-island .em-div-box { pointer-events: auto; }
 .em-div .line { white-space: pre; }
 /* EM+EE MOVETEXTBOX: the input box floats over the game area (bottom-left origin). */
 #input.moved { position: fixed; z-index: 6; margin-bottom: calc(var(--inputbar-h, 52px)); }

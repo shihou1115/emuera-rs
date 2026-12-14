@@ -6,7 +6,7 @@ use crate::methods;
 use crate::parser::make_binary_expr;
 use crate::value::{EvalContext, UserCallArg, Value, ValueType};
 use crate::var_eval;
-use emuera_core::{EmueraError, OperatorCode, PositionRef, WarningLevel, strlen_lang};
+use emuera_core::{EmueraError, OperatorCode, PositionRef, strlen_lang};
 use emuera_data::VariableCode;
 
 pub fn eval_expr(expr: &Expr, ctx: &mut EvalContext<'_>) -> Result<Value, EmueraError> {
@@ -36,16 +36,14 @@ pub fn eval_int(expr: &Expr, ctx: &mut EvalContext<'_>) -> Result<i64, EmueraErr
         Expr::Unary { op, operand, .. } => match op {
             OperatorCode::Plus => eval_int(operand, ctx),
             OperatorCode::Minus => {
-                let v = eval_int(operand, ctx)?;
-                // Private mod v16: warn on negating i64::MIN and wrap without panic
-                if v == i64::MIN {
-                    ctx.diag.warn(
-                        "最小値(-9223372036854775808)の符号反転が行われました",
-                        ctx.position.map(PositionRef::to_owned),
-                        WarningLevel::Warn,
+                // C# MinusInt: evaluates the operand, prints a system line for long.MinValue,
+                // then negates a second evaluation of the operand.
+                if eval_int(operand, ctx)? == i64::MIN {
+                    ctx.console.emit_print_single_line(
+                        "整数型最小値(-9223372036854775808)は-を取っても値は変化しません",
                     );
                 }
-                Ok(v.wrapping_neg())
+                Ok(eval_int(operand, ctx)?.wrapping_neg())
             }
             OperatorCode::BitNot => Ok(!eval_int(operand, ctx)?),
             OperatorCode::Not => Ok(i64::from(eval_int(operand, ctx)? == 0)),
@@ -163,13 +161,14 @@ pub fn eval_str(expr: &Expr, ctx: &mut EvalContext<'_>) -> Result<String, Emuera
                         let c = eval_int(lhs, ctx)?;
                         (eval_str(rhs, ctx)?, c)
                     };
+                    // C# OperatorMethod string multiplication wording.
                     if count < 0 {
-                        return Err(EmueraError::code("文字列に負の数を掛けることはできません"));
+                        return Err(EmueraError::code(format!("文字列に負の値({count})を乗算しようとしました")));
                     }
                     if count >= 10000 {
-                        return Err(EmueraError::code(
-                            "文字列に10000以上の数を掛けることはできません",
-                        ));
+                        return Err(EmueraError::code(format!(
+                            "文字列に10000以上の値({count})を乗算しようとしました"
+                        )));
                     }
                     Ok(s.repeat(count as usize))
                 }
@@ -217,10 +216,7 @@ fn stored_operand<'a>(
         Expr::Str(s) => Some(Ok(s)),
         Expr::Null => Some(Ok("")),
         Expr::Var(v) => {
-            let VarTarget::Builtin(code) = v.target else { return None };
-            if v.is_no_arg || !code.is_str() || code.is_calc()
-                || emuera_data::CsvNameTable::from_var_code(code).is_some() || v.args.len() > 4
-            {
+            if v.is_no_arg || v.args.len() > 4 {
                 return None;
             }
             let mut indices = [0; 4];
@@ -228,8 +224,17 @@ fn stored_operand<'a>(
                 let Expr::Int(index) = arg else { return None };
                 *slot = *index;
             }
-            Some(var_eval::stored_builtin_str(code, &indices[..v.args.len()], ctx))
+            var_eval::stored_str_at(v, &indices[..v.args.len()], ctx)
         }
+        _ => None,
+    }
+}
+
+#[inline]
+fn stored_literal(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Str(s) => Some(s),
+        Expr::Null => Some(""),
         _ => None,
     }
 }
@@ -244,11 +249,42 @@ fn string_order(
         if let Some(right) = stored_operand(rhs, ctx) {
             return Ok(left.cmp(right?));
         }
+        if let Expr::Var(v) = rhs
+            && !v.is_no_arg
+            && let Some(lit) = stored_literal(lhs)
+        {
+            let indices = var_eval::eval_var_indices(v, ctx)?;
+            return if let Some(right) = var_eval::stored_str_at(v, &indices, ctx) {
+                Ok(lit.cmp(right?))
+            } else {
+                Ok(lit.cmp(var_eval::get_var_str_at(v, &indices, ctx)?.as_str()))
+            };
+        }
+    }
+    if let Expr::Var(v) = lhs
+        && !v.is_no_arg
+        && matches!(rhs, Expr::Str(_) | Expr::Null)
+    {
+        let indices = var_eval::eval_var_indices(v, ctx)?;
+        let right = stored_literal(rhs).unwrap();
+        return if let Some(left) = var_eval::stored_str_at(v, &indices, ctx) {
+            Ok(left?.cmp(right))
+        } else {
+            Ok(var_eval::get_var_str_at(v, &indices, ctx)?.as_str().cmp(right))
+        };
     }
     // Evaluating the right operand can mutate the variable on the left.
     let left = comparison_str(lhs, ctx)?;
     if let Some(right) = stored_operand(rhs, ctx) {
         return Ok(left.as_ref().cmp(right?));
+    }
+    if let Expr::Var(v) = rhs && !v.is_no_arg {
+        let indices = var_eval::eval_var_indices(v, ctx)?;
+        return if let Some(right) = var_eval::stored_str_at(v, &indices, ctx) {
+            Ok(left.as_ref().cmp(right?))
+        } else {
+            Ok(left.as_ref().cmp(var_eval::get_var_str_at(v, &indices, ctx)?.as_str()))
+        };
     }
     Ok(left.cmp(&comparison_str(rhs, ctx)?))
 }
@@ -270,15 +306,15 @@ fn eval_binary_int(
     ) && lhs.value_type() == ValueType::Str
     {
         let order = string_order(lhs, rhs, ctx)?;
-        // Note: Intentionally implements proper lexicographical <= and >=, fixing the original
-        // OperatorMethod.cs:487,518 copy-paste bug where both checked `(c < 0)`.
+        // C# OperatorMethod.cs:487,518: GreaterEqualStrStr and LessEqualStrStr both return
+        // `Compare(..) < 0`, so string `>=` and `<=` behave as `<` (kept for compatibility).
         let res = match op {
             OperatorCode::Equal => order.is_eq(),
             OperatorCode::NotEqual => order.is_ne(),
             OperatorCode::Less => order.is_lt(),
             OperatorCode::Greater => order.is_gt(),
-            OperatorCode::LessEqual => order.is_le(),
-            OperatorCode::GreaterEqual => order.is_ge(),
+            OperatorCode::LessEqual => order.is_lt(),
+            OperatorCode::GreaterEqual => order.is_lt(),
             _ => unreachable!(),
         };
         return Ok(i64::from(res));
@@ -307,8 +343,17 @@ fn eval_binary_int(
         _ => {}
     }
 
-    let a = eval_int(lhs, ctx)?;
-    let b = eval_int(rhs, ctx)?;
+    // C# DivIntInt/ModIntInt evaluate the divisor first and fail on zero before reading the
+    // dividend; every other operator evaluates left to right.
+    let (a, b) = if matches!(op, OperatorCode::Div | OperatorCode::Mod) {
+        let b = eval_int(rhs, ctx)?;
+        if b == 0 {
+            return Err(EmueraError::code("0による除算が行なわれました"));
+        }
+        (eval_int(lhs, ctx)?, b)
+    } else {
+        (eval_int(lhs, ctx)?, eval_int(rhs, ctx)?)
+    };
     Ok(match op {
         OperatorCode::Plus => a.wrapping_add(b),
         OperatorCode::Minus => a.wrapping_sub(b),
@@ -317,13 +362,15 @@ fn eval_binary_int(
             if b == 0 {
                 return Err(EmueraError::code("0による除算が行なわれました"));
             }
-            a.wrapping_div(b)
+            // .NET throws OverflowException for i64::MIN / -1.
+            a.checked_div(b).ok_or_else(|| EmueraError::code(DOTNET_OVERFLOW))?
         }
         OperatorCode::Mod => {
             if b == 0 {
                 return Err(EmueraError::code("0による除算が行なわれました"));
             }
-            a.wrapping_rem(b)
+            // .NET throws OverflowException for i64::MIN % -1.
+            a.checked_rem(b).ok_or_else(|| EmueraError::code(DOTNET_OVERFLOW))?
         }
         OperatorCode::LeftShift => a.wrapping_shl(b as u32),
         OperatorCode::RightShift => a.wrapping_shr(b as u32),
@@ -457,6 +504,7 @@ pub fn eval_case_match(
 ) -> Result<bool, EmueraError> {
     match (target, case_expr) {
         (Value::Int(v), CaseExpr::Normal(e)) => Ok(*v == eval_int(e, ctx)?),
+        // C# CaseExpression.GetBool uses `&&`: the upper bound is skipped when the lower fails.
         (Value::Int(v), CaseExpr::To { left, right }) => {
             Ok(eval_int(left, ctx)? <= *v && *v <= eval_int(right, ctx)?)
         }
@@ -466,9 +514,10 @@ pub fn eval_case_match(
         }
         (Value::Str(s), CaseExpr::Normal(e)) => Ok(s.as_str() == comparison_str(e, ctx)?),
         (Value::Str(s), CaseExpr::To { left, right }) => {
-            let l = comparison_str(left, ctx)?;
-            let r = comparison_str(right, ctx)?;
-            Ok(l.as_ref() <= s.as_str() && s.as_str() <= r.as_ref())
+            if comparison_str(left, ctx)?.as_ref() > s.as_str() {
+                return Ok(false);
+            }
+            Ok(s.as_str() <= comparison_str(right, ctx)?.as_ref())
         }
         (Value::Str(s), CaseExpr::Is { op, rhs }) => {
             let cmp = make_binary_expr(*op, Expr::Str(s.as_str().into()), rhs.clone())?;
@@ -778,6 +827,9 @@ fn value_to_literal(v: Value) -> Expr {
         Value::Str(s) => Expr::Str(s.into_boxed_str()),
     }
 }
+
+/// Native Emuera reports .NET's OverflowException as `System.OverflowException:{Message}`.
+pub(crate) const DOTNET_OVERFLOW: &str = "System.OverflowException:算術演算の結果オーバーフローが発生しました。";
 
 #[cfg(test)]
 mod tests {

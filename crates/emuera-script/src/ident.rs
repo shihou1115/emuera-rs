@@ -3,7 +3,7 @@ use crate::methods::id::{BUILTIN_METHODS, BuiltinMethodId};
 use crate::value::{Value, ValueType};
 use emuera_core::{Config, DefineMacro, EmueraError, MacroProvider, ScriptPosition};
 use emuera_data::{ConstantData, UserDefinedVarDef, VariableCode, VariableData};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 const BAD_SYMBOL_AS_IDENTIFIER: &[char] = &[
     '+', '-', '*', '/', '%', '=', '!', '<', '>', '|', '&', '^', '~', ' ', '　', '\t', '"', '(',
@@ -391,20 +391,23 @@ pub struct UserMethodSignature {
 pub struct IdentifierDictionary {
     ic_variable: bool,
     ic_function: bool,
-    name_dic: HashMap<String, DefinedNameType>,
-    builtin_methods: HashMap<String, BuiltinMethodId>,
+    name_dic: FxHashMap<String, DefinedNameType>,
+    builtin_methods: FxHashMap<String, BuiltinMethodId>,
     llm_enabled: bool,
     /// Emuera.NET's VARI / VARS statements are on (setting.json UseScopedVariableInstruction).
     scoped_var_instructions: bool,
+    /// Config `AllowFunctionOverloading` / `WarnFunctionOverloading` (label-name collision checks).
+    allow_function_overloading: bool,
+    warn_function_overloading: bool,
     llm_exposed_vars: Vec<(String, String)>,
-    macros: HashMap<String, DefineMacro>,
+    macros: FxHashMap<String, DefineMacro>,
     user_global_vars: indexmap::IndexMap<String, UserDefinedVarDef, rustc_hash::FxBuildHasher>,
-    user_chara_vars: HashMap<String, (usize, UserDefinedVarDef)>,
-    user_methods: HashMap<String, UserMethodSignature>,
+    user_chara_vars: FxHashMap<String, (usize, UserDefinedVarDef)>,
+    user_methods: FxHashMap<String, UserMethodSignature>,
     local_slots: indexmap::IndexSet<String, rustc_hash::FxBuildHasher>,
-    private_dim_names: HashSet<String>,
-    disabled_names: HashSet<String>,
-    forbidden_vars: HashSet<VariableCode>,
+    private_dim_names: FxHashSet<String>,
+    disabled_names: FxHashSet<String>,
+    forbidden_vars: FxHashSet<VariableCode>,
 }
 
 impl IdentifierDictionary {
@@ -412,12 +415,12 @@ impl IdentifierDictionary {
         let ic_variable = config.ignore_case;
         let ic_function = config.ignore_case && !config.compati_function_noignore_case;
 
-        let mut name_dic = HashMap::new();
+        let mut name_dic = FxHashMap::default();
         for &w in RESERVED_WORDS {
             name_dic.insert(w.to_string(), DefinedNameType::Reserved);
         }
 
-        let mut builtin_methods = HashMap::with_capacity(BUILTIN_METHODS.len());
+        let mut builtin_methods = FxHashMap::with_capacity_and_hasher(BUILTIN_METHODS.len(), FxBuildHasher);
         for meta in BUILTIN_METHODS.iter().filter(|meta| !meta.id.is_llm_opt_in()) {
             let key = normalize_key(meta.name, ic_function);
             builtin_methods.insert(key.clone(), meta.id);
@@ -441,7 +444,7 @@ impl IdentifierDictionary {
                 .or_insert(DefinedNameType::SystemInstruction);
         }
 
-        let mut forbidden_vars = HashSet::new();
+        let mut forbidden_vars = FxHashSet::default();
         for code in VariableCode::all_defined() {
             if is_var_zero_length(code, constant) {
                 forbidden_vars.insert(code);
@@ -455,14 +458,16 @@ impl IdentifierDictionary {
             builtin_methods,
             llm_enabled: false,
             scoped_var_instructions: config.use_scoped_variable_instruction,
+            allow_function_overloading: config.allow_function_overloading,
+            warn_function_overloading: config.warn_function_overloading,
             llm_exposed_vars: Vec::new(),
-            macros: HashMap::new(),
+            macros: FxHashMap::default(),
             user_global_vars: Default::default(),
-            user_chara_vars: HashMap::new(),
-            user_methods: HashMap::new(),
+            user_chara_vars: FxHashMap::default(),
+            user_methods: FxHashMap::default(),
             local_slots: Default::default(),
-            private_dim_names: HashSet::new(),
-            disabled_names: HashSet::new(),
+            private_dim_names: FxHashSet::default(),
+            disabled_names: FxHashSet::default(),
             forbidden_vars,
         }
     }
@@ -716,27 +721,41 @@ impl IdentifierDictionary {
         if is_dollar {
             return (None, false);
         }
+        // C# L207: `if (!isFunction || !Config.WarnFunctionOverloading) return;`, then the
+        // L212-252 switch. User globals and plain user functions are not reported at all.
+        if !self.warn_function_overloading {
+            return (None, false);
+        }
+        let allow = self.allow_function_overloading;
         let lookup = self.norm_func(name);
         if let Some(ty) = self.name_dic.get(&lookup) {
-            let msg = match ty {
-                DefinedNameType::Reserved => format!("{kind}名{name}はEmueraの予約語です"),
-                DefinedNameType::SystemInstruction | DefinedNameType::SystemMethod => {
-                    format!("{kind}名{name}はEmueraの命令名として使われています")
+            let (msg, fatal) = match ty {
+                DefinedNameType::Reserved if allow => (
+                    format!("関数名{name}はEmueraの予約語と衝突しています。Emuera専用構文の構文解析に支障をきたす恐れがあります"),
+                    false,
+                ),
+                DefinedNameType::Reserved => (format!("関数名{name}はEmueraの予約語です"), true),
+                DefinedNameType::SystemMethod if allow => {
+                    (format!("関数名{name}はEmueraの式中関数を上書きします"), false)
+                }
+                DefinedNameType::SystemMethod => {
+                    (format!("関数名{name}はEmueraの式中関数名として使われています"), true)
                 }
                 DefinedNameType::SystemVariable => {
-                    format!("{kind}名{name}はEmueraの変数名として使われています")
+                    (format!("関数名{name}はEmueraの変数で使われています"), false)
                 }
-                DefinedNameType::UserMacro => {
-                    format!("{kind}名{name}はマクロに使用されています")
+                DefinedNameType::SystemInstruction => {
+                    (format!("関数名{name}はEmueraの変数もしくは命令で使われています"), false)
                 }
-                DefinedNameType::UserGlobalVariable => {
-                    format!("{kind}名{name}はユーザー定義の広域変数名に使用されています")
+                DefinedNameType::UserMacro => (format!("関数名{name}はマクロに使用されています"), true),
+                DefinedNameType::UserRefMethod => {
+                    (format!("関数名{name}は参照型関数の名称に使用されています"), true)
                 }
-                DefinedNameType::UserMethod | DefinedNameType::UserRefMethod => {
-                    format!("{kind}名{name}は参照型関数名に使用されています")
+                DefinedNameType::UserGlobalVariable | DefinedNameType::UserMethod => {
+                    return (None, false);
                 }
             };
-            return (Some(msg), false);
+            return (Some(msg), fatal);
         }
         (None, false)
     }
@@ -787,6 +806,15 @@ impl IdentifierDictionary {
     }
 
     pub fn check_user_private_var_name(&mut self, name: &str) -> Result<(), EmueraError> {
+        self.register_private_name(name, false)
+    }
+
+    /// VARI/VARS are function-scoped even when the corresponding built-in is disabled.
+    pub(crate) fn register_scoped_name(&mut self, name: &str) -> Result<(), EmueraError> {
+        self.register_private_name(name, self.scoped_var_instructions)
+    }
+
+    fn register_private_name(&mut self, name: &str, scoped: bool) -> Result<(), EmueraError> {
         if name.is_empty() {
             return Err(EmueraError::code("変数名がありません"));
         }
@@ -802,6 +830,14 @@ impl IdentifierDictionary {
         }
         let lookup = self.norm_var(name);
         if let Some(ty) = self.name_dic.get(&lookup) {
+            // Type keywords can be local names in this declaration context (e.g. VARI STR).
+            // Keep macro, instruction and other reserved names protected.
+            if scoped && (matches!(ty, DefinedNameType::SystemVariable | DefinedNameType::UserGlobalVariable)
+                || matches!(ty, DefinedNameType::Reserved) && matches!(lookup.as_str(), "INT" | "STR"))
+            {
+                self.private_dim_names.insert(lookup);
+                return Ok(());
+            }
             return Err(EmueraError::code(match ty {
                 DefinedNameType::Reserved => format!("変数名{name}はEmueraの予約語です"),
                 DefinedNameType::SystemInstruction | DefinedNameType::SystemMethod => {

@@ -558,6 +558,30 @@ test("INPUTMOUSEKEY: keydown -> kind=3+mods, mousedown -> kind=1+MouseButtons, w
   assert.equal(ctrl.onPrimitiveKey({ keyCode: 13 }), false);
 });
 
+test("INPUTMOUSEKEY: mousedown forwards clicked int/str button metadata when present", async () => {
+  const { ctrl, invoke } = makeController({ submit_primitive_input: batch() });
+  ctrl.applySnapshot(snapshot({ pending_input: req({ id: 1, input_type: "PrimitiveMouseKey" }) }));
+  ctrl.onConsoleMouseDown({ button: 0, x: 5, y: 6 }, { button: { is_integer: true, input_int: 99 } });
+  await flush();
+  assert.deepEqual(invoke.of("submit_primitive_input")[0], {
+    kind: PRIMITIVE_KIND_MOUSE, key_or_button: MOUSE_BUTTON_MASK[0], x: 5, y: 6, button_int: 99,
+  });
+
+  ctrl.applySnapshot(snapshot({ pending_input: req({ id: 2, input_type: "PrimitiveMouseKey" }) }));
+  ctrl.onConsoleMouseDown({ button: 0, x: 7, y: 8 }, { button: { is_integer: false, input_str: "CANCEL" } });
+  await flush();
+  assert.deepEqual(invoke.of("submit_primitive_input")[1], {
+    kind: PRIMITIVE_KIND_MOUSE, key_or_button: MOUSE_BUTTON_MASK[0], x: 7, y: 8, button_str: "CANCEL",
+  });
+
+  ctrl.applySnapshot(snapshot({ pending_input: req({ id: 3, input_type: "PrimitiveMouseKey" }) }));
+  ctrl.onConsoleMouseDown({ button: 0, x: 9, y: 10 }, {});
+  await flush();
+  assert.deepEqual(invoke.of("submit_primitive_input")[2], {
+    kind: PRIMITIVE_KIND_MOUSE, key_or_button: MOUSE_BUTTON_MASK[0], x: 9, y: 10,
+  });
+});
+
 test("right click on EnterKey wait → mes_skip; left click → plain; backlog click snaps to bottom first", async () => {
   const { ctrl, invoke } = makeController({ submit_text_input: batch() });
   ctrl.applySnapshot(snapshot({ pending_input: req({ input_type: "EnterKey" }) }));
@@ -1285,6 +1309,45 @@ test("console mouse buttons send VK edges with current coordinates and clear on 
   assert.deepEqual(patches.filter(p => p.vk != null).map(p => [p.vk, p.key_down]), [
     [1, true], [1, false], [4, true], [2, true], [4, false], [2, false],
   ]);
+});
+
+test("bootDom handles mousedown on #html-island buttons during PrimitiveMouseKey and background during EnterKey", async () => {
+  const { ctrl, calls, $ } = await testBoot({
+    submit_primitive_input: batch(),
+    submit_text_input: batch(),
+  });
+  $("stage-frame").getBoundingClientRect = () => ({ left: 10, top: 20, width: 800, height: 600 });
+
+  ctrl.applySnapshot(snapshot({
+    pending_input: req({ id: 1, input_type: "PrimitiveMouseKey" }),
+    html_island: [
+      line("", { buttons: [btn([textPart("POPUP")], { is_button: true, is_integer: false, input_str: "POPUP_OK" })] }),
+      line("", { buttons: [btn([textPart("NUM")], { is_button: true, is_integer: true, input_int: 42 })] }),
+    ],
+  }));
+  const [strBtn, intBtn] = $("html-island").findAll((n) => n.classList.contains("btn"));
+  assert.ok(strBtn && intBtn, "expected buttons rendered inside #html-island");
+  const childSpan = strBtn.children[0];
+  childSpan.closest = (sel) => (sel === ".btn" ? strBtn : null);
+  await $("html-island").dispatch("mousedown", { button: 0, clientX: 30, clientY: 50, target: childSpan });
+  await flush();
+  assert.deepEqual(calls.find(([c]) => c === "submit_primitive_input")?.[1], {
+    kind: PRIMITIVE_KIND_MOUSE, key_or_button: MOUSE_BUTTON_MASK[0], x: 20, y: 30, button_str: "POPUP_OK",
+  });
+
+  ctrl.applySnapshot(snapshot({ pending_input: req({ id: 2, input_type: "PrimitiveMouseKey" }) }));
+  intBtn.closest = (sel) => (sel === ".btn" ? intBtn : null);
+  await $("html-island").dispatch("mousedown", { button: 0, clientX: 35, clientY: 55, target: intBtn });
+  await flush();
+  const primCalls = calls.filter(([c]) => c === "submit_primitive_input").map(([, args]) => args);
+  assert.deepEqual(primCalls[1], {
+    kind: PRIMITIVE_KIND_MOUSE, key_or_button: MOUSE_BUTTON_MASK[0], x: 25, y: 35, button_int: 42,
+  });
+
+  ctrl.applySnapshot(snapshot({ pending_input: req({ id: 3, input_type: "EnterKey" }) }));
+  await $("html-island").dispatch("mousedown", { button: 0, clientX: 40, clientY: 60, target: $("html-island") });
+  await flush();
+  assert.deepEqual(calls.find(([c]) => c === "submit_text_input")?.[1], { text: "", by_mouse: true });
 });
 
 test("choices tab blocks timed and primitive waits and only sets the input field", async () => {

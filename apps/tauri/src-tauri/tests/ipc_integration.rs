@@ -76,7 +76,7 @@ fn diagnostic_analysis_resolves_real_script_context_and_safe_fixes() {
             .unwrap_or_else(|| panic!("Missing warning: {message}\n{:?}", state.warnings));
         session.analyze_diagnostic("warn", &warning.message, warning.position.as_ref())
     };
-    let unknown = analyze_warning("呼び出し先関数@ISIMTERCHANGEABILITY_K4518が見つかりません");
+    let unknown = analyze_warning("指定された関数名\"@ISIMTERCHANGEABILITY_K4518\"は存在しません");
     let expected_file = Path::new("erb").join("test.erb").to_string_lossy().into_owned();
     assert_eq!(unknown.category, Category::UnknownFunction);
     assert_eq!(unknown.resolved_file.as_deref(), Some(expected_file.as_str()));
@@ -133,7 +133,11 @@ fn diagnostic_analysis_resolves_real_script_context_and_safe_fixes() {
         assert!(args.quick_fixes[0].edit.is_none());
     }
 
-    let conflict = analyze_warning("関数名パラメータ強化はユーザー定義の広域変数名に使用されています");
+    // C# CheckUserLabelName never reports a function named after a user ERH global, so the
+    // loader stays silent; the analyzer still explains the message when it is pasted in.
+    let conflict_message = "関数名パラメータ強化はユーザー定義の広域変数名に使用されています";
+    assert!(state.warnings.iter().all(|warning| warning.message != conflict_message));
+    let conflict = analyze(conflict_message, 15);
     assert_eq!(conflict.category, Category::NameConflict);
     let def = conflict.identifiers[0].definition.as_ref().unwrap();
     assert_eq!((def.line, def.text.as_str()), (2, "#DIMS パラメータ強化"));
@@ -439,13 +443,50 @@ fn host_input_origin_and_primitive_response() {
     assert!(p.console().is_active());
     assert_ne!(p.console().get_key(65), 0);
     // H1: mouse down -> kind=1, WinForms Left=0x100000, x=12, y=300-321=-21, live cbg_hit=123
-    let mouse_batch = app.submit_primitive_input(1, 0x10_0000, None, Some(12), Some(300));
+    let mouse_batch = app.submit_primitive_input(1, 0x10_0000, None, Some(12), Some(300), None, None);
     assert!(mouse_batch.error.is_none(), "{:?}", mouse_batch.error);
     assert!(app.get_plain_log().contains("1/1048576/12/-21/123"));
     // H1: key down -> kind=3, vk=65, keydata=65 | Shift(0x10000) = 65601
-    let key_batch = app.submit_primitive_input(3, 65, Some(0x1_0000), None, None);
+    let key_batch = app.submit_primitive_input(3, 65, Some(0x1_0000), None, None, None, None);
     assert!(key_batch.quit, "{:?}", key_batch.error);
     assert!(app.get_plain_log().contains("3/65/65601/0/0"));
+}
+
+#[test]
+fn primitive_mouse_forwards_button_values_for_ee_and_vvii() {
+    for (vvii_setting, expected_col) in [(false, 0usize), (true, 5usize)] {
+        let game = fixture(
+            "RESULTS:0 = keep\n\
+             RESULTS:5 = stale\n\
+             INPUTMOUSEKEY\n\
+             PRINTFORML STR:{RESULT:5}/%RESULTS:0%/%RESULTS:5%\n\
+             INPUTMOUSEKEY\n\
+             PRINTFORML INT:{RESULT:5}/%RESULTS:0%/%RESULTS:5%\n\
+             QUIT",
+        );
+        if vvii_setting {
+            fs::write(game.0.join("setting.json"), r#"{"FontAntialias":1}"#).unwrap();
+        }
+        let mut app = AppSession::new();
+        let snapshot = app.load_game(game.0.clone(), None, false);
+        assert_loaded(&snapshot);
+        assert_eq!(snapshot.pending_input.unwrap().input_type, InputType::PrimitiveMouseKey);
+
+        let str_batch = app.submit_primitive_input(1, 0x10_0000, None, Some(5), Some(5), None, Some("POPUP".into()));
+        assert!(str_batch.error.is_none(), "{:?}", str_batch.error);
+        let int_batch = app.submit_primitive_input(1, 0x10_0000, None, Some(5), Some(5), Some(77), None);
+        assert!(int_batch.quit, "{:?}", int_batch.error);
+
+        let log = app.get_plain_log();
+        if expected_col == 5 {
+            assert!(log.contains("STR:0/keep/POPUP"), "{log}");
+            assert!(log.contains("INT:77/keep/"), "{log}");
+            assert!(!log.contains("INT:77/keep/POPUP"), "{log}");
+        } else {
+            assert!(log.contains("STR:0/POPUP/stale"), "{log}");
+            assert!(log.contains("INT:77/POPUP/stale"), "{log}");
+        }
+    }
 }
 
 #[cfg(windows)]

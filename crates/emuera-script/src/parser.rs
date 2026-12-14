@@ -768,7 +768,11 @@ fn build_variable_ref(
                         "キャラクタ変数{name}の登録番号を文字列で指定することはできません"
                     )));
                 }
-                let dim = if is_chara { idx } else { idx + 1 } as u8;
+                let dim = match (is_chara, idx) {
+                    (true, 1) => ctx.constant.erd_chara_first_axis(var_name),
+                    (true, _) => idx as u8,
+                    _ => (idx + 1) as u8,
+                };
                 let inner = std::mem::replace(arg, Expr::Null);
                 *arg = Expr::ErdStrArg(Box::new(ErdStrArgExpr {
                     var_name: var_name.clone(),
@@ -1127,24 +1131,38 @@ impl TermStack {
     }
 }
 
+fn check_increment_target(operand: &Expr) -> Result<(), EmueraError> {
+    let Expr::Var(v) = operand else {
+        return Err(EmueraError::code("変数以外をインクリメントすることはできません"));
+    };
+    if v.value_type == ValueType::Int && !v.is_mutable_int() {
+        return Err(EmueraError::code("変更できない変数をインクリメントすることはできません"));
+    }
+    Ok(())
+}
+
+/// C# OperatorMethod.ReduceBinaryTerm error text.
+pub(crate) fn binary_type_error(op: OperatorCode, lt: ValueType, rt: ValueType) -> EmueraError {
+    let type_name = |t: ValueType| match t {
+        ValueType::Int => "数値型",
+        ValueType::Str => "文字列型",
+    };
+    EmueraError::code(format!(
+        "{}と{}の演算に二項演算子'{}'は適用できません",
+        type_name(lt),
+        type_name(rt),
+        op.as_str()
+    ))
+}
+
 pub fn make_unary_expr(op: OperatorCode, operand: Expr) -> Result<Expr, EmueraError> {
+    // C# OperatorMethod.ReduceUnaryTerm.
     if matches!(op, OperatorCode::Increment | OperatorCode::Decrement) {
-        let Expr::Var(v) = &operand else {
-            return Err(EmueraError::code(format!(
-                "変数以外に対して単項演算子\"{}\"は使用できません",
-                op.as_str()
-            )));
-        };
-        if !v.is_mutable_int() {
-            return Err(EmueraError::code(format!(
-                "変更できない変数{}に対して単項演算子\"{}\"は使用できません",
-                v.name(),
-                op.as_str()
-            )));
-        }
-    } else if operand.value_type() != ValueType::Int {
+        check_increment_target(&operand)?;
+    }
+    if operand.value_type() != ValueType::Int {
         return Err(EmueraError::code(format!(
-            "文字列型に対して単項演算子\"{}\"は使用できません",
+            "文字列型に単項演算子'{}'は適用できません",
             op.as_str()
         )));
     }
@@ -1159,16 +1177,11 @@ pub fn make_unary_expr(op: OperatorCode, operand: Expr) -> Result<Expr, EmueraEr
 }
 
 pub fn make_unary_after_expr(op: OperatorCode, operand: Expr) -> Result<Expr, EmueraError> {
-    let Expr::Var(v) = &operand else {
+    // C# OperatorMethod.ReduceUnaryAfterTerm.
+    check_increment_target(&operand)?;
+    if operand.value_type() != ValueType::Int {
         return Err(EmueraError::code(format!(
-            "変数以外に対して後置演算子\"{}\"は使用できません",
-            op.as_str()
-        )));
-    };
-    if !v.is_mutable_int() {
-        return Err(EmueraError::code(format!(
-            "変更できない変数{}に対して後置演算子\"{}\"は使用できません",
-            v.name(),
+            "文字列型に後置単項演算子'{}'は適用できません",
             op.as_str()
         )));
     }
@@ -1185,18 +1198,12 @@ pub fn make_binary_expr(op: OperatorCode, lhs: Expr, rhs: Expr) -> Result<Expr, 
         OperatorCode::Plus => match (lt, rt) {
             (ValueType::Int, ValueType::Int) => ValueType::Int,
             (ValueType::Str, ValueType::Str) => ValueType::Str,
-            _ => {
-                return Err(EmueraError::code("数値と文字列を加算することはできません"));
-            }
+            _ => return Err(binary_type_error(op, lt, rt)),
         },
         OperatorCode::Mult => match (lt, rt) {
             (ValueType::Int, ValueType::Int) => ValueType::Int,
             (ValueType::Str, ValueType::Int) | (ValueType::Int, ValueType::Str) => ValueType::Str,
-            _ => {
-                return Err(EmueraError::code(
-                    "文字列同士を乗算することはできません",
-                ));
-            }
+            _ => return Err(binary_type_error(op, lt, rt)),
         },
         OperatorCode::Equal
         | OperatorCode::NotEqual
@@ -1205,10 +1212,7 @@ pub fn make_binary_expr(op: OperatorCode, lhs: Expr, rhs: Expr) -> Result<Expr, 
         | OperatorCode::LessEqual
         | OperatorCode::GreaterEqual => {
             if lt != rt {
-                return Err(EmueraError::code(format!(
-                    "型が異なる値同士を演算子\"{}\"で比較することはできません",
-                    op.as_str()
-                )));
+                return Err(binary_type_error(op, lt, rt));
             }
             ValueType::Int
         }
@@ -1226,10 +1230,7 @@ pub fn make_binary_expr(op: OperatorCode, lhs: Expr, rhs: Expr) -> Result<Expr, 
         | OperatorCode::Nand
         | OperatorCode::Nor => {
             if lt != ValueType::Int || rt != ValueType::Int {
-                return Err(EmueraError::code(format!(
-                    "文字列に対して演算子\"{}\"は使用できません",
-                    op.as_str()
-                )));
+                return Err(binary_type_error(op, lt, rt));
             }
             ValueType::Int
         }
@@ -1253,14 +1254,10 @@ pub fn make_ternary_expr(
     then_expr: Expr,
     else_expr: Expr,
 ) -> Result<Expr, EmueraError> {
-    if cond.value_type() != ValueType::Int {
-        return Err(EmueraError::code("三項演算子の条件式は整数型でなければなりません"));
-    }
+    // C# OperatorMethod.ReduceTernaryTerm.
     let ty = then_expr.value_type();
-    if else_expr.value_type() != ty {
-        return Err(EmueraError::code(
-            "三項演算子の真偽両方の結果型が一致していません",
-        ));
+    if cond.value_type() != ValueType::Int || else_expr.value_type() != ty {
+        return Err(EmueraError::code("三項演算子の使用法が不正です"));
     }
     Ok(Expr::Ternary(Box::new(TernaryExpr {
         cond,

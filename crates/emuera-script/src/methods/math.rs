@@ -27,8 +27,10 @@ pub fn check_args(
         }
         BuiltinMethodId::GetBit => {
             check_fixed_types(name, args, &[ValueType::Int, ValueType::Int])?;
+            // C# checks only an unreduced SingleTerm here; `-1` is a unary-minus term, so
+            // negative bits are reported at run time after the first argument is evaluated.
             if let Some(Some(Expr::Int(bit))) = args.get(1)
-                && !(0..=63).contains(bit)
+                && *bit > 63
             {
                 return Err(EmueraError::code(format!(
                     "GETBIT関数の第２引数({bit})が範囲(０～６３)を超えています"
@@ -267,7 +269,8 @@ pub fn eval(
             let v = eval_arg_int(args, 0, ctx)?;
             let min = eval_arg_int(args, 1, ctx)?;
             let max = eval_arg_int(args, 2, ctx)?;
-            v.clamp(min.min(max), max.max(min))
+            // C# GetLimitMethod checks `< min` first, so min wins when min > max.
+            if v < min { min } else if v > max { max } else { v }
         }
         BuiltinMethodId::InRange => {
             let v = eval_arg_int(args, 0, ctx)?;
@@ -287,15 +290,8 @@ pub fn eval(
             if v < 0 {
                 return Err(EmueraError::code("CBRT関数の引数に負の値が指定されました"));
             }
-            let target = v as i128;
-            let mut r = (v as f64).cbrt().floor() as i128;
-            while (r + 1) * (r + 1) * (r + 1) <= target {
-                r += 1;
-            }
-            while r * r * r > target {
-                r -= 1;
-            }
-            r as i64
+            // C# CbrtMethod: (Int64)Math.Pow(v, 1.0 / 3.0), so CBRT(64) is 3.
+            (v as f64).powf(1.0 / 3.0) as i64
         }
         BuiltinMethodId::Power => {
             let x = eval_arg_int(args, 0, ctx)?;
@@ -372,25 +368,22 @@ pub fn eval(
             }
             count
         }
-        // Private mod v16: returns 1 iff ALL arguments are pairwise distinct
+        // C# NosamesMethod evaluates every argument before checking for duplicates.
         BuiltinMethodId::NoSames => {
             let first = args[0].as_ref().unwrap();
+            let mut distinct = true;
             if first.value_type() == ValueType::Int {
                 let mut seen = HashSet::with_capacity(args.len());
                 for a in args.iter().flatten() {
-                    if !seen.insert(eval_int(a, ctx)?) {
-                        return Ok(Value::Int(0));
-                    }
+                    distinct &= seen.insert(eval_int(a, ctx)?);
                 }
             } else {
                 let mut seen = HashSet::with_capacity(args.len());
                 for a in args.iter().flatten() {
-                    if !seen.insert(eval_str(a, ctx)?) {
-                        return Ok(Value::Int(0));
-                    }
+                    distinct &= seen.insert(eval_str(a, ctx)?);
                 }
             }
-            1
+            i64::from(distinct)
         }
         BuiltinMethodId::AllSames => {
             let first = args[0].as_ref().unwrap();
@@ -418,7 +411,7 @@ pub fn eval(
                 Some(v) => v,
                 None => var_eval::var_last_length(vref, ctx)? as i64,
             };
-            let prefix = eval_prefix_for_array(vref, ctx)?;
+            let prefix = eval_prefix_checked(vref, ctx)?;
             var_eval::check_array_range(vref, &prefix, start, end, "SUMARRAY", 2, 3, ctx)?;
             var_eval::sum_array(vref, &prefix, start, end, ctx)?
         }
@@ -427,38 +420,39 @@ pub fn eval(
             let start = opt_int(args, 1, ctx)?.unwrap_or(0);
             let chara_num = ctx.vars.characters.len() as i64;
             let end = opt_int(args, 2, ctx)?.unwrap_or(chara_num);
+            let elem = eval_elem_for_chara(vref, ctx)?;
             if start >= chara_num || start < 0 || end > chara_num || end < 0 {
                 return Err(EmueraError::code(format!(
                     "SUMCARRAY関数の範囲指定がキャラクタ配列の範囲を超えています({start}～{end})"
                 )));
             }
-            let elem = eval_elem_for_chara(vref, ctx)?;
             var_eval::sum_carray(vref, &elem, start, end, ctx)?
         }
+        // C# MatchMethod: start, end, the variable's indices, the range check, then the target.
         BuiltinMethodId::Match => {
             let vref = expect_var(args[0].as_ref())?;
-            let target = crate::eval::eval_expr(args[1].as_ref().unwrap(), ctx)?;
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
             let end = match opt_int(args, 3, ctx)? {
                 Some(v) => v,
                 None => var_eval::var_last_length(vref, ctx)? as i64,
             };
-            let prefix = eval_prefix_for_array(vref, ctx)?;
+            let prefix = eval_prefix_checked(vref, ctx)?;
             var_eval::check_array_range(vref, &prefix, start, end, "MATCH", 3, 4, ctx)?;
+            let target = crate::eval::eval_expr(args[1].as_ref().unwrap(), ctx)?;
             var_eval::match_array(vref, &prefix, &target, start, end, ctx)?
         }
         BuiltinMethodId::CMatch => {
             let vref = expect_var(args[0].as_ref())?;
-            let target = crate::eval::eval_expr(args[1].as_ref().unwrap(), ctx)?;
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
             let chara_num = ctx.vars.characters.len() as i64;
             let end = opt_int(args, 3, ctx)?.unwrap_or(chara_num);
+            let elem = eval_elem_for_chara(vref, ctx)?;
             if start >= chara_num || start < 0 || end > chara_num || end < 0 {
                 return Err(EmueraError::code(format!(
                     "CMATCH関数の範囲指定がキャラクタ配列の範囲を超えています({start}～{end})"
                 )));
             }
-            let elem = eval_elem_for_chara(vref, ctx)?;
+            let target = crate::eval::eval_expr(args[1].as_ref().unwrap(), ctx)?;
             var_eval::cmatch(vref, &elem, &target, start, end, ctx)?
         }
         BuiltinMethodId::MaxArray | BuiltinMethodId::MinArray => {
@@ -470,7 +464,7 @@ pub fn eval(
                 Some(v) => v,
                 None => var_eval::var_last_length(vref, ctx)? as i64,
             };
-            let prefix = eval_prefix_for_array(vref, ctx)?;
+            let prefix = eval_prefix_checked(vref, ctx)?;
             var_eval::check_array_range(vref, &prefix, start, end, fname, 2, 3, ctx)?;
             var_eval::max_min_array(vref, &prefix, start, end, is_max, ctx)?
         }
@@ -481,12 +475,12 @@ pub fn eval(
             let start = opt_int(args, 1, ctx)?.unwrap_or(0);
             let chara_num = ctx.vars.characters.len() as i64;
             let end = opt_int(args, 2, ctx)?.unwrap_or(chara_num);
+            let elem = eval_elem_for_chara(vref, ctx)?;
             if start >= chara_num || start < 0 || end > chara_num || end < 0 {
                 return Err(EmueraError::code(format!(
                     "{fname}関数の範囲指定がキャラクタ配列の範囲を超えています({start}～{end})"
                 )));
             }
-            let elem = eval_elem_for_chara(vref, ctx)?;
             var_eval::max_min_carray(vref, &elem, start, end, is_max, ctx)?
         }
         BuiltinMethodId::InRangeArray => {
@@ -498,7 +492,7 @@ pub fn eval(
                 Some(v) => v,
                 None => var_eval::var_last_length(vref, ctx)? as i64,
             };
-            let prefix = eval_prefix_for_array(vref, ctx)?;
+            let prefix = eval_prefix_checked(vref, ctx)?;
             var_eval::check_array_range(vref, &prefix, start, end, "INRANGEARRAY", 4, 5, ctx)?;
             var_eval::in_range_array(vref, &prefix, min, max, start, end, ctx)?
         }
@@ -509,23 +503,23 @@ pub fn eval(
             let start = opt_int(args, 3, ctx)?.unwrap_or(0);
             let chara_num = ctx.vars.characters.len() as i64;
             let end = opt_int(args, 4, ctx)?.unwrap_or(chara_num);
+            let elem = eval_elem_for_chara(vref, ctx)?;
             if start >= chara_num || start < 0 || end > chara_num || end < 0 {
                 return Err(EmueraError::code(format!(
                     "INRANGECARRAY関数の範囲指定がキャラクタ配列の範囲を超えています({start}～{end})"
                 )));
             }
-            let elem = eval_elem_for_chara(vref, ctx)?;
             var_eval::in_range_carray(vref, &elem, min, max, start, end, ctx)?
         }
         BuiltinMethodId::GetPalamLv => {
             let v = eval_arg_int(args, 0, ctx)?;
             let max_lv = eval_arg_int(args, 1, ctx)?;
-            var_eval::get_palam_lv(v, max_lv, ctx)
+            var_eval::get_palam_lv(v, max_lv, ctx)?
         }
         BuiltinMethodId::GetExpLv => {
             let v = eval_arg_int(args, 0, ctx)?;
             let max_lv = eval_arg_int(args, 1, ctx)?;
-            var_eval::get_exp_lv(v, max_lv, ctx)
+            var_eval::get_exp_lv(v, max_lv, ctx)?
         }
         BuiltinMethodId::GetNum => {
             let vref = expect_var(args[0].as_ref())?;
@@ -542,10 +536,18 @@ pub fn eval(
             }
         }
         BuiltinMethodId::GetNumB => {
+            // C# GetnumBMethod resolves the variable before reading the key, and its error
+            // message evaluates the first argument a second time.
             let var_name = eval_str(args[0].as_ref().unwrap(), ctx)?;
+            let resolved = ctx.idents.resolve_variable(&var_name, None, None)?;
+            if resolved.is_none() {
+                let again = eval_str(args[0].as_ref().unwrap(), ctx)?;
+                return Err(EmueraError::code(format!(
+                    "GETNUMBの1番目の引数(\"{again}\")が変数名ではありません"
+                )));
+            }
             let key = eval_str(args[1].as_ref().unwrap(), ctx)?;
             let dim = opt_int(args, 2, ctx)?;
-            let resolved = ctx.idents.resolve_variable(&var_name, None, None)?;
             match resolved {
                 Some(ResolvedVariable::Builtin(code) | ResolvedVariable::Local(code)) => {
                     builtin_keyword(code, &key, dim, ctx)
@@ -634,16 +636,20 @@ fn expect_var(opt: Option<&Expr>) -> Result<&crate::ast::VariableRef, EmueraErro
     }
 }
 
-fn checked_f64_to_i64(d: f64, label: &str) -> Result<i64, EmueraError> {
+/// C# PowerMethod ("累乗結果…") and LOG/EXPONENT ("計算値…" / "計算結果(…)…"), with the
+/// value printed by .NET `double.ToString()`.
+pub fn checked_f64_to_i64(d: f64, label: &str) -> Result<i64, EmueraError> {
+    let head = if label == "累乗" { "累乗結果" } else { "計算値" };
     if d.is_nan() {
-        return Err(EmueraError::code(format!("{label}結果が非数値です")));
+        return Err(EmueraError::code(format!("{head}が非数値です")));
     }
     if d.is_infinite() {
-        return Err(EmueraError::code(format!("{label}結果が無限大です")));
+        return Err(EmueraError::code(format!("{head}が無限大です")));
     }
     if d >= (i64::MAX as f64) || d <= (i64::MIN as f64) {
         return Err(EmueraError::code(format!(
-            "{label}結果({d})が64ビット符号付き整数の範囲外です"
+            "{label}結果({})が64ビット符号付き整数の範囲外です",
+            emuera_core::dotnet_double_to_string(d)
         )));
     }
     Ok(d as i64)
@@ -674,6 +680,23 @@ pub(crate) fn eval_prefix_for_array(
     Ok(out)
 }
 
+/// C# `VariableTerm.GetFixedVariableTerm` + `CheckElement` for the array functions
+/// (SUMARRAY / MATCH / MAXARRAY / MINARRAY / INRANGEARRAY / FINDELEMENT): every index is
+/// evaluated in order (including the iterated one) and validated; returns the fixed prefix.
+pub(crate) fn eval_prefix_checked(
+    vref: &crate::ast::VariableRef,
+    ctx: &mut EvalContext<'_>,
+) -> Result<Vec<i64>, EmueraError> {
+    let mut prefix = eval_prefix_for_array(vref, ctx)?;
+    let keep = prefix.len();
+    for (pos, arg) in vref.args.iter().enumerate().skip(keep) {
+        let v = eval_int(arg, ctx)?;
+        var_eval::check_single_index(vref, pos, v, ctx)?;
+    }
+    prefix.truncate(keep);
+    Ok(prefix)
+}
+
 pub(crate) fn eval_elem_for_chara(
     vref: &crate::ast::VariableRef,
     ctx: &mut EvalContext<'_>,
@@ -684,6 +707,8 @@ pub(crate) fn eval_elem_for_chara(
             if vref.is_no_arg {
                 Ok(vec![0])
             } else {
+                // C# GetFixedVariableTerm also evaluates the (ignored) character index.
+                eval_int(&vref.args[0], ctx)?;
                 Ok(vec![eval_int(&vref.args[1], ctx)?])
             }
         }
@@ -691,6 +716,7 @@ pub(crate) fn eval_elem_for_chara(
             if vref.is_no_arg {
                 Ok(vec![0, 0])
             } else {
+                eval_int(&vref.args[0], ctx)?;
                 Ok(vec![
                     eval_int(&vref.args[1], ctx)?,
                     eval_int(&vref.args[2], ctx)?,

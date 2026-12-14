@@ -136,9 +136,7 @@ pub(super) fn encode_normal_binary(
     for ch in &vars.characters {
         write_chara_binary(&mut w, ch, vars);
     }
-    for (key, v) in collect_vars(vars, false) {
-        w.with_key(&key, &v);
-    }
+    write_vars_binary(&mut w, vars, false);
     w.u8(T_EOF);
     write_em_section(&mut w, &constant.var_ext, &vars.em_ext, false)?;
     w.finish(config)

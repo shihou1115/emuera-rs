@@ -81,7 +81,9 @@ impl ExecEnv<'_> {
             position,
         };
         let result = f(&mut ctx);
-        if let ExecConsole::Runtime(console) = &mut self.console {
+        if let ExecConsole::Runtime(console) = &mut self.console
+            && !self.cbg_events.is_empty()
+        {
             for snapshot in self.cbg_events.drain(..) {
                 console.emit_cbg_changed(snapshot);
             }

@@ -459,12 +459,14 @@ export function createSessionController({
       if (byMouse) args.by_mouse = true;
       return step("submit_text_input", args);
     },
-    async submitPrimitive({ kind, keyOrButton, modifiers, x, y }) {
+    async submitPrimitive({ kind, keyOrButton, modifiers, x, y, buttonInt, buttonStr }) {
       if (!s.pending || s.pending_async || s.pending.input_type !== "PrimitiveMouseKey") return null;
       const args = { kind, key_or_button: keyOrButton };
       if (modifiers != null) args.modifiers = modifiers;
       if (x != null) args.x = x;
       if (y != null) args.y = y;
+      if (buttonInt != null) args.button_int = buttonInt;
+      if (buttonStr != null) args.button_str = buttonStr;
       return step("submit_primitive_input", args);
     },
     async submitTimeout(requestId) {
@@ -502,18 +504,23 @@ export function createSessionController({
      * Mouse down on console background (`MainWindow.mainPicBox_MouseDown`).
      * ev: {button:0|1|2, x, y} where (x, y) is viewport top-left.
      */
-    onConsoleMouseDown(ev, { isBacklog = false, onButton = false } = {}) {
+    onConsoleMouseDown(ev, { isBacklog = false, onButton = false, button = null } = {}) {
       const res = { snapToBottom: false, action: "none" };
       if (!s.snapshot?.use_mouse || s.busy) return res;
       const p = s.pending;
       if (p?.input_type === "PrimitiveMouseKey" && !s.pending_async) {
         res.action = "primitive";
-        ctrl.submitPrimitive({
+        const prim = {
           kind: PRIMITIVE_KIND_MOUSE,
           keyOrButton: MOUSE_BUTTON_MASK[ev.button] ?? 0,
           x: ev.x,
           y: ev.y,
-        }).catch(fail);
+        };
+        if (button) {
+          if (button.is_integer) prim.buttonInt = button.input_int;
+          else prim.buttonStr = button.input_str ?? "";
+        }
+        ctrl.submitPrimitive(prim).catch(fail);
         return res;
       }
       if (isBacklog && (ev.button === 0 || ev.button === 2)) res.snapToBottom = true;

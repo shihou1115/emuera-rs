@@ -19,8 +19,7 @@ use crate::state::{
 };
 use crate::{exec_ops, system_proc};
 use emuera_core::{
-    Config, DiagnosticSink, EmueraError, PositionRef, RenameMap, ReplaceConfig, ScriptPosition,
-    Sfmt19937,
+    Config, DiagnosticSink, EmueraError, PositionRef, RenameMap, ReplaceConfig, Sfmt19937,
 };
 use emuera_data::{
     ConstantData, GameBase, UserDefCharaArray, UserDefScope, UserDefinedVarDef, UserDefinedVarStorage,
@@ -130,7 +129,8 @@ impl RuntimeGame {
         let mut contents = ContentStore::default();
         contents.load_contents(exe_dir, &config, &mut diag)?;
         let game_base = GameBase::load_from_csv(&emuera_core::ci_join(&csv_dir, "GAMEBASE.CSV"), &config, &mut diag)?;
-        let mut constant = ConstantData::load_data(&csv_dir, &config, &mut diag)?;
+        let chara_rename = (config.use_rename_file && setting.use_rename_in_chara_csv).then_some(&rename);
+        let mut constant = ConstantData::load_data_with_rename(&csv_dir, &config, chara_rename, &mut diag)?;
         let mut var_data = VariableData::new(game_base, &constant, &replace);
         let mut idents = IdentifierDictionary::new(&config, &constant);
         let erh_result = HeaderFileLoader::load_header_files(
@@ -144,8 +144,26 @@ impl RuntimeGame {
             &mut diag,
         )?;
 
-        if !erh_result.had_error
-            && let Err(error) = HeaderFileLoader::load_erd_files(
+        if erh_result.had_error {
+            // C# Process.Initialize stops right after a failed ERH load: no ERD/ERB is read and
+            // the console shows the load label, the warnings and the stop message.
+            let header_load_error = diag.warnings().iter()
+                .find(|w| w.level == emuera_core::WarningLevel::Error)
+                .map(|w| emuera_script::ErbLoadError {
+                    file: w.position.as_ref().map(|p| p.filename.to_string()).unwrap_or_default(),
+                    line_no: w.position.as_ref().map_or(0, |p| i64::from(p.line_no)),
+                    message: w.message.clone(),
+                })
+                .unwrap_or_else(|| emuera_script::ErbLoadError {
+                    file: String::new(), line_no: 0, message: String::new(),
+                });
+            let program = Program { header_load_error: Some(header_load_error), ..Default::default() };
+            return Ok(Self {
+                config, setting, replace, constant, var_data, idents, program, diag, contents,
+                rng: Sfmt19937::from_seed(1), game_dir: exe_dir.to_owned(), save_dir, debug_mode,
+            });
+        }
+        if let Err(error) = HeaderFileLoader::load_erd_files(
                 &csv_dir, &erb_dir, &config, &var_data, &mut constant, &mut diag,
             )
         {
@@ -155,12 +173,12 @@ impl RuntimeGame {
 
         let program = ErbLoader::load_erb_dir(
             &erb_dir, &config, &replace, &rename, &constant, &mut var_data, &mut idents,
-            &mut diag, ErbLoadOptions { debug_mode, analysis_mode, force_reduce_all },
+            &mut diag, ErbLoadOptions { debug_mode, analysis_mode, force_reduce_all, keep_bodies_unpacked: false },
         );
         // C# Process.Initialize ignores `noError` from LoadErbFiles and still begins TITLE: lines
         // with load errors are marked `is_error` and only fail when executed. Only a failed load or
         // a broken ERH header stops start-up; other diagnostics stay in `diag` for the host to show.
-        if program.is_err() || erh_result.had_error {
+        if program.is_err() {
             warnings.extend(diag.drain());
             program?;
             return Err(EmueraError::exe("script loading reported errors"));
@@ -349,15 +367,18 @@ mod phase7_tests {
             id,
             "TEST",
             "TEST",
-            ScriptPosition::new("test.erb", 1),
+            emuera_core::ScriptPosition::new("test.erb", 1),
             0,
             false,
             false,
         );
-        label.lines = Box::new([emuera_script::LogicalLine {
-            line_no: 2,
-            kind: LineKind::Instruction(InstructionNode::new(FunctionCode::WAIT)),
-        }]);
+        label.set_body(
+            Box::new([emuera_script::LogicalLine {
+                line_no: 2,
+                kind: LineKind::Instruction(InstructionNode::new(FunctionCode::WAIT)),
+            }]),
+            Box::from(""),
+        );
         label.private_vars_mut().insert("WATCH_VALUE".into(), UserDefinedVarDef {
             name: "WATCH_VALUE".into(),
             is_str: false,

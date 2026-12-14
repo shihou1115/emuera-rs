@@ -170,16 +170,61 @@ pub(super) fn advance_loop(
     head: usize,
     pos: PositionRef<'_>,
 ) -> Result<Option<bool>, EmueraError> {
-    // NEXT/REND は毎周回ここを通る。ループ変数は Arc で共有しているので、状態を取り出さずに
-    // 参照だけ複製して評価し、カウンタをその場で更新する。
-    let Some((var, step, end)) = env
-        .state
-        .current_frame()
-        .and_then(|f| f.loop_states.get(&head))
-        .map(|st| (st.var.clone(), st.step, st.end))
-    else {
+    let Some(frame) = env.state.current_frame_mut() else {
         return Ok(None);
     };
+    let Some(loop_idx) = frame.loop_states.position_rev(head) else {
+        return Ok(None);
+    };
+    let st = frame.loop_states.get_at(loop_idx).expect("checked loop index");
+    if let VarTarget::UserPrivate { name, slot } = &st.var.target
+        && st.var.is_mutable_int()
+        && matches!(st.var.args.as_ref(), [Expr::Int(0)])
+    {
+        let (step, end, label, index) = (st.step, st.end, frame.current_label, *slot as usize);
+        if let Some(scope) = linked_int_scope(env.program, label, name, index) {
+            if scope == UserDefScope::PrivateDynamic {
+                if let Some(value) = frame.privates.get_mut(index).and_then(|s| s.scalar_int_mut()) {
+                    let next = value.wrapping_add(step);
+                    *value = next;
+                    let cont = loop_continues(step, end, next);
+                    if cont {
+                        if let Some(st) = frame.loop_states.get_at_mut(loop_idx) {
+                            st.counter = next;
+                        }
+                    } else {
+                        frame.loop_states.remove_at(loop_idx);
+                    }
+                    return Ok(Some(cont));
+                }
+            } else if let Some(value) = env
+                .state
+                .static_privates
+                .get_mut(label, index)
+                .and_then(|s| s.scalar_int_mut())
+            {
+                let next = value.wrapping_add(step);
+                *value = next;
+                let cont = loop_continues(step, end, next);
+                if let Some(frame) = env.state.current_frame_mut() {
+                    if cont {
+                        if let Some(st) = frame.loop_states.get_at_mut(loop_idx) {
+                            st.counter = next;
+                        }
+                    } else {
+                        frame.loop_states.remove_at(loop_idx);
+                    }
+                }
+                return Ok(Some(cont));
+            }
+        }
+    }
+    let st = env
+        .state
+        .current_frame()
+        .and_then(|f| f.loop_states.get_at(loop_idx))
+        .expect("checked loop index");
+    let (var, step, end) = (st.var.clone(), st.step, st.end);
     let counter = env.with_eval_ctx(Some(pos), |ctx| plus_var_int(&var, step, ctx))?;
     let cont = loop_continues(step, end, counter);
     if let Some(frame) = env.state.current_frame_mut() {
@@ -274,14 +319,21 @@ pub(super) fn exec_continue(
         FunctionCode::WHILE => loop_head_cond(env, label, head)?,
         FunctionCode::DO => {
             let loop_node = node_at(program, label, close).ok_or_else(|| missing_link(node.code))?;
+            let lpos = line_pos(program, label, close).unwrap_or(pos);
+            // C# CONTINUE_Instruction: an error LOOP line throws CodeEE(tFunc.ErrMes, tFunc.Position),
+            // so a LOOP argument that fails to build (C# folds `LOOP 1 / 0` at load) is reported
+            // at the LOOP line, not at the CONTINUE.
             if loop_node.is_error {
-                return Err(EmueraError::code(
+                return Err(EmueraError::code_at(
                     loop_node.err_message().unwrap_or_default(),
+                    lpos.to_owned(),
                 ));
             }
-            let lpos = line_pos(program, label, close).unwrap_or(pos);
-            let InstructionArg::Int(e) =
-                instruction_arg(env, program.get_label(label), loop_node, lpos)?
+            let arg = instruction_arg(env, program.get_label(label), loop_node, lpos).map_err(|e| match e {
+                EmueraError::Code { message, position: None } => EmueraError::code_at(message, lpos.to_owned()),
+                other => other,
+            })?;
+            let InstructionArg::Int(e) = arg
             else {
                 return Err(missing_link(FunctionCode::LOOP));
             };

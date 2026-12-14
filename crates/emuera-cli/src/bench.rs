@@ -334,7 +334,8 @@ fn load_timed(
     let mut contents = ContentStore::default();
     contents.load_contents(&game_dir, &config, &mut diag)?;
     let game_base = GameBase::load_from_csv(&ci_join(&csv_dir, "GAMEBASE.CSV"), &config, &mut diag)?;
-    let mut constant = ConstantData::load_data(&csv_dir, &config, &mut diag)?;
+    let chara_rename = (config.use_rename_file && setting.use_rename_in_chara_csv).then_some(&rename);
+    let mut constant = ConstantData::load_data_with_rename(&csv_dir, &config, chara_rename, &mut diag)?;
     let mut var_data = VariableData::new(game_base, &constant, &replace);
     let mut idents = IdentifierDictionary::new(&config, &constant);
 

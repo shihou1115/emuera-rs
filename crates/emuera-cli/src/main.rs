@@ -109,7 +109,9 @@ fn load_game(
         if debug_mode { WarningLevel::Info.as_i32() } else { 1 },
         analysis_mode,
     );
-    let config = Config::load_from_dir(exe_dir, &csv_dir, analysis_mode, &mut diag)?;
+    let mut config = Config::load_from_dir(exe_dir, &csv_dir, analysis_mode, &mut diag)?;
+    let setting = emuera_core::SettingJson::load_from_dir(exe_dir, &mut diag);
+    config.use_scoped_variable_instruction = setting.use_scoped_variable_instruction;
     diag.min_level = if debug_mode {
         WarningLevel::Info.as_i32()
     } else {
@@ -128,7 +130,8 @@ fn load_game(
     };
 
     let game_base = GameBase::load_from_csv(&emuera_core::ci_join(&csv_dir, "GAMEBASE.CSV"), &config, &mut diag)?;
-    let mut constant = ConstantData::load_data(&csv_dir, &config, &mut diag)?;
+    let chara_rename = (config.use_rename_file && setting.use_rename_in_chara_csv).then_some(&rename);
+    let mut constant = ConstantData::load_data_with_rename(&csv_dir, &config, chara_rename, &mut diag)?;
     let mut var_data = VariableData::new(game_base, &constant, &replace);
     let mut idents = IdentifierDictionary::new(&config, &constant);
     let erh_result = HeaderFileLoader::load_header_files(
@@ -630,6 +633,8 @@ fn run_check_cmd(args: &[String]) -> ExitCode {
             debug_mode,
             analysis_mode,
             force_reduce_all,
+            // Only counted here: packing would be wasted work.
+            keep_bodies_unpacked: true,
         },
     ) {
         Ok(res) => res,
@@ -732,6 +737,8 @@ struct RunOptions {
     game_dir: PathBuf,
     inputs: VecDeque<String>,
     auto_wait: bool,
+    /// `--typed-ahead`: a queued input answers a timed input (typed before the timer ran out).
+    typed_ahead: bool,
     save_dir: Option<PathBuf>,
     max_steps: u64,
     seed: u64,
@@ -746,6 +753,7 @@ impl RunOptions {
             game_dir: PathBuf::new(),
             inputs: VecDeque::new(),
             auto_wait: false,
+            typed_ahead: false,
             save_dir: None,
             max_steps: 1_000_000,
             seed: 1,
@@ -759,6 +767,7 @@ impl RunOptions {
             match arg {
                 "-h" | "--help" => return Ok(None),
                 "--auto-wait" => options.auto_wait = true,
+                "--typed-ahead" => options.typed_ahead = true,
                 "--debug" => options.debug = true,
                 "--all" | "--reduce-all" => options.reduce_all = true,
                 "--json" => options.json = true,
@@ -813,11 +822,17 @@ struct RunReport {
     pending_input: Option<InputRequest>,
     warnings: Vec<Warning>,
     error: Option<String>,
+    /// Set when start-up stopped because the ERB load had errors (C# `noError == false`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    erb_load_error: Option<emuera_script::ErbLoadError>,
+    /// Set when start-up stopped because the ERH header load failed (C# `LoadHeaderFiles`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    erh_load_error: Option<emuera_script::ErbLoadError>,
     await_ms: Option<i64>,
 }
 
 fn print_run_usage() {
-    println!("  emuera-cli run <game_dir> [--input <str>] [--inputs <list|@file>] [--auto-wait] [--save-dir <path>] [--max-steps <n>] [--seed <u64>] [--debug] [--all|--reduce-all] [--json]");
+    println!("  emuera-cli run <game_dir> [--input <str>] [--inputs <list|@file>] [--auto-wait] [--typed-ahead] [--save-dir <path>] [--max-steps <n>] [--seed <u64>] [--debug] [--all|--reduce-all] [--json]");
 }
 
 fn run_cmd(args: &[String]) -> ExitCode {
@@ -890,6 +905,10 @@ fn run_game(options: &mut RunOptions, report: &mut RunReport) -> Result<(), Box<
     };
     let mut process = Process::new(game, Box::new(console));
     let result = drive_process(&mut process, options, report);
+    if result.is_err() && process.total_steps() == 0 {
+        report.erb_load_error = process.game().program.load_error.clone();
+        report.erh_load_error = process.game().program.header_load_error.clone();
+    }
     report.steps = process.total_steps();
     report.pending_input = process.pending_input().cloned();
     report.warnings = process.game_mut().diag.drain();
@@ -928,8 +947,12 @@ fn drive_process(
             }
             RunOutcome::WaitInput(request) => {
                 // --auto-wait: timed inputs (TINPUT / timed INPUTMOUSEKEY ...) expire immediately
-                // like the GUI timer, without consuming a queued input.
-                if options.auto_wait && request.timelimit >= 0 {
+                // like the GUI timer, without consuming a queued input. With --typed-ahead a
+                // queued input answers them instead (typed before the timer ran out).
+                if options.auto_wait
+                    && request.timelimit >= 0
+                    && !(options.typed_ahead && !options.inputs.is_empty())
+                {
                     process.submit_input(InputResponse::Timeout)?;
                     continue;
                 }
@@ -978,6 +1001,8 @@ fn next_response(
         return Ok(None);
     };
     let response = match input_type {
+        // An empty line lets the runtime apply the request's default value (C# behavior).
+        InputType::IntValue | InputType::IntButton if value.trim().is_empty() => InputResponse::Str(String::new()),
         InputType::IntValue | InputType::IntButton => InputResponse::Int(
             value.trim().parse().map_err(|_| format!("Expected an integer for {input_type:?}, got {value:?}"))?,
         ),
@@ -1106,10 +1131,10 @@ impl RuntimeConsole for CapturedConsole {
     fn print_html_island_with_sprites(
         &mut self,
         html: &str,
-        no_newline: bool,
+        layer: i64,
         sprites: Option<&dyn emuera_runtime::SpriteLookup>,
     ) -> Result<(), EmueraError> {
-        self.inner.print_html_island_with_sprites(html, no_newline, sprites)
+        self.inner.print_html_island_with_sprites(html, layer, sprites)
     }
     fn set_hovered_button(&mut self, text: String) { self.inner.set_hovered_button(text) }
     fn set_text_box_from_host(&mut self, text: String) { self.inner.set_text_box_from_host(text) }

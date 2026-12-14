@@ -76,6 +76,33 @@ fn key(value: Value) -> String {
     }
 }
 
+/// Scripts read the same XML strings over and over (eraFL: 93% of 4000 XML_GET calls on a
+/// string re-read one of the last eight distinct strings), and parsing is a pure function of
+/// the text, so read-only lookups share recent parses.
+fn parsed_string_target(xml: &str) -> Result<std::rc::Rc<EmXmlDoc>, EmueraError> {
+    use std::{cell::RefCell, rc::Rc};
+    const ENTRIES: usize = 8;
+    const MAX_CACHED_LEN: usize = 64 * 1024;
+    thread_local! {
+        static RECENT: RefCell<Vec<(Box<str>, Rc<EmXmlDoc>)>> = const { RefCell::new(Vec::new()) };
+    }
+    if xml.len() > MAX_CACHED_LEN {
+        return Ok(Rc::new(EmXmlDoc::parse(xml).map_err(code)?));
+    }
+    RECENT.with_borrow_mut(|recent| {
+        if let Some(index) = recent.iter().position(|(text, _)| &**text == xml) {
+            let entry = recent.remove(index);
+            let doc = Rc::clone(&entry.1);
+            recent.insert(0, entry);
+            return Ok(doc);
+        }
+        let doc = Rc::new(EmXmlDoc::parse(xml).map_err(code)?);
+        recent.truncate(ENTRIES - 1);
+        recent.insert(0, (xml.into(), Rc::clone(&doc)));
+        Ok(doc)
+    })
+}
+
 pub(super) fn eval(id: M, args: &[Option<Expr>], ctx: &mut EvalContext<'_>) -> Result<Value, EmueraError> {
     let target = arg(args, 0).expect("checked");
     if matches!(id, M::XmlDocument | M::XmlExist | M::XmlRelease | M::XmlToStr)
@@ -121,8 +148,8 @@ pub(super) fn eval(id: M, args: &[Option<Expr>], ctx: &mut EvalContext<'_>) -> R
         let output_type = int_arg(args, 3, 0, ctx)?;
         let temporary;
         let doc = if string_target {
-            temporary = EmXmlDoc::parse(&value).map_err(code)?;
-            &temporary
+            temporary = parsed_string_target(&value)?;
+            &*temporary
         } else {
             let Some(doc) = ctx.vars.em_ext.xmls.get(&value) else { return Ok(Value::Int(-1)); };
             doc

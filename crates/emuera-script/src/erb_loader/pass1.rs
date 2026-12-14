@@ -1,6 +1,6 @@
 use crate::erb_parser::{BorrowedParsedLine, ParsedLabel, SharpDirective, parse_line_borrowed, parse_sharp_line};
 use crate::instruction::FunctionCode;
-use crate::program::{FunctionLabel, GotoLabelData, InstructionNode, InvalidLineData, LabelId, LineKind, LogicalLine, Program};
+use crate::program::{ErbLoadError, FunctionLabel, GotoLabelData, InstructionNode, InvalidLineData, LabelId, LineKind, LogicalLine, Program};
 use crate::value::{EvalContext, HeadlessConsoleQuery, ValueType, VarsRef};
 use emuera_core::{Config, DiagnosticSink, EraStreamReader, LexOptions, PositionRef, RenameMap, ReplaceConfig, ScriptPosition, Sfmt19937, Warning, WarningLevel};
 use emuera_data::{ConstantData, VariableData};
@@ -9,19 +9,31 @@ use std::borrow::Cow;
 use super::ErbLoadOptions;
 use super::preprocess::PPState;
 
+/// Records the first load error that sets C# `ErbLoader`'s `noError` to false.
+fn note_load_error(program: &mut Program, pos: &ScriptPosition, message: &str) {
+    program.load_error.get_or_insert_with(|| ErbLoadError {
+        file: pos.filename.to_string(),
+        line_no: i64::from(pos.line_no),
+        message: message.to_owned(),
+    });
+}
+
+#[derive(Default)]
+struct BodySize {
+    lines: usize,
+    raw_bytes: usize,
+}
+
+// Keep label strings and diagnostics out of the per-instruction record.
 enum PreParsedLine {
-    Label(ParsedLabel),
+    Label(Box<ParsedLabel>),
     Sharp(u32, u32),
     Instruction {
         code: FunctionCode,
         raw_start: u32,
         raw_len: u32,
     },
-    Invalid {
-        raw_start: u32,
-        raw_len: u32,
-        message: Box<str>,
-    },
+    Invalid(Box<InvalidLineData>),
 }
 
 fn push_packed_str(buf: &mut String, s: &str) -> (u32, u32) {
@@ -41,6 +53,7 @@ pub(super) struct PreParsedSource {
     /// `(number of warnings raised before this line, line number, parsed line)`.
     lines: Vec<(usize, i32, PreParsedLine)>,
     warnings: Vec<Warning>,
+    bodies: Vec<BodySize>,
 }
 
 /// Thread-safe half of Pass 1 for one file: line reading (`_Rename`, `{...}` continuation),
@@ -58,6 +71,7 @@ pub(super) fn pre_parse_source(
     let diag = &mut diag;
     let mut raw_buf = String::new();
     let mut lines = Vec::new();
+    let mut bodies = Vec::new();
     let use_rename = config.use_rename_file && !rename.is_empty();
     let rename_ref = if use_rename { Some(rename) } else { None };
     let file_name: std::sync::Arc<str> = reader.filename().into();
@@ -104,7 +118,7 @@ pub(super) fn pre_parse_source(
             opts.debug_mode,
         ) {
             BorrowedParsedLine::Null => continue,
-            BorrowedParsedLine::Label(lbl) => PreParsedLine::Label(lbl),
+            BorrowedParsedLine::Label(lbl) => PreParsedLine::Label(Box::new(lbl)),
             BorrowedParsedLine::Sharp(after_sharp) => {
                 let (s, l) = push_packed_str(&mut raw_buf, after_sharp);
                 PreParsedLine::Sharp(s, l)
@@ -118,15 +132,27 @@ pub(super) fn pre_parse_source(
                 }
             }
             BorrowedParsedLine::Invalid { raw, message } => {
-                let (raw_start, raw_len) = push_packed_str(&mut raw_buf, raw);
-                PreParsedLine::Invalid {
-                    raw_start,
-                    raw_len,
+                PreParsedLine::Invalid(Box::new(InvalidLineData {
+                    raw: raw.into(),
                     message: message.into_boxed_str(),
-                }
+                }))
             }
         };
 
+        // Count each @function's reservation during parallel parsing. A $label
+        // occupies a line in its current function, while #directives do not.
+        match &item {
+            PreParsedLine::Label(lbl) if !lbl.is_dollar => bodies.push(BodySize::default()),
+            PreParsedLine::Sharp(..) => {}
+            _ => {
+                if let Some(body) = bodies.last_mut() {
+                    body.lines += 1;
+                    if let PreParsedLine::Instruction { raw_len, .. } = &item {
+                        body.raw_bytes += *raw_len as usize;
+                    }
+                }
+            }
+        }
         lines.push((diag.warnings().len(), line_no, item));
     }
 
@@ -142,6 +168,7 @@ pub(super) fn pre_parse_source(
         raw_buf,
         lines,
         warnings: diag.drain(),
+        bodies,
     }
 }
 
@@ -179,7 +206,9 @@ pub(super) fn apply_parsed_source(
     let mut cur_label: Option<LabelId> = None;
     let mut cur_lines: Vec<LogicalLine> = Vec::new();
     let mut cur_raw_buf = String::new();
-    let mut rng = Sfmt19937::from_seed(0);
+    // Every file starts from a freshly seeded generator; copying one is much cheaper than seeding.
+    static SEEDED_RNG: std::sync::LazyLock<Sfmt19937> = std::sync::LazyLock::new(|| Sfmt19937::from_seed(0));
+    let mut rng = SEEDED_RNG.clone();
     let mut console = HeadlessConsoleQuery::default();
     let mut warnings = pre.warnings.into_iter();
     let mut emitted = 0;
@@ -191,34 +220,17 @@ pub(super) fn apply_parsed_source(
         }
     };
 
-    // Lines & raw bytes following each `@` label, so its slices are allocated once instead of
-    // growing (and copying) step by step; a large variant has millions of lines.
-    let mut label_body = vec![0usize; pre.lines.len()];
-    let mut label_raw_bytes = vec![0usize; pre.lines.len()];
-    let mut open_label = None;
-    for (i, (_, _, parsed)) in pre.lines.iter().enumerate() {
-        match parsed {
-            PreParsedLine::Label(lbl) if !lbl.is_dollar => open_label = Some(i),
-            PreParsedLine::Sharp(..) => {}
-            PreParsedLine::Instruction { raw_len, .. } => {
-                if let Some(open) = open_label {
-                    label_body[open] += 1;
-                    label_raw_bytes[open] += *raw_len as usize;
-                }
-            }
-            PreParsedLine::Label(_) | PreParsedLine::Invalid { .. } => {
-                if let Some(open) = open_label {
-                    label_body[open] += 1;
-                }
-            }
-        }
-    }
-
-    for (line_idx, (warn_mark, line_no, parsed)) in pre.lines.into_iter().enumerate() {
+    let mut bodies = pre.bodies.into_iter();
+    for (warn_mark, line_no, parsed) in pre.lines {
         replay(diag, warn_mark);
         let pos = PositionRef::new(&pre.file_name, line_no);
         match parsed {
             PreParsedLine::Label(lbl) => {
+                if lbl.is_error {
+                    // C# ErbLoader: an InvalidLabelLine (or an invalid `$` line) sets noError.
+                    let message = lbl.warn_msg.as_deref().unwrap_or_default();
+                    note_load_error(program, &pos.to_owned(), message);
+                }
                 if let Some(warn) = lbl.warn_msg {
                     diag.warn(
                         warn,
@@ -248,8 +260,9 @@ pub(super) fn apply_parsed_source(
                     if lbl.is_error {
                         fl.is_error = true;
                     }
-                    cur_lines.reserve_exact(label_body[line_idx]);
-                    cur_raw_buf.reserve_exact(label_raw_bytes[line_idx]);
+                    let body = bodies.next().expect("one body size per function");
+                    cur_lines.reserve_exact(body.lines);
+                    cur_raw_buf.reserve_exact(body.raw_bytes);
                     program.labels.push(fl);
                     raw_arg_texts.push((!lbl.arg_text.is_empty()).then_some(lbl.arg_text));
                     cur_label = Some(id);
@@ -317,17 +330,24 @@ pub(super) fn apply_parsed_source(
                     };
                     parse_sharp_line(after_sharp, &mut eval_ctx, opts.debug_mode)
                 };
+                // C# LogicalLineParser.ParseSharpLine returning false sets ErbLoader's noError.
                 match parsed_sharp {
-                    Ok(dir) => apply_sharp_directive(
-                        program.get_label_mut(label_id),
-                        dir,
-                        diag,
-                        &pos.to_owned(),
-                        idents,
-                        config.check_duplicate_identifier.then_some(constant),
-                    ),
+                    Ok(dir) => {
+                        if let Err(message) = apply_sharp_directive(
+                            program.get_label_mut(label_id),
+                            dir,
+                            diag,
+                            &pos.to_owned(),
+                            idents,
+                            config.check_duplicate_identifier.then_some(constant),
+                        ) {
+                            note_load_error(program, &pos.to_owned(), &message);
+                        }
+                    }
                     Err(e) => {
-                        diag.warn(e.to_string(), Some(pos.to_owned()), WarningLevel::Error);
+                        let message = e.to_string();
+                        note_load_error(program, &pos.to_owned(), &message);
+                        diag.warn(message, Some(pos.to_owned()), WarningLevel::Error);
                     }
                 }
             }
@@ -373,21 +393,36 @@ pub(super) fn apply_parsed_source(
                                 };
                                 parse_sharp_line(&decl.dim, &mut eval_ctx, opts.debug_mode)
                             };
-                            match parsed {
-                                Ok(dir) => apply_sharp_directive(
-                                    program.get_label_mut(label_id),
-                                    dir,
-                                    diag,
-                                    &pos.to_owned(),
-                                    idents,
-                                    config.check_duplicate_identifier.then_some(constant),
-                                ),
-                                Err(e) => diag.warn(
-                                    e.to_string(),
-                                    Some(pos.to_owned()),
-                                    WarningLevel::Error,
-                                ),
+                            // Reuse DIM's type/size parsing, but keep scoped shadowing local to
+                            // VARI/VARS. Never turn a rejected declaration into a global write.
+                            let scoped = parsed.and_then(|dir| {
+                                let def = match dir {
+                                    SharpDirective::Dim(def) | SharpDirective::DimS(def)
+                                        if idents.norm_var(&def.name) == key => def,
+                                    _ => return Err(emuera_core::EmueraError::code("不正なローカル変数宣言です")),
+                                };
+                                idents.register_scoped_name(&def.name)?;
+                                Ok(def)
+                            });
+                            let def = match scoped {
+                                Ok(def) => def,
+                                Err(e) => {
+                                    let message = e.to_string();
+                                    diag.warn(&message, Some(pos.to_owned()), WarningLevel::Error);
+                                    cur_lines.push(LogicalLine {
+                                        line_no: pos.line_no,
+                                        kind: LineKind::Invalid(Box::new(InvalidLineData {
+                                            raw: raw_slice.into(),
+                                            message: message.into(),
+                                        })),
+                                    });
+                                    continue;
+                                }
+                            };
+                            if config.check_duplicate_identifier {
+                                warn_erd_identifier_duplicate(&def.name, constant, diag, &pos.to_owned());
                             }
+                            program.get_label_mut(label_id).private_vars_mut().insert(key, def);
                         }
                         match decl.assign {
                             Some(assign) => (FunctionCode::Set, Cow::Owned(assign)),
@@ -402,21 +437,13 @@ pub(super) fn apply_parsed_source(
                     kind: LineKind::Instruction(InstructionNode::with_raw_span(code, start, len)),
                 });
             }
-            PreParsedLine::Invalid {
-                raw_start,
-                raw_len,
-                message,
-            } => {
-                diag.warn(&*message, Some(pos.to_owned()), WarningLevel::Error);
+            PreParsedLine::Invalid(invalid) => {
+                note_load_error(program, &pos.to_owned(), &invalid.message);
+                diag.warn(&*invalid.message, Some(pos.to_owned()), WarningLevel::Error);
                 if cur_label.is_some() {
-                    let raw =
-                        &pre.raw_buf[raw_start as usize..raw_start as usize + raw_len as usize];
                     cur_lines.push(LogicalLine {
                         line_no: pos.line_no,
-                        kind: LineKind::Invalid(Box::new(InvalidLineData {
-                            raw: raw.into(),
-                            message,
-                        })),
+                        kind: LineKind::Invalid(invalid),
                     });
                 }
             }
@@ -434,143 +461,107 @@ fn apply_sharp_directive(
     pos: &ScriptPosition,
     idents: &mut IdentifierDictionary,
     check_erd_duplicates: Option<&ConstantData>,
-) {
+) -> Result<(), String> {
+    // C# LogicalLineParser.ParseSharpLine (1824+v24 L33-187): attributes that do not apply
+    // are level-1 warnings and are ignored; they never mark the function as an error.
+    let warn1 = |diag: &mut DiagnosticSink, msg: String| diag.warn(msg, Some(pos.clone()), WarningLevel::Warn);
     match dir {
-        SharpDirective::Pri => {
-            if !fl.is_event {
-                diag.warn(
-                    format!("イベント関数以外の関数@{}に#PRIは指定できません", fl.name),
-                    Some(pos.clone()),
-                    WarningLevel::Warn,
-                );
-            }
+        SharpDirective::Pri | SharpDirective::Later | SharpDirective::Single => {
+            let tag = match dir {
+                SharpDirective::Pri => "PRI",
+                SharpDirective::Later => "LATER",
+                _ => "SINGLE",
+            };
+            let already = match dir {
+                SharpDirective::Pri => fl.is_pri,
+                SharpDirective::Later => fl.is_later,
+                _ => fl.is_single,
+            };
             if fl.method_return_type.is_some() {
-                diag.warn(
-                    "#FUNCTIONと#PRIは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
+                warn1(diag, format!("式中関数では#{tag}は機能しません"));
+                return Ok(());
+            }
+            if !fl.is_event {
+                warn1(diag, format!("イベント関数以外では#{tag}は機能しません"));
+                return Ok(());
+            }
+            if already {
+                warn1(diag, format!("#{tag}が重複して使われています"));
+                return Ok(());
             }
             if fl.is_only {
-                diag.warn(
-                    "#ONLYと#PRIは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
+                warn1(diag, format!("#ONLYが指定されたイベント関数では#{tag}は機能しません"));
+                return Ok(());
             }
-            fl.is_pri = true;
-        }
-        SharpDirective::Later => {
-            if !fl.is_event {
-                diag.warn(
-                    format!("イベント関数以外の関数@{}に#LATERは指定できません", fl.name),
-                    Some(pos.clone()),
-                    WarningLevel::Warn,
-                );
+            match dir {
+                SharpDirective::Pri => {
+                    if fl.is_later {
+                        warn1(diag, "#PRIと#LATERが重複して使われています(この関数は2度呼ばれます)".into());
+                    }
+                    fl.is_pri = true;
+                }
+                SharpDirective::Later => {
+                    if fl.is_pri {
+                        warn1(diag, "#PRIと#LATERが重複して使われています(この関数は2度呼ばれます)".into());
+                    }
+                    fl.is_later = true;
+                }
+                _ => fl.is_single = true,
             }
-            if fl.method_return_type.is_some() {
-                diag.warn(
-                    "#FUNCTIONと#LATERは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
-            }
-            if fl.is_only {
-                diag.warn(
-                    "#ONLYと#LATERは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
-            }
-            fl.is_later = true;
         }
         SharpDirective::Only => {
-            if !fl.is_event {
-                diag.warn(
-                    format!("イベント関数以外の関数@{}に#ONLYは指定できません", fl.name),
-                    Some(pos.clone()),
-                    WarningLevel::Warn,
-                );
-            }
             if fl.method_return_type.is_some() {
-                diag.warn(
-                    "#FUNCTIONと#ONLYは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
+                warn1(diag, "式中関数では#ONLYは機能しません".into());
+                return Ok(());
             }
-            if fl.is_pri || fl.is_later || fl.is_single {
-                diag.warn(
-                    "#ONLYと#PRI/#LATER/#SINGLEは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
-            }
-            fl.is_only = true;
-        }
-        SharpDirective::Single => {
             if !fl.is_event {
-                diag.warn(
-                    format!("イベント関数以外の関数@{}に#SINGLEは指定できません", fl.name),
-                    Some(pos.clone()),
-                    WarningLevel::Warn,
-                );
-            }
-            if fl.method_return_type.is_some() {
-                diag.warn(
-                    "#FUNCTIONと#SINGLEは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
+                warn1(diag, "イベント関数以外では#ONLYは機能しません".into());
+                return Ok(());
             }
             if fl.is_only {
-                diag.warn(
-                    "#ONLYと#SINGLEは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
+                warn1(diag, "#ONLYが重複して使われています".into());
+                return Ok(());
             }
-            fl.is_single = true;
+            fl.is_only = true;
+            for (set, tag) in [(&mut fl.is_pri, "PRI"), (&mut fl.is_later, "LATER"), (&mut fl.is_single, "SINGLE")] {
+                if std::mem::take(set) {
+                    warn1(diag, format!("このイベント関数には#{tag}が宣言されていますが無視されます"));
+                }
+            }
         }
         SharpDirective::Function | SharpDirective::Functions => {
-            if fl.is_event {
-                diag.warn(
-                    format!("イベント関数@{}に#FUNCTIONは指定できません", fl.name),
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                fl.mark_error("イベント関数に#FUNCTIONが指定されました");
-                return;
-            }
-            if fl.is_pri || fl.is_later || fl.is_only || fl.is_single {
-                diag.warn(
-                    "#PRI/#LATER/#ONLY/#SINGLEと#FUNCTION/#FUNCTIONSは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
-            }
-            if fl.method_return_type.is_some() {
-                diag.warn(
-                    "#FUNCTION/#FUNCTIONSが重複しています",
-                    Some(pos.clone()),
-                    WarningLevel::Warn,
-                );
-                return;
-            }
-            fl.method_return_type = Some(if matches!(dir, SharpDirective::Function) {
-                ValueType::Int
+            let (tag, ty) = if matches!(dir, SharpDirective::Function) {
+                ("FUNCTION", ValueType::Int)
             } else {
-                ValueType::Str
-            });
+                ("FUNCTIONS", ValueType::Str)
+            };
+            if let Some(existing) = fl.method_return_type {
+                let message = if existing == ty {
+                    let message = format!("関数{}にはすでに#{tag}が宣言されています(この行は無視されます)", fl.name);
+                    warn1(diag, message.clone());
+                    message
+                } else {
+                    let other = if existing == ValueType::Int { "FUNCTION" } else { "FUNCTIONS" };
+                    let message = format!("関数{}にはすでに#{other}が宣言されています", fl.name);
+                    diag.warn(&message, Some(pos.clone()), WarningLevel::Error);
+                    message
+                };
+                return Err(message);
+            }
+            if fl.is_event || fl.is_system {
+                let message = format!("システム関数に#{tag}が指定されています");
+                diag.warn(&message, Some(pos.clone()), WarningLevel::Error);
+                return Err(message);
+            }
+            fl.method_return_type = Some(ty);
+            for (set, tag) in [
+                (&mut fl.is_pri, "PRI"), (&mut fl.is_later, "LATER"),
+                (&mut fl.is_single, "SINGLE"), (&mut fl.is_only, "ONLY"),
+            ] {
+                if std::mem::take(set) {
+                    warn1(diag, format!("式中関数では#{tag}は機能しません"));
+                }
+            }
         }
         SharpDirective::LocalSize(n) => {
             if fl.local_length().is_some() {
@@ -594,17 +585,15 @@ fn apply_sharp_directive(
         }
         SharpDirective::Dim(def) | SharpDirective::DimS(def) => {
             if let Err(e) = idents.check_user_private_var_name(&def.name) {
-                diag.warn(e.to_string(), Some(pos.clone()), WarningLevel::Error);
-                return;
+                let message = e.to_string();
+                diag.warn(&message, Some(pos.clone()), WarningLevel::Error);
+                return Err(message);
             }
             let key = idents.norm_var(&def.name);
             if fl.private_vars().contains_key(&key) {
-                diag.warn(
-                    format!("プライベート変数{}は既に定義されています", def.name),
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
+                let message = format!("プライベート変数{}は既に定義されています", def.name);
+                diag.warn(&message, Some(pos.clone()), WarningLevel::Error);
+                return Err(message);
             }
             if let Some(constant) = check_erd_duplicates {
                 warn_erd_identifier_duplicate(&def.name, constant, diag, pos);
@@ -612,6 +601,7 @@ fn apply_sharp_directive(
             fl.private_vars_mut().insert(key, def);
         }
     }
+    Ok(())
 }
 
 /// `VARI` / `VARS` の宣言 (Emuera.NET `LogicalLineParser` の VARI/VARS 分岐に合わせた解釈)。

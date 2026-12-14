@@ -202,10 +202,6 @@ pub(super) fn set_labels_arg(
             } else {
                 TermEndWith::COMMA_ASSIGNMENT
             };
-            let has_explicit_subscript = matches!(
-                wc.collection.get(wc.pointer + 1).map(|e| &e.word),
-                Some(emuera_core::Word::Symbol(':'))
-            );
             let var_expr = {
                 let mut pctx = ParseContext {
                     config,
@@ -286,17 +282,9 @@ pub(super) fn set_labels_arg(
                 break;
             }
 
-            if var.is_ref && has_explicit_subscript {
-                let msg = format!(
-                    "関数@{}の参照型引数{}に添え字は指定できません",
-                    fl.name,
-                    var.name()
-                );
-                diag.warn(&msg, Some(fl.position.to_position()), WarningLevel::Error);
-                fl.mark_error(msg);
-                failed = true;
-                break;
-            }
+            // C# Emuera (`ErbLoader.cs:554`, `else if (!vTerm.Identifier.IsReference)`) skips
+            // formal subscript checks for `REF` parameters and binds the referenced array as a
+            // whole (matching `argument.rs::match_ref_type` on the caller side).
 
             // Formal variable indices must be constant
             if !var.is_ref

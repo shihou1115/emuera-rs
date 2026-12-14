@@ -79,7 +79,7 @@ pArr:2 = pArr:0 + 2
     assert_eq!(game.var_data.int_1d(emuera_data::VariableCode::FLAG)[1], 73);
     save_load::save_to(&root, 0, "v018", &game.config, &game.constant, &game.var_data).unwrap();
     let bytes = fs::read(save_load::save_file_path(&root, &game.config, 0).unwrap()).unwrap();
-    // Captured on 77a8cb2 with the ERB fixture above.
+    // Captured on 77a8cb2 with the ERB fixture above; regenerated after SORTCHARA was fixed to sort in place like C#.
     let mut expected = Vec::new();
     std::io::Read::read_to_end(
         &mut flate2::read::GzDecoder::new(&include_bytes!("fixtures/v017_256_characters.sav.gz")[..]),
