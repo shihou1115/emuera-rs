@@ -996,12 +996,12 @@ fn sif_next_line_errors_are_reported_on_the_sif_line() {
     // (Survey PILOTSIF14 / STRUCTURAL_FINITE_20261116_SIF_IF_MIN).
     let mut h = Harness::new();
     h.load_sources(&[("S.ERB", "
-@A
+@NSA
 SIF 1
   IF 1
   ENDIF
 RETURN
-@B
+@NSB
 SIF 1
 $LBL
 RETURN
@@ -1019,5 +1019,37 @@ SIF 1
         ("SIF文の次の行をIF文にすることはできません".to_owned(), Some(3)),
         ("SIF文の次の行をラベル行にすることはできません".to_owned(), Some(8)),
         ("SIF文の次の行がありません".to_owned(), Some(12)),
+    ]);
+}
+
+#[test]
+fn noskip_nesting_and_unclosed_blocks_follow_csharp_erb_loader() {
+    // C# ErbLoader nest check (Survey NOSKIP_NESTED_REJECTION_20261115, ENDNOSKIP_ORPHAN_20261115,
+    // NOSKIPC01): nested NOSKIP and orphan ENDNOSKIP are errors, and unclosed blocks are popped
+    // innermost-first with "…が見つかりません".
+    let mut h = Harness::new();
+    h.load_sources(&[("N.ERB", "
+@NSA
+NOSKIP
+NOSKIP
+ENDNOSKIP
+ENDNOSKIP
+RETURN
+@NSB
+IF 1
+NOSKIP
+RETURN
+")], reduce_all());
+    let messages: Vec<_> = h
+        .diag
+        .drain()
+        .into_iter()
+        .map(|w| (w.message, w.position.map(|p| p.line_no)))
+        .collect();
+    assert_eq!(messages, [
+        ("NOSKIP系命令が入れ子にされています".to_owned(), Some(4)),
+        ("対応するNOSKIP系命令のないENDNOSKIPです".to_owned(), Some(6)),
+        ("NOSKIPに対応するENDNOSKIPが見つかりません".to_owned(), Some(10)),
+        ("IFに対応するENDIFが見つかりません".to_owned(), Some(9)),
     ]);
 }

@@ -152,6 +152,18 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                     continue;
                 }
 
+                if code == FunctionCode::NOSKIP
+                    && stack.iter().any(|f| f.code == FunctionCode::NOSKIP)
+                {
+                    // C# ErbLoader: a nested NOSKIP is an error and is not pushed.
+                    let msg = "NOSKIP系命令が入れ子にされています";
+                    diag.warn(msg, Some(pos()), WarningLevel::Error);
+                    if let Some(n) = fl.lines[idx].as_instruction_mut() {
+                        n.mark_error(msg);
+                    }
+                    continue;
+                }
+
                 if code.is_block_opener() {
                     stack.push(NestFrame {
                         open_idx: idx,
@@ -397,7 +409,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                                 open_node.set_jump_to_end(Some(idx));
                             }
                         } else {
-                            let msg = "対応するNOSKIPのないENDNOSKIPです";
+                            let msg = "対応するNOSKIP系命令のないENDNOSKIPです";
                             diag.warn(msg, Some(pos()), WarningLevel::Error);
                             if let Some(n) = fl.lines[idx].as_instruction_mut() {
                                 n.mark_error(msg);
@@ -498,11 +510,12 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
         }
     }
 
-    for unclosed in stack {
+    // C# pops the nest stack, so the innermost unclosed block is reported first.
+    for unclosed in stack.into_iter().rev() {
         let pos = fl.pos_for_line(fl.lines[unclosed.open_idx].line_no);
         let closer = match_close_name(unclosed.code);
         let msg = format!(
-            "{}に対応する{}がありません",
+            "{}に対応する{}が見つかりません",
             unclosed.code.canonical_name(),
             closer
         );

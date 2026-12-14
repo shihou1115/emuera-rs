@@ -1294,7 +1294,7 @@ struct ControlFlowMessage<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ControlFlowKind {
-    /// "IFに対応するENDIFがありません" (reported on the opener).
+    /// "IFに対応するENDIFが見つかりません" (reported on the opener; older builds said "がありません").
     Unclosed,
     /// "対応するIFのないENDIFです" (reported on the closer / middle keyword).
     Orphan,
@@ -1305,7 +1305,7 @@ enum ControlFlowKind {
 fn control_flow_message(message: &str) -> Option<ControlFlowMessage<'_>> {
     let message = message.trim();
     if let Some((opener, rest)) = message.split_once("に対応する")
-        && rest.ends_with("がありません")
+        && (rest.ends_with("が見つかりません") || rest.ends_with("がありません"))
         && is_identifier(opener)
     {
         return Some(ControlFlowMessage { keyword: opener, kind: ControlFlowKind::Unclosed });
