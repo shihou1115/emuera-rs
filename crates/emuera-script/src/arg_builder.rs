@@ -516,7 +516,7 @@ pub fn build_instruction_arg(
 ) -> Result<InstructionArg, EmueraError> {
     build_instruction_arg_inner(code, raw_arg, ctx, debug_mode).map_err(|e| {
         let msg = e.to_string();
-        if is_builder_warn_message(&msg) {
+        if is_builder_warn_message(&msg) && code != FunctionCode::CUSTOMDRAWLINE {
             EmueraError::code(format!("{}命令:{msg}", code.canonical_name()))
         } else {
             e
@@ -602,7 +602,8 @@ fn build_instruction_arg_inner(
         )?)),
         ArgKind::StrRaw => {
             if code == FunctionCode::CUSTOMDRAWLINE && raw_arg.is_empty() {
-                return Err(EmueraError::code("CUSTOMDRAWLINEに文字が指定されていません"));
+                // C# CUSTOMDRAWLINE_Instruction warns through ParserMediator, without a prefix.
+                return Err(EmueraError::code("引数が設定されていません"));
             }
             if matches!(code, FunctionCode::BEGIN | FunctionCode::FORCE_BEGIN) {
                 let mut st = StringStream::new(raw_arg);
@@ -634,6 +635,10 @@ fn build_instruction_arg_inner(
             )?)))
         }
         ArgKind::FormStrNullable => {
+            // DRAWLINEFORM is the only C# FORM_STR (non-nullable) instruction.
+            if raw_arg.is_empty() && code == FunctionCode::DRAWLINEFORM {
+                return Err(EmueraError::code("引数が設定されていません"));
+            }
             if raw_arg.is_empty() {
                 return Ok(InstructionArg::StrForm(Box::new(StrFormExpr {
                     literals: Box::new([Box::from("")]),
@@ -858,6 +863,20 @@ fn build_instruction_arg_inner(
                 return Ok(InstructionArg::OptionalVar(None));
             }
             check_arg_count(&mut args, 0, 1, fn_name, ctx)?;
+            // C# checkArgumentType then getChangeableVariable(terms, 1).
+            match args.first() {
+                Some(Some(e)) if e.value_type() != ValueType::Int => {
+                    return Err(EmueraError::code("第1引数の型が正しくありません"));
+                }
+                Some(Some(Expr::Var(v))) if v.is_const && !v.is_calc => {
+                    return Err(EmueraError::code("第1引数に変数以外を指定することはできません"));
+                }
+                Some(Some(Expr::Var(v))) if v.is_const => {
+                    return Err(EmueraError::code("第1引数に変更できない変数を指定することはできません"));
+                }
+                Some(Some(Expr::Var(_))) | Some(None) | None => {}
+                Some(Some(_)) => return Err(EmueraError::code("第1引数に変数以外を指定することはできません")),
+            }
             let var = expect_writable_var(
                 require_arg_at(&args, 0, fn_name)?,
                 false,

@@ -1213,3 +1213,24 @@ RETURN
         "指定された関数名\"@ZZNOFUNC\"は存在しません",
     ]);
 }
+
+#[test]
+fn drawline_and_getint_builders_use_csharp_wording() {
+    let mut h = Harness::new();
+    h.load_sources(&[("D.ERB", "
+@DLA
+#DIM CONST ZZK = 1
+DRAWLINEFORM
+CUSTOMDRAWLINE
+PRINTCPERLINE ZZK
+PRINTCPERLINE 1 + 1
+RETURN
+")], reduce_all());
+    let messages: Vec<_> = h.diag.drain().into_iter().map(|w| w.message).collect();
+    assert_eq!(messages, [
+        "DRAWLINEFORM命令:引数が設定されていません",
+        "引数が設定されていません",
+        "PRINTCPERLINE命令:第1引数に変数以外を指定することはできません",
+        "PRINTCPERLINE命令:第1引数に変数以外を指定することはできません",
+    ]);
+}

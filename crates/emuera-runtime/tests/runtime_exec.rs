@@ -2844,3 +2844,18 @@ fn graphics_methods_check_the_image_before_reading_later_arguments_like_csharp()
         assert!(err.to_string().contains(message), "{body}: {err}");
     }
 }
+
+#[test]
+fn strform_and_shape_errors_follow_csharp_wording() {
+    // C# StrFormMethod wraps expansion errors; toUInt32inArg checks PRINT_RECT/PRINT_SPACE
+    // arguments one at a time (Survey STRFORM_INTERP_20261116, SHAPEIMG229).
+    for (body, message) in [
+        ("PRINTS STRFORM(\"L{1+}R\")", "STRFORM関数:文字列\"L{1+}R\"の展開エラー:式が異常です"),
+        ("PRINT_RECT -1, 1 / (A - A)", "PRINT_RECTの第1引数に負の値(-1)が指定されました"),
+        ("PRINT_SPACE 2147483648", "PRINT_SPACEの第1引数の値(2147483648)が大きすぎます"),
+    ] {
+        let (_root, _saves, mut process) = fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n"), "", true);
+        let err = process.run(1_000_000).expect_err(body);
+        assert!(err.to_string().contains(message), "{body}: {err}");
+    }
+}

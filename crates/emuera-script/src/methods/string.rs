@@ -372,9 +372,24 @@ pub fn eval(
                     allow_private_vars: ctx.private_var_defs,
                     position: ctx.position.map(emuera_core::PositionRef::to_owned),
                 };
-                parse_str_form_str(&template, &mut pctx)?
+                parse_str_form_str(&template, &mut pctx)
             };
-            Ok(Value::Str(eval_str_form(&sf, ctx)?))
+            // C# StrFormMethod wraps every expansion error with the template text.
+            // The position of the failing line (possibly inside a called function) is kept.
+            let wrap = |e: EmueraError| match e {
+                EmueraError::Code { message, position }
+                | EmueraError::IdentifierNotFound { message, position, .. } => EmueraError::Code {
+                    message: format!("STRFORM関数:文字列\"{template}\"の展開エラー:{message}"),
+                    position,
+                },
+                EmueraError::Exe { position, .. } | EmueraError::NotImpl { position, .. } => EmueraError::Code {
+                    message: format!("STRFORM関数:文字列\"{template}\"の展開処理中にエラーが発生しました"),
+                    position,
+                },
+                _ => EmueraError::code(format!("STRFORM関数:文字列\"{template}\"の展開処理中にエラーが発生しました")),
+            };
+            let sf = sf.map_err(wrap)?;
+            Ok(Value::Str(eval_str_form(&sf, ctx).map_err(wrap)?))
         }
         BuiltinMethodId::StrJoin => {
             let Some(Some(Expr::Var(vref))) = args.first() else {

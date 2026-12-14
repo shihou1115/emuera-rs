@@ -645,8 +645,26 @@ fn print_extra<'p>(
             env.console.emit_new_line();
         }
         (PRINT_SPACE | PRINT_RECT, _) => {
-            let params = ints_at(env, arg, pos)?.into_iter().map(i32::try_from)
-                .collect::<Result<Vec<_>, _>>().map_err(|_| EmueraError::code("Shape parameter out of range"))?;
+            // C# toUInt32inArg: each argument is evaluated and checked before the next one.
+            let name = code.canonical_name();
+            let to_u32 = |value: i64, n: usize| -> Result<i32, EmueraError> {
+                if value < 0 {
+                    Err(EmueraError::code(format!("{name}の第{n}引数に負の値({value})が指定されました")))
+                } else {
+                    i32::try_from(value)
+                        .map_err(|_| EmueraError::code(format!("{name}の第{n}引数の値({value})が大きすぎます")))
+                }
+            };
+            let params = env.with_eval_ctx(pos, |ctx| match arg {
+                InstructionArg::Int(expr) | InstructionArg::OptInt(Some(expr)) => Ok(vec![to_u32(eval_int(expr, ctx)?, 1)?]),
+                InstructionArg::IntVec(exprs) => exprs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| to_u32(eval_int(e, ctx)?, i + 1))
+                    .collect(),
+                InstructionArg::Void | InstructionArg::OptInt(None) => Ok(Vec::new()),
+                _ => Err(EmueraError::code("Expected integer arguments")),
+            })?;
             env.console.emit_print_shape(if code == PRINT_SPACE { "space" } else { "rect" }, &params);
         }
         (BAR | BARL, InstructionArg::Bar(b)) => {
