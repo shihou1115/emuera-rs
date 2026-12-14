@@ -410,16 +410,9 @@ pub(crate) fn exec_chara_or_array_instruction(
             }
             // C# ADDCHARA_Instruction: each argument is evaluated and its character added before
             // the next argument is read.
-            let exprs: Vec<Expr> = match arg {
-                InstructionArg::Int(expr) | InstructionArg::OptInt(Some(expr)) => vec![expr.clone()],
-                InstructionArg::IntVec(exprs) => exprs.to_vec(),
-                _ => Vec::new(),
-            };
-            let pos = position(env);
-            for expr in &exprs {
-                let no = env.with_eval_ctx(pos, |ctx| emuera_script::eval_int(expr, ctx))?;
-                env.vars.add_character_use_sp(no, code == ADDSPCHARA, env.constant, env.replace, env.config.compati_sp_chara)?;
-            }
+            for_each_int_arg(env, arg, |env, no| {
+                env.vars.add_character_use_sp(no, code == ADDSPCHARA, env.constant, env.replace, env.config.compati_sp_chara).map(drop)
+            })?;
         }
         ADDDEFCHARA => {
             if env.state.current_frame().is_some_and(|frame| env.program.get_label(frame.top_label).name.as_ref() != "SYSTEM_TITLE") {
@@ -465,9 +458,8 @@ pub(crate) fn exec_chara_or_array_instruction(
             else { env.vars.copy_chara(a, b)?; }
         }
         ADDCOPYCHARA => {
-            for index in ints(env, arg)? {
-                env.vars.add_copy_chara(index, env.constant, env.replace)?;
-            }
+            // C# ADDCOPYCHARA_Instruction copies each character before reading the next argument.
+            for_each_int_arg(env, arg, |env, index| env.vars.add_copy_chara(index, env.constant, env.replace).map(drop))?;
         }
         RESET_STAIN => {
             let chars = ints(env, arg)?;
@@ -920,6 +912,25 @@ fn sort_characters(env: &mut ExecEnv<'_>, sort_key: Option<&(VariableRef, bool)>
     }
     if let Some(assi) = assi {
         env.vars.set_assi(new_pos(assi));
+    }
+    Ok(())
+}
+
+/// Evaluates the integer arguments one at a time, running `f` after each.
+fn for_each_int_arg(
+    env: &mut ExecEnv<'_>,
+    arg: &InstructionArg,
+    mut f: impl FnMut(&mut ExecEnv<'_>, i64) -> Result<(), EmueraError>,
+) -> Result<(), EmueraError> {
+    let exprs: &[Expr] = match arg {
+        InstructionArg::Int(expr) | InstructionArg::OptInt(Some(expr)) => std::slice::from_ref(expr),
+        InstructionArg::IntVec(exprs) => exprs,
+        _ => &[],
+    };
+    let pos = position(env);
+    for expr in exprs {
+        let value = env.with_eval_ctx(pos, |ctx| emuera_script::eval_int(expr, ctx))?;
+        f(env, value)?;
     }
     Ok(())
 }

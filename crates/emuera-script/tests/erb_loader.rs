@@ -1288,3 +1288,16 @@ RETURNF 1
     let messages: Vec<_> = h.diag.drain().into_iter().map(|w| (w.message, w.position.map(|p| p.line_no))).collect();
     assert_eq!(messages, [("OUTPUTLOG命令は#FUNCTION中で使うことはできません".to_owned(), Some(4))]);
 }
+
+#[test]
+fn a_line_that_does_not_start_with_an_identifier_is_invalid() {
+    // C# LexicalAnalyzer.ReadFirstIdentifierWord (Survey OPISOLATED265).
+    let mut h = Harness::new();
+    h.load_sources(&[("P.ERB", "
+@PA
+(A+1)=7
+RETURN
+")], reduce_all());
+    let messages: Vec<_> = h.diag.drain().into_iter().map(|w| (w.message, w.position.map(|p| p.line_no))).collect();
+    assert_eq!(messages, [("不正な文字で行が始まっています".to_owned(), Some(3))]);
+}

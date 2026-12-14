@@ -3251,3 +3251,13 @@ fn addchara_adds_each_character_before_reading_the_next_argument_and_power_write
     assert!(lines.contains("A1"), "{lines}");
     assert!(lines.contains("P231 8"), "{lines}");
 }
+
+#[test]
+fn addcopychara_copies_each_character_before_reading_the_next_argument() {
+    // C# ADDCOPYCHARA_Instruction (Survey BOUNDARY241).
+    let script = "\n@SYSTEM_TITLE\nADDVOIDCHARA\nC = 0\nADDCOPYCHARA PRE(0), PRE(0)\nPRINTFORML A{C} {CHARANUM}\nQUIT\n@PRE(X)\n#FUNCTION\nC = C * 10 + CHARANUM\nRETURNF X\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("A12 3"), "{lines}");
+}
