@@ -3106,3 +3106,40 @@ PRINTFORML E{ARRAYMSORT(LOCALS, LOCAL)} {LOCAL:0}\nQUIT\n";
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("E0 30"), "{lines}");
 }
+
+#[test]
+fn empty_input_takes_the_default_value_like_csharp() {
+    // C# EmueraConsole.doInputToEmueraProgram substitutes the default for an empty line, and an
+    // empty string echo adds no line (Survey ONEINPUTS_DEFAULT_EMPTY01, ONEINPUTS_DYNAMIC_DEFAULT01).
+    let script = "\n@SYSTEM_TITLE\nINPUTS XY\nPRINTFORML A=[%RESULTS%]\nINPUT 7\nPRINTFORML B=[{RESULT}]\nINPUTS\nPRINTFORML C=[%RESULTS%]\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    for _ in 0..3 {
+        let RunOutcome::WaitInput(_) = process.run(1_000_000).unwrap() else { panic!("expected input") };
+        process.submit_input(InputResponse::Str(String::new())).unwrap();
+    }
+    assert_eq!(process.run(1_000_000).unwrap(), RunOutcome::Quit);
+    let lines = printed_lines(&process);
+    let joined = lines.join("\n");
+    assert!(joined.contains("A=[XY]") && joined.contains("B=[7]"), "{joined}");
+    let c = lines.iter().position(|l| l == "C=[]").unwrap();
+    assert!(lines[c - 1].contains("B=[7]"), "{joined}");
+}
+
+#[test]
+fn color_fromrgb_checks_each_component_as_it_is_read() {
+    // C# ColorFromRGBMethod (Survey COLORORDER01, COLORNEGFAULT01).
+    let script = "\n@SYSTEM_TITLE\nA = COLOR_FROMRGB(256, 1 / (B - B), 0)\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("COLOR_FROMRGB");
+    assert!(err.to_string().contains("第１引数が0から255の範囲外です"), "{err}");
+}
+
+#[test]
+fn goto_to_a_missing_label_uses_the_csharp_wording() {
+    // C# GOTO_Instruction warns "指定されたラベル名…は現在の関数内に存在しません" (Survey GOTO_MISSING_LOCAL_LABEL).
+    let script = "\n@SYSTEM_TITLE\nGOTO NOWHERE\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("GOTO missing label");
+    let all = format!("{err}\n{}", printed_lines(&process).join("\n"));
+    assert!(all.contains("指定されたラベル名\"$NOWHERE\"は現在の関数内に存在しません"), "{all}");
+}

@@ -394,6 +394,18 @@ impl Process {
         let Some(req) = &self.pending else {
             return Err(EmueraError::code("入力要求が存在しません"));
         };
+        // C# EmueraConsole.doInputToEmueraProgram: an empty line takes the default value when
+        // one is set and no input timer is running.
+        let response = match response {
+            InputResponse::Str(s) if s.is_empty() && req.has_def_value && req.timelimit <= 0 => {
+                match req.input_type {
+                    InputType::IntValue | InputType::IntButton => InputResponse::Int(req.def_int_value),
+                    InputType::StrValue | InputType::StrButton => InputResponse::Str(req.def_str_value.clone()),
+                    _ => InputResponse::Str(s),
+                }
+            }
+            other => other,
+        };
         if !req.accepts(&response) {
             return Err(EmueraError::code(format!(
                 "入力要求(ID {})に対して不正な入力種別です",

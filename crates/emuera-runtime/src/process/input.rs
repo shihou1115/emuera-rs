@@ -303,8 +303,11 @@ pub(super) fn apply_script_input(
                 value = value.chars().take(1).collect();
             }
             env.console.emit_set_is_timeout(timed_out);
-            env.console.emit_print(&value);
-            env.console.emit_new_line();
+            // C# echoes with Print(str) + PrintFlush(false); an empty string adds no line.
+            if !value.is_empty() {
+                env.console.emit_print(&value);
+                env.console.emit_new_line();
+            }
             env.vars.set_results(value);
             store_mouse_input(env.vars, mouse.0, mouse.1);
         }

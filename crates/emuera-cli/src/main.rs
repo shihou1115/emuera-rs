@@ -983,6 +983,8 @@ fn next_response(
         return Ok(None);
     };
     let response = match input_type {
+        // An empty line lets the runtime apply the request's default value (C# behavior).
+        InputType::IntValue | InputType::IntButton if value.trim().is_empty() => InputResponse::Str(String::new()),
         InputType::IntValue | InputType::IntButton => InputResponse::Int(
             value.trim().parse().map_err(|_| format!("Expected an integer for {input_type:?}, got {value:?}"))?,
         ),

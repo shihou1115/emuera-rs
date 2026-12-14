@@ -146,15 +146,16 @@ pub fn eval(
             )),
         },
         BuiltinMethodId::ColorFromRgb => {
-            let r = eval_int(args[0].as_ref().unwrap(), ctx)?;
-            let g = eval_int(args[1].as_ref().unwrap(), ctx)?;
-            let b = eval_int(args[2].as_ref().unwrap(), ctx)?;
-            if !(0..=255).contains(&r) || !(0..=255).contains(&g) || !(0..=255).contains(&b) {
-                return Err(EmueraError::code(
-                    "COLOR_FROMRGB関数の引数は0から255の間で指定してください",
-                ));
+            // C# ColorFromRGBMethod checks each component right after reading it.
+            let mut rgb = [0_i64; 3];
+            for (i, label) in ["第１", "第２", "第３"].into_iter().enumerate() {
+                let v = eval_int(args[i].as_ref().unwrap(), ctx)?;
+                if !(0..=255).contains(&v) {
+                    return Err(EmueraError::code(format!("{label}引数が0から255の範囲外です")));
+                }
+                rgb[i] = v;
             }
-            Ok(Value::Int((r << 16) | (g << 8) | b))
+            Ok(Value::Int((rgb[0] << 16) | (rgb[1] << 8) | rgb[2]))
         }
         BuiltinMethodId::ColorFromName => {
             let name = eval_str(args[0].as_ref().unwrap(), ctx)?;

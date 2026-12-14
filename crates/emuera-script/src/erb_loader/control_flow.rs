@@ -637,7 +637,7 @@ fn link_of(
                 Some(Link::Line { target, drop_arg: drop_linked_goto_arg && target_ok })
             } else {
                 (code == FunctionCode::GOTO)
-                    .then(|| Link::Error(format!("ジャンプ先ラベル\"${target_name}\"が見つかりません")))
+                    .then(|| Link::Error(format!("指定されたラベル名\"${target_name}\"は現在の関数内に存在しません")))
             }
         }
         FunctionCode::RETURNF => {
