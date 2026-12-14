@@ -287,19 +287,20 @@ pub fn eval(
             Ok(Value::Int(cp))
         }
         BuiltinMethodId::Convert => {
-            let val = eval_int_arg(args, 0, ctx)?;
+            // C# ConvertMethod reads and checks the radix before the value.
             let radix = eval_int_arg(args, 1, ctx)?;
+            if !matches!(radix, 2 | 8 | 10 | 16) {
+                return Err(EmueraError::code(
+                    "CONVERT関数の第２引数は2, 8, 10, 16のいずれかでなければなりません",
+                ));
+            }
+            let val = eval_int_arg(args, 0, ctx)?;
             let u = val as u64;
             let out = match radix {
                 2 => format!("{u:b}"),
                 8 => format!("{u:o}"),
-                10 => val.to_string(),
                 16 => format!("{u:x}"),
-                _ => {
-                    return Err(EmueraError::code(
-                        "CONVERT関数の2番目の引数は2, 8, 10, 16のいずれかでなければなりません",
-                    ));
-                }
+                _ => val.to_string(),
             };
             Ok(Value::Str(out))
         }

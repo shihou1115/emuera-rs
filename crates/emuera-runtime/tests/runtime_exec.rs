@@ -3062,3 +3062,12 @@ fn getexplv_follows_csharp_loop_bounds() {
     assert!(lines.contains("L-1 0"), "{lines}");
     assert!(err.to_string().contains("インデックスが配列の境界外です"), "{err}");
 }
+
+#[test]
+fn convert_checks_the_radix_before_reading_the_value() {
+    // C# ConvertMethod evaluates and validates the radix first (Survey COVCONVERT, CONVERT_FINAL).
+    let script = "\n@SYSTEM_TITLE\nPRINTS CONVERT(1 / (A - A), 3)\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("CONVERT radix 3");
+    assert!(err.to_string().contains("CONVERT関数の第２引数は2, 8, 10, 16のいずれかでなければなりません"), "{err}");
+}
