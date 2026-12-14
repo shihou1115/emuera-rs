@@ -289,7 +289,6 @@ fn begin_title(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
-    proc.state.noskip_depth = 0;
     sync_skip(proc);
     proc.console.reset_style();
     delete_all_prev_state(proc);
@@ -379,7 +378,6 @@ fn begin_first(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
-    proc.state.noskip_depth = 0;
     sync_skip(proc);
     call_forced(proc, "EVENTFIRST", true)?;
     Ok(StepResult::Continue)
@@ -427,7 +425,6 @@ fn calltrain_command(proc: &Process, idx: usize) -> i64 {
 }
 
 fn begin_train(proc: &mut Process) -> Step {
-    proc.state.noskip_depth = 0;
     sync_skip(proc);
     let g = &mut proc.game;
     g.var_data.update_in_begin_train(&g.replace);
@@ -666,7 +663,6 @@ fn begin_after_train(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
-    proc.state.noskip_depth = 0;
     sync_skip(proc);
     set_state(proc, SystemStateCode::Normal);
     call_forced(proc, "EVENTEND", true)?;
@@ -678,7 +674,6 @@ fn begin_ablup(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
-    proc.state.noskip_depth = 0;
     sync_skip(proc);
     set_state(proc, SystemStateCode::AblupCallShowJuel);
     call_forced(proc, "SHOW_JUEL", false)?;
@@ -725,7 +720,6 @@ fn begin_turnend(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
-    proc.state.noskip_depth = 0;
     sync_skip(proc);
     call_forced(proc, "EVENTTURNEND", true)?;
     set_state(proc, SystemStateCode::Normal);
@@ -741,7 +735,6 @@ fn begin_shop(proc: &mut Process) -> Step {
         return Ok(StepResult::Continue);
     }
     proc.state.skip_disp = false;
-    proc.state.noskip_depth = 0;
     sync_skip(proc);
     set_state(proc, SystemStateCode::ShopCallEventShop);
     if !call(proc, "EVENTSHOP", true)? {
@@ -859,7 +852,6 @@ fn end_call_event_buy(proc: &mut Process) -> Step {
 
 fn begin_data_loaded(proc: &mut Process) -> Step {
     proc.state.skip_disp = false;
-    proc.state.noskip_depth = 0;
     proc.state.calltrain_active = false;
     proc.state.calltrain_count = 0;
     proc.state.calltrain_index = 0;

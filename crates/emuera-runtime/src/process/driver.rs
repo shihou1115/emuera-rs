@@ -40,7 +40,6 @@ impl Process {
         self.quit = false;
         self.state.pending_input_kind = None;
         self.state.skip_disp = false;
-        self.state.noskip_depth = 0;
         self.state.calltrain_active = false;
         self.state.calltrain_count = 0;
         self.state.calltrain_index = 0;

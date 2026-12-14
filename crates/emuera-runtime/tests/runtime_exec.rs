@@ -3330,3 +3330,14 @@ fn erh_load_errors_stop_at_title_and_global_ref_conflicts_are_checked_first() {
         assert!(!lines.contains("AFTER"), "{lines}");
     }
 }
+
+#[test]
+fn nested_noskip_overwrites_the_single_saved_skip_flag_like_csharp() {
+    // C# NOSKIP saves skipPrint into one `saveSkip` field, so an inner NOSKIP (seeing false)
+    // makes the outer ENDNOSKIP leave skipping off (Survey SKIPDISP_COMMAND_NESTING_NORMAL_NESTED).
+    let script = "\n@SYSTEM_TITLE\nSKIPDISP 1\nNOSKIP\nCALL INNER\nENDNOSKIP\nPRINTFORML AFTER={ISSKIP()}\nSKIPDISP 0\nQUIT\n@INNER\nNOSKIP\nENDNOSKIP\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("AFTER=0"), "{lines}");
+}

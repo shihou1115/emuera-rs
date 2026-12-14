@@ -564,7 +564,6 @@ pub(super) fn exec_instruction<'p>(
             env.state.clear_function_list();
             env.state.set_current_line(None);
             env.state.skip_disp = false;
-            env.state.noskip_depth = 0;
             env.state.calltrain_active = false;
             env.state.calltrain_count = 0;
             env.state.calltrain_index = 0;
@@ -668,12 +667,17 @@ pub(super) fn exec_instruction<'p>(
             if node.jump_to_end().is_none() {
                 return Err(EmueraError::code("対応するENDNOSKIPのないNOSKIPです"));
             }
-            env.state.noskip_depth += 1;
+            // C# NOSKIP: saveSkip = skipPrint; skipPrint = false.
+            env.state.save_skip = env.state.skip_disp;
+            env.state.skip_disp = false;
             env.console.emit_set_is_skip(env.state.skip_print());
             shift(env)
         }
         C::ENDNOSKIP => {
-            env.state.noskip_depth = env.state.noskip_depth.saturating_sub(1);
+            // C# ENDNOSKIP: if (saveSkip) skipPrint = true.
+            if env.state.save_skip {
+                env.state.skip_disp = true;
+            }
             env.console.emit_set_is_skip(env.state.skip_print());
             shift(env)
         }

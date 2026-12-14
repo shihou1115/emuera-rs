@@ -560,7 +560,9 @@ pub struct ProcessState {
     pub static_privates: StaticPrivates,
     pub method_stack: usize,
     pub skip_disp: bool,
-    pub noskip_depth: usize,
+    /// C# `saveSkip`: the skip flag NOSKIP saw, restored by ENDNOSKIP. One slot, so nested
+    /// NOSKIP blocks overwrite it.
+    pub save_skip: bool,
     pub force_kana: i64,
     pub calltrain_active: bool,
     pub calltrain_count: i64,
@@ -597,7 +599,7 @@ impl ProcessState {
             static_privates: Default::default(),
             method_stack: 0,
             skip_disp: false,
-            noskip_depth: 0,
+            save_skip: false,
             force_kana: 0,
             calltrain_active: false,
             calltrain_count: 0,
@@ -631,7 +633,7 @@ impl ProcessState {
     }
 
     pub fn skip_print(&self) -> bool {
-        self.skip_disp && self.noskip_depth == 0
+        self.skip_disp
     }
 
     pub fn reset_static_privates(&mut self) {
@@ -777,7 +779,6 @@ impl ProcessState {
         }
         self.frames.clear();
         self.begin_type = BeginType::Null;
-        self.noskip_depth = 0;
     }
 
     /// Restores the interpreter state from `saved` after a successful debug command or expression,

@@ -1236,7 +1236,7 @@ mod tests {
         assert_eq!(*env.next_request_id, 42);
         assert!(env.state.pending_input_kind.is_none());
 
-        env.state.noskip_depth = 1;
+        env.state.skip_disp = false;
         let result = exec_non_flow_instruction(&mut env, FunctionCode::PRINTW, &arg).unwrap();
         assert_eq!(result, StepResult::WaitInput(crate::console::InputRequest::new(42, InputType::EnterKey)));
         assert!(matches!(env.state.pending_input_kind, Some(PendingScriptInput::Wait)));
