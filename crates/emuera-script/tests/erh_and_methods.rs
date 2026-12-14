@@ -1211,10 +1211,11 @@ fn audit_case_is_accepts_any_binary_operator() {
 #[test]
 fn audit_math_overflow_and_precision_edges() {
     let mut env = TestEnv::new("audit_math", None);
-    // CBRT is exact for perfect cubes (f64 powf(1/3) gives 3.999.. for 64).
-    assert_eq!(env.eval_int("CBRT(64)"), 4);
+    // C# CBRT truncates Math.Pow(v, 1.0 / 3.0): 64 gives 3.999.. and so 3 (Survey MATHINVOKE).
+    assert_eq!(env.eval_int("CBRT(64)"), 3);
     assert_eq!(env.eval_int("CBRT(63)"), 3);
-    assert_eq!(env.eval_int("CBRT(1000000)"), 100);
+    assert_eq!(env.eval_int("CBRT(125)"), 4);
+    assert_eq!(env.eval_int("CBRT(1000000)"), 99);
     assert_eq!(env.eval_int("CBRT(0)"), 0);
     assert_eq!(env.eval_int("CBRT(9223372036854775807)"), 2_097_151);
     assert!(env.eval("CBRT(-8)").is_err());

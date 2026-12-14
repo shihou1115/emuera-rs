@@ -27,8 +27,10 @@ pub fn check_args(
         }
         BuiltinMethodId::GetBit => {
             check_fixed_types(name, args, &[ValueType::Int, ValueType::Int])?;
+            // C# checks only an unreduced SingleTerm here; `-1` is a unary-minus term, so
+            // negative bits are reported at run time after the first argument is evaluated.
             if let Some(Some(Expr::Int(bit))) = args.get(1)
-                && !(0..=63).contains(bit)
+                && *bit > 63
             {
                 return Err(EmueraError::code(format!(
                     "GETBIT関数の第２引数({bit})が範囲(０～６３)を超えています"
@@ -288,15 +290,8 @@ pub fn eval(
             if v < 0 {
                 return Err(EmueraError::code("CBRT関数の引数に負の値が指定されました"));
             }
-            let target = v as i128;
-            let mut r = (v as f64).cbrt().floor() as i128;
-            while (r + 1) * (r + 1) * (r + 1) <= target {
-                r += 1;
-            }
-            while r * r * r > target {
-                r -= 1;
-            }
-            r as i64
+            // C# CbrtMethod: (Int64)Math.Pow(v, 1.0 / 3.0), so CBRT(64) is 3.
+            (v as f64).powf(1.0 / 3.0) as i64
         }
         BuiltinMethodId::Power => {
             let x = eval_arg_int(args, 0, ctx)?;

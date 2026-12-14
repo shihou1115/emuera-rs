@@ -2932,3 +2932,16 @@ fn nosames_evaluates_every_argument_before_comparing() {
     let err = process.run(1_000_000).expect_err("NOSAMES must evaluate the third argument");
     assert!(err.to_string().contains("0による除算が行なわれました"), "{err}");
 }
+
+#[test]
+fn getbit_negative_literal_is_checked_after_the_first_argument() {
+    // C# GetbitMethod.CheckArgumentType only sees unreduced SingleTerms, so `-1` is checked at
+    // run time after argument 0 is evaluated (Survey MATHSTATIC257).
+    let script = "\n@SYSTEM_TITLE\nGETBIT 1 / (A - A), -1\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("GETBIT");
+    assert!(err.to_string().contains("0による除算が行なわれました"), "{err}");
+    let (_root, _saves, mut process) = fixture("\n@SYSTEM_TITLE\nA = GETBIT(1, -1)\nQUIT\n", "", true);
+    let err = process.run(1_000_000).expect_err("GETBIT -1");
+    assert!(err.to_string().contains("GETBIT関数の第２引数(-1)が範囲(０～６３)を超えています"), "{err}");
+}
