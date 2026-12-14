@@ -846,25 +846,56 @@ fn ordered_bounds(start: i64, end: Option<i64>, len: usize) -> (i64, i64) {
 }
 
 fn sort_characters(env: &mut ExecEnv<'_>, sort_key: Option<&(VariableRef, bool)>, order: SortOrder) -> Result<(), EmueraError> {
+    // C# SORTCHARA_Instruction + VariableEvaluator.SortChara(fixMaster: true): the key element is
+    // evaluated first, then the list is sorted in place (ties keep the current order) with MASTER
+    // pinned at its index; TARGET/ASSI follow their characters.
     let var = if let Some((var, _is_str)) = sort_key {
         var.clone()
     } else {
         named_var(env, "NO")?
     };
     let mut dst = Operand::resolve(env, &var)?;
-    let mut keys = Vec::new();
-    for i in 0..env.vars.characters.len() {
+    let count = env.vars.characters.len();
+    if count <= 1 {
+        return Ok(());
+    }
+    let mut keys = Vec::with_capacity(count);
+    for i in 0..count {
         dst.indices[0] = i as i64;
-        keys.push((i as i64, dst.read(env)?));
+        keys.push((i, dst.read(env)?));
     }
-    let master = usize::try_from(env.vars.master()).ok().filter(|&i| i < keys.len());
-    let fixed = master.map(|i| keys.remove(i));
-    keys.sort_by(|(_, a), (_, b)| compare(a, b, order));
-    if let Some((index, key)) = fixed {
-        keys.insert(index as usize, (index, key));
+    let in_range = |v: i64| usize::try_from(v).ok().filter(|&i| i < count);
+    let master = in_range(env.vars.master());
+    let target = in_range(env.vars.target());
+    let assi = in_range(env.vars.assi());
+    if let Some(master) = master {
+        if count <= 2 {
+            return Ok(());
+        }
+        keys.remove(master);
     }
-    let permutation: Vec<_> = keys.into_iter().map(|(i, _)| i).collect();
-    reorder_characters(env, &permutation)
+    keys.sort_by(|(_, a), (_, b)| {
+        let cmp = match (a, b) {
+            (Value::Str(a), Value::Str(b)) => compare_locale(a, b),
+            _ => compare(a, b, SortOrder::Ascending),
+        };
+        if order == SortOrder::Descending { cmp.reverse() } else { cmp }
+    });
+    let mut permutation: Vec<usize> = keys.into_iter().map(|(i, _)| i).collect();
+    if let Some(master) = master {
+        permutation.insert(master, master);
+    }
+    let mut old: Vec<Option<_>> = std::mem::take(&mut *env.vars.characters).into_iter().map(Some).collect();
+    let reordered: Vec<_> = permutation.iter().map(|&i| old[i].take().expect("permutation")).collect();
+    env.vars.characters.extend(reordered);
+    let new_pos = |old: usize| permutation.iter().position(|&i| i == old).expect("permutation") as i64;
+    if let Some(target) = target {
+        env.vars.set_target(new_pos(target));
+    }
+    if let Some(assi) = assi {
+        env.vars.set_assi(new_pos(assi));
+    }
+    Ok(())
 }
 
 fn reorder_characters(env: &mut ExecEnv<'_>, indices: &[i64]) -> Result<(), EmueraError> {

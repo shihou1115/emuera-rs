@@ -2902,3 +2902,24 @@ QUIT\n\
         assert!(!printed_lines(&process).iter().any(|l| l.contains("LEFT")), "{body}");
     }
 }
+
+#[test]
+fn sortchara_sorts_the_list_directly_with_stable_ties_and_pinned_master() {
+    // C# VariableEvaluator.SortChara sorts in place (ties by current order) and keeps MASTER
+    // at its index; it does not reuse PICKUPCHARA's swap algorithm (Survey SORTCHARA195).
+    let script = "\n@SYSTEM_TITLE\n\
+ADDVOIDCHARA\nADDVOIDCHARA\nADDVOIDCHARA\nADDVOIDCHARA\nADDVOIDCHARA\n\
+NO:0 = 30\nNO:1 = 10\nNO:2 = 20\nNO:3 = 0\nNO:4 = 40\n\
+CFLAG:0:1 = 2\nCFLAG:1:1 = -1\nCFLAG:2:1 = 2\nCFLAG:3:1 = 0\nCFLAG:4:1 = 1\n\
+MASTER = -1\nTARGET = 0\nASSI = 2\n\
+SORTCHARA CFLAG:0:1\nPRINTFORML A {NO:0} {NO:1} {NO:2} {NO:3} {NO:4} T{TARGET} S{ASSI}\n\
+SORTCHARA CFLAG:0:1, BACK\nPRINTFORML B {NO:0} {NO:1} {NO:2} {NO:3} {NO:4}\n\
+MASTER = 1\nSORTCHARA NO\nPRINTFORML C {NO:0} {NO:1} {NO:2} {NO:3} {NO:4} M{MASTER}\n\
+QUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("A 10 0 40 30 20 T3 S4"), "{lines}");
+    assert!(lines.contains("B 30 20 40 0 10"), "{lines}");
+    assert!(lines.contains("C 0 20 10 30 40 M1"), "{lines}");
+}
