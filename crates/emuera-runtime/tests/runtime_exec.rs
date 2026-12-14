@@ -3083,3 +3083,13 @@ fn encodetouni_follows_csharp_checks() {
     assert!(lines.contains("E-1 128512"), "{lines}");
     assert!(err.to_string().contains("ENCOIDETOUNI関数の第２引数(1)が第１引数の文字列(A)の文字数を超えています"), "{err}");
 }
+
+#[test]
+fn getnumb_rejects_an_unknown_variable_before_reading_the_key() {
+    // C# GetnumBMethod resolves the name first (Survey GETNUMBORDER01, GETNUM222).
+    let script = "\n@SYSTEM_TITLE\nLOCALS '= \"NO_SUCH_VAR\"\nA = GETNUMB(LOCALS, KEYFN())\nQUIT\n@KEYFN\n#FUNCTIONS\nPRINTL KEY_EVAL\nRETURNF \"X\"\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("GETNUMB unknown variable");
+    assert!(err.to_string().contains("GETNUMBの1番目の引数(\"NO_SUCH_VAR\")が変数名ではありません"), "{err}");
+    assert!(!printed_lines(&process).iter().any(|l| l.contains("KEY_EVAL")));
+}

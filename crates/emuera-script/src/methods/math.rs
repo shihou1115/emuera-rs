@@ -536,10 +536,18 @@ pub fn eval(
             }
         }
         BuiltinMethodId::GetNumB => {
+            // C# GetnumBMethod resolves the variable before reading the key, and its error
+            // message evaluates the first argument a second time.
             let var_name = eval_str(args[0].as_ref().unwrap(), ctx)?;
+            let resolved = ctx.idents.resolve_variable(&var_name, None, None)?;
+            if resolved.is_none() {
+                let again = eval_str(args[0].as_ref().unwrap(), ctx)?;
+                return Err(EmueraError::code(format!(
+                    "GETNUMBの1番目の引数(\"{again}\")が変数名ではありません"
+                )));
+            }
             let key = eval_str(args[1].as_ref().unwrap(), ctx)?;
             let dim = opt_int(args, 2, ctx)?;
-            let resolved = ctx.idents.resolve_variable(&var_name, None, None)?;
             match resolved {
                 Some(ResolvedVariable::Builtin(code) | ResolvedVariable::Local(code)) => {
                     builtin_keyword(code, &key, dim, ctx)
