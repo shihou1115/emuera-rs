@@ -279,15 +279,26 @@ pub(crate) fn exec_non_flow_instruction_at<'p>(
                     let values = env.with_eval_ctx(pos, |ctx| {
                         args.iter().map(|e| eval_int(e, ctx)).collect::<Result<Vec<_>, _>>()
                     })?;
+                    // C# ScriptProc SETCOLOR/SETBGCOLOR: the packed form is masked, the
+                    // component form is range-checked (both instructions say "SETCOLOR").
                     match values.as_slice() {
-                        [packed] if (0..=0xffffff).contains(packed) => *packed,
-                        [r, g, b] if values.iter().all(|v| (0..=255).contains(v)) => {
+                        [packed] => *packed & 0xFF_FFFF,
+                        [r, g, b] => {
+                            if *r < 0 || *g < 0 || *b < 0 {
+                                return Err(EmueraError::code("SETCOLORの引数に0未満の値が指定されました"));
+                            }
+                            if *r > 255 || *g > 255 || *b > 255 {
+                                return Err(EmueraError::code("SETCOLORの引数に255を超える値が指定されました"));
+                            }
                             (r << 16) | (g << 8) | b
                         }
                         _ => return Err(EmueraError::code("Invalid RGB color")),
                     }
                 }
                 InstructionArg::ColorByName(name) => {
+                    if name.eq_ignore_ascii_case("transparent") {
+                        return Err(EmueraError::code("無色透明(Transparent)は色として指定できません"));
+                    }
                     let expr = emuera_script::Expr::BuiltinCall {
                         id: emuera_script::BuiltinMethodId::ColorFromName,
                         args: Box::new([Some(emuera_script::Expr::Str(name.clone()))]),

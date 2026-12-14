@@ -2783,3 +2783,24 @@ fn array_search_functions_evaluate_range_then_indices_then_target_like_csharp() 
     quit(&mut process);
     assert_eq!(flags(&process, 4), [3, 3412, 0, 231]);
 }
+
+#[test]
+fn setcolor_masks_packed_values_and_checks_components_like_csharp() {
+    // C# ScriptProc SETCOLOR/SETBGCOLOR (Survey SETCOLOR_SETBGCOLOR_COMPONENT_AND_PACKED_BOUNDARIES_20261115).
+    let (_root, _saves, mut process) = fixture(
+        "\n@SYSTEM_TITLE\nSETCOLOR -1\nGETCOLOR\nFLAG:0 = RESULT\nSETBGCOLOR 16777216\nGETBGCOLOR\nFLAG:1 = RESULT\nQUIT\n",
+        "",
+        true,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 2), [0xFF_FFFF, 0]);
+    for (body, message) in [
+        ("SETCOLOR 256, 0, 0", "SETCOLORの引数に255を超える値が指定されました"),
+        ("SETBGCOLOR 0, -1, 0", "SETCOLORの引数に0未満の値が指定されました"),
+        ("SETCOLORBYNAME Transparent", "無色透明(Transparent)は色として指定できません"),
+    ] {
+        let (_root, _saves, mut process) = fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n"), "", true);
+        let err = process.run(1_000_000).unwrap_err();
+        assert!(err.to_string().contains(message), "{body}: {err}");
+    }
+}
