@@ -390,19 +390,23 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                         }
                     }
                     FunctionCode::CATCH => {
-                        if let Some(top) = stack.last_mut()
+                        // C# pops the TRYC line, points it at this CATCH and pushes the CATCH,
+                        // which ENDCATCH then closes.
+                        if let Some(top) = stack.last()
                             && top.code.is_try_c()
                         {
-                            if top.in_else_or_catch {
-                                let msg = "CATCHが重複しています";
-                                diag.warn(msg, Some(pos()), WarningLevel::Error);
-                                if let Some(n) = fl.lines[idx].as_instruction_mut() {
-                                    n.mark_error(msg);
-                                }
-                            } else {
-                                top.in_else_or_catch = true;
-                                top.branches.push(idx);
+                            let frame = stack.pop().unwrap();
+                            if let Some(tn) = fl.lines[frame.open_idx].as_instruction_mut() {
+                                tn.set_jump_to_end(Some(idx));
                             }
+                            stack.push(NestFrame {
+                                open_idx: idx,
+                                code,
+                                branches: vec![idx],
+                                in_else_or_catch: false,
+                                has_case: false,
+                                data_count: 0,
+                            });
                         } else {
                             let msg = "対応するTRYC系命令がありません";
                             diag.warn(msg, Some(pos()), WarningLevel::Error);
@@ -413,7 +417,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                     }
                     FunctionCode::ENDCATCH => {
                         if let Some(top) = stack.last()
-                            && top.code.is_try_c()
+                            && top.code == FunctionCode::CATCH
                         {
                             let frame = stack.pop().unwrap();
                             for b in frame.branches {

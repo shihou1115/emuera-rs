@@ -1526,7 +1526,8 @@ pub fn match_close_name(open: FunctionCode) -> &'static str {
         FunctionCode::DATALIST => "ENDLIST",
         FunctionCode::STRDATA => "ENDDATA",
         c if c.is_print_data() => "ENDDATA",
-        c if c.is_try_c() => "ENDCATCH",
+        c if c.is_try_c() => "CATCH",
+        FunctionCode::CATCH => "ENDCATCH",
         c if c.is_try_list() => "ENDFUNC",
         _ => "END",
     }

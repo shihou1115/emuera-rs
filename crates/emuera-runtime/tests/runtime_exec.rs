@@ -3341,3 +3341,15 @@ fn nested_noskip_overwrites_the_single_saved_skip_flag_like_csharp() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("AFTER=0"), "{lines}");
 }
+
+#[test]
+fn tryc_pairs_with_catch_and_an_unclosed_catch_is_reported_at_the_catch() {
+    // C# ErbLoader pops the TRYC at CATCH and pushes the CATCH, so a missing ENDCATCH is
+    // reported on the CATCH line and the TRYC still finds it (Survey CATCH_REQUIRED_MISSING_ENDCATCH).
+    let script = "\n@SYSTEM_TITLE\nPRINTL BEFORE\nTRYCCALL MISSING_INNER\nPRINTL AFTER_TRY\nCATCH\nPRINTL CATCH_BODY\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("警告Lv2:test.erb:6行目:CATCHに対応するENDCATCHが見つかりません"), "{lines}");
+    assert!(lines.contains("BEFORE\nCATCH_BODY"), "{lines}");
+}

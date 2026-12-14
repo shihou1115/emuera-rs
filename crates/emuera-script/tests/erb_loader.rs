@@ -1301,3 +1301,27 @@ RETURN
     let messages: Vec<_> = h.diag.drain().into_iter().map(|w| (w.message, w.position.map(|p| p.line_no))).collect();
     assert_eq!(messages, [("不正な文字で行が始まっています".to_owned(), Some(3))]);
 }
+
+#[test]
+fn catch_and_endcatch_pair_through_the_nest_stack_like_csharp() {
+    // C# ErbLoader: CATCH replaces the TRYC on the nest stack, ENDCATCH needs a CATCH on top.
+    let mut h = Harness::new();
+    h.load_sources(&[("C.ERB", "
+@CA
+TRYCCALL NOWHERE
+ENDCATCH
+TRYCCALL NOWHERE
+CATCH
+CATCH
+ENDCATCH
+RETURN
+")], reduce_all());
+    let messages: Vec<_> = h.diag.drain().into_iter()
+        .filter(|w| w.level == emuera_core::WarningLevel::Error)
+        .map(|w| (w.message, w.position.map(|p| p.line_no))).collect();
+    assert_eq!(messages, [
+        ("対応するCATCHのないENDCATCHです".to_owned(), Some(4)),
+        ("対応するTRYC系命令がありません".to_owned(), Some(7)),
+        ("TRYCCALLに対応するCATCHが見つかりません".to_owned(), Some(3)),
+    ]);
+}
