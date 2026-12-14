@@ -1138,4 +1138,18 @@ mod tests {
         tw_alloc.ext_int_3d("TA", 2, 3, 2, &z3);
         assert_eq!(tw_unalloc.out, tw_alloc.out);
     }
+
+    #[test]
+    fn empty_chara_file_reports_the_text_reader_error() {
+        // C# CheckDataByFilename falls back to the eramaker text reader for any non-binary file
+        // (Survey CHARQUERY_CORRUPT).
+        let dir = TempDir::new("emptychara");
+        let w = make_world(true, true);
+        let path = chara_path(&dir.0, "broken").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        let result = check_chara_data(&dir.0, "broken", &w.config, &w.vars);
+        assert_eq!(result.state, EraDataState::InvalidFile);
+        assert_eq!(result.data_message, "読み取るべき数値がありません");
+    }
 }
