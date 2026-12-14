@@ -2923,3 +2923,12 @@ QUIT\n";
     assert!(lines.contains("B 30 20 40 0 10"), "{lines}");
     assert!(lines.contains("C 0 20 10 30 40 M1"), "{lines}");
 }
+
+#[test]
+fn nosames_evaluates_every_argument_before_comparing() {
+    // C# NosamesMethod collects all values first (Survey VARIADIC261).
+    let script = "\n@SYSTEM_TITLE\nA = NOSAMES(1, 1, 1 / (A - A))\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("NOSAMES must evaluate the third argument");
+    assert!(err.to_string().contains("0による除算が行なわれました"), "{err}");
+}

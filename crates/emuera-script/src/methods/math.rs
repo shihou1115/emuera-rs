@@ -373,25 +373,22 @@ pub fn eval(
             }
             count
         }
-        // Private mod v16: returns 1 iff ALL arguments are pairwise distinct
+        // C# NosamesMethod evaluates every argument before checking for duplicates.
         BuiltinMethodId::NoSames => {
             let first = args[0].as_ref().unwrap();
+            let mut distinct = true;
             if first.value_type() == ValueType::Int {
                 let mut seen = HashSet::with_capacity(args.len());
                 for a in args.iter().flatten() {
-                    if !seen.insert(eval_int(a, ctx)?) {
-                        return Ok(Value::Int(0));
-                    }
+                    distinct &= seen.insert(eval_int(a, ctx)?);
                 }
             } else {
                 let mut seen = HashSet::with_capacity(args.len());
                 for a in args.iter().flatten() {
-                    if !seen.insert(eval_str(a, ctx)?) {
-                        return Ok(Value::Int(0));
-                    }
+                    distinct &= seen.insert(eval_str(a, ctx)?);
                 }
             }
-            1
+            i64::from(distinct)
         }
         BuiltinMethodId::AllSames => {
             let first = args[0].as_ref().unwrap();
