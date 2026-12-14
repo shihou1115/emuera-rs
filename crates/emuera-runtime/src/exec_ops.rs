@@ -1037,11 +1037,11 @@ fn mutate<'p>(
             })?;
         }
         Power(p) => {
-            let dst = Operand::resolve(env, &p.dst)?;
+            // C# ScriptProc POWER: X, Y, the range checks, then VariableDest.SetValue (which
+            // evaluates the destination's subscripts last).
             let (base, exp) = env.with_eval_ctx(pos, |ctx| Ok::<_, EmueraError>((eval_int(&p.base, ctx)?, eval_int(&p.exp, ctx)?)))?;
-            // C# ScriptProc POWER: same checks and wording as the POWER function.
             let value = emuera_script::methods::math::checked_f64_to_i64((base as f64).powf(exp as f64), "累乗")?;
-            dst.write(env, Value::Int(value))?;
+            Operand::resolve(env, &p.dst)?.write(env, Value::Int(value))?;
         }
         _ => return Err(EmueraError::code("Invalid mutation arguments")),
     }

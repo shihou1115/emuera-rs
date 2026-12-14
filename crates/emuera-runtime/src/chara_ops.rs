@@ -408,7 +408,16 @@ pub(crate) fn exec_chara_or_array_instruction(
             if code == ADDSPCHARA && !env.config.compati_sp_chara {
                 return Err(EmueraError::code(emuera_script::methods::chara::SP_CHARA_DISABLED));
             }
-            for no in ints(env, arg)? {
+            // C# ADDCHARA_Instruction: each argument is evaluated and its character added before
+            // the next argument is read.
+            let exprs: Vec<Expr> = match arg {
+                InstructionArg::Int(expr) | InstructionArg::OptInt(Some(expr)) => vec![expr.clone()],
+                InstructionArg::IntVec(exprs) => exprs.to_vec(),
+                _ => Vec::new(),
+            };
+            let pos = position(env);
+            for expr in &exprs {
+                let no = env.with_eval_ctx(pos, |ctx| emuera_script::eval_int(expr, ctx))?;
                 env.vars.add_character_use_sp(no, code == ADDSPCHARA, env.constant, env.replace, env.config.compati_sp_chara)?;
             }
         }

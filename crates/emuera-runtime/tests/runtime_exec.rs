@@ -3240,3 +3240,14 @@ fn skipdisp_skips_print_family_lines_without_evaluating_arguments() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("K0"), "{lines}");
 }
+
+#[test]
+fn addchara_adds_each_character_before_reading_the_next_argument_and_power_writes_last() {
+    // C# ADDCHARA_Instruction (Survey ADDSPCHARA215) and ScriptProc POWER (Survey BITPOWERSWAP184).
+    let script = "\n@SYSTEM_TITLE\nC = 0\nADDCHARA PRE(1), PRE(1)\nPRINTFORML A{C}\nB = 0\nPOWER LOCAL:MARK(1), MARK(2), MARK(3)\nPRINTFORML P{B} {LOCAL:1}\nQUIT\n@PRE(X)\n#FUNCTION\nC = C * 10 + CHARANUM\nRETURNF X\n@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF X\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("A1"), "{lines}");
+    assert!(lines.contains("P231 8"), "{lines}");
+}
