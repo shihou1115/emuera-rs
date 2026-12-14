@@ -797,11 +797,23 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
         HtmlTagSplit(hts) => {
             let src = env.with_eval_ctx(pos, |ctx| eval_str(&hts.src, ctx))?;
             if let Some(parts) = emuera_console::html::html_tag_split(&src) {
-                let dst = match &hts.dst {
+                // C# HTML_TAGSPLIT_Instruction: the count is written first, then the parts are
+                // copied into the whole array from index 0 (`Var.GetArray()`), so the
+                // destination's subscript is never evaluated.
+                let total = parts.len() as i64;
+                if let Some(var) = &hts.count_var {
+                    Operand::resolve(env, var)?.write(env, Value::Int(total))?;
+                } else {
+                    env.vars.set_result(total);
+                }
+                let mut dst = match &hts.dst {
                     Some(dst) => dst.clone(),
                     None => named_var(env, "RESULTS")?,
                 };
-                write_parts(env, &dst, hts.count_var.as_ref(), parts)?;
+                dst.args = Box::default();
+                let dst = Operand::resolve(env, &dst)?;
+                let len = dst.row_len(env)?;
+                dst.write_row(env, 0, parts.into_iter().take(len).map(Value::Str).collect())?;
             } else if let Some(var) = &hts.count_var {
                 Operand::resolve(env, var)?.write(env, Value::Int(-1))?;
             } else {

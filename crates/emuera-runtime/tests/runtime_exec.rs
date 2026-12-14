@@ -3026,3 +3026,17 @@ fn strlen_instruction_measures_the_raw_argument_text() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("L5") && lines.contains("U3"), "{lines}");
 }
+
+#[test]
+fn html_tagsplit_writes_the_count_first_and_fills_the_array_from_zero() {
+    // C# HTML_TAGSPLIT sets the count and then copies into `Var.GetArray()`, ignoring the
+    // destination subscript (Survey HTMLTEXT201).
+    let script = "\n@SYSTEM_TITLE\n\
+HTML_TAGSPLIT \"a<b>c\", LOCALS:MARK(2), LOCAL:MARK(1)\n\
+PRINTFORML T{B} {LOCAL:1} [%LOCALS:0%][%LOCALS:1%][%LOCALS:2%]\nQUIT\n\
+@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF X\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("T1 3 [a][&lt;b&gt;][c]"), "{lines}");
+}
