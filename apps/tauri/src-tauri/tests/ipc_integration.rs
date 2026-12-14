@@ -133,7 +133,11 @@ fn diagnostic_analysis_resolves_real_script_context_and_safe_fixes() {
         assert!(args.quick_fixes[0].edit.is_none());
     }
 
-    let conflict = analyze_warning("関数名パラメータ強化はユーザー定義の広域変数名に使用されています");
+    // C# CheckUserLabelName never reports a function named after a user ERH global, so the
+    // loader stays silent; the analyzer still explains the message when it is pasted in.
+    let conflict_message = "関数名パラメータ強化はユーザー定義の広域変数名に使用されています";
+    assert!(state.warnings.iter().all(|warning| warning.message != conflict_message));
+    let conflict = analyze(conflict_message, 15);
     assert_eq!(conflict.category, Category::NameConflict);
     let def = conflict.identifiers[0].definition.as_ref().unwrap();
     assert_eq!((def.line, def.text.as_str()), (2, "#DIMS パラメータ強化"));

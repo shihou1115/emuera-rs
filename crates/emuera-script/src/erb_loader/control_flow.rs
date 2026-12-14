@@ -331,8 +331,9 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                         if let Some(loop_frame) = stack.iter_mut().rev().find(|f| f.is_loop()) {
                             loop_frame.branches.push(idx);
                         } else {
+                            // C# ErbLoader.cs:1051 wording.
                             let msg = format!(
-                                "ループ外で{}が使用されています",
+                                "REPEAT, FOR, WHILE, DOの中以外で{}文が使われました",
                                 code.canonical_name()
                             );
                             diag.warn(&msg, Some(pos()), WarningLevel::Error);

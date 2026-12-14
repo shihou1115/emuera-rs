@@ -615,6 +615,49 @@ fn dollar_label_named_like_instruction_is_not_warned() {
 }
 
 #[test]
+fn function_label_collisions_follow_csharp_check_user_label_name() {
+    // C# IdentifierDictionary.CheckUserLabelName (1824+v24 L207-254): a function named after a
+    // user ERH global is never reported (ShinEraTenseiP `@SKILLNUM` vs `#DIM SKILLNUM`), system
+    // variable / instruction names are level-1 warnings, and an expression-function name is a
+    // level-1 "override" warning while AllowFunctionOverloading is on, a level-2 error when off.
+    let mut h = Harness::new();
+    h.idents
+        .add_user_var(
+            emuera_data::UserDefinedVarDef {
+                name: "SKILLNUM".into(), is_str: false, is_savedata: false, is_global: false,
+                is_const: false, is_ref: false, chara_data: false,
+                scope: emuera_data::UserDefScope::Static, lengths: vec![1],
+                default_int: vec![], default_str: vec![],
+            },
+            &mut h.var_data,
+        )
+        .unwrap();
+    assert_eq!(h.idents.check_user_label_name("SKILLNUM", false), (None, false));
+    assert_eq!(
+        h.idents.check_user_label_name("LOOP", false),
+        (Some("関数名LOOPはEmueraの変数もしくは命令で使われています".into()), false)
+    );
+    assert_eq!(
+        h.idents.check_user_label_name("FLAG", false),
+        (Some("関数名FLAGはEmueraの変数で使われています".into()), false)
+    );
+    assert_eq!(
+        h.idents.check_user_label_name("TOSTR", false),
+        (Some("関数名TOSTRはEmueraの式中関数を上書きします".into()), false)
+    );
+
+    let strict = Config { allow_function_overloading: false, ..h.config.clone() };
+    let idents = IdentifierDictionary::new(&strict, &h.constant);
+    assert_eq!(
+        idents.check_user_label_name("TOSTR", false),
+        (Some("関数名TOSTRはEmueraの式中関数名として使われています".into()), true)
+    );
+    let quiet = Config { warn_function_overloading: false, ..h.config.clone() };
+    let idents = IdentifierDictionary::new(&quiet, &h.constant);
+    assert_eq!(idents.check_user_label_name("TOSTR", false), (None, false));
+}
+
+#[test]
 fn em_ee_semicolon_caret_uncomments_instructions_and_preprocessor_directives() {
     let mut h = Harness::new();
     let program = h.load_sources(&[("test.erb", "

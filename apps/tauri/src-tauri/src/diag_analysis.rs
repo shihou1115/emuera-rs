@@ -292,6 +292,9 @@ fn classify_message(message: &str) -> MessageDetail<'_> {
             "はEmueraの変数名として使われています", "はマクロに使用されています",
             "は既にマクロ名に使用されています", "は参照型関数名に使用されています",
             "は参照型関数の名称に使用されています",
+            "はEmueraの変数で使われています", "はEmueraの変数もしくは命令で使われています",
+            "はEmueraの式中関数を上書きします", "はEmueraの式中関数名として使われています",
+            "はEmueraの予約語と衝突しています。Emuera専用構文の構文解析に支障をきたす恐れがあります",
         ].iter().find_map(|suffix| s.strip_suffix(suffix)))
     {
         (NameConflict, Some(name), Usage::Value)
@@ -1295,7 +1298,7 @@ enum ControlFlowKind {
     Unclosed,
     /// "対応するIFのないENDIFです" (reported on the closer / middle keyword).
     Orphan,
-    /// "ループ外でBREAKが使用されています", "ELSEの後にELSEIFが置かれています"…
+    /// "REPEAT, FOR, WHILE, DOの中以外でBREAK文が使われました", "ELSEの後にELSEIFが置かれています"…
     Misplaced,
 }
 
@@ -1313,7 +1316,8 @@ fn control_flow_message(message: &str) -> Option<ControlFlowMessage<'_>> {
     {
         return Some(ControlFlowMessage { keyword, kind: ControlFlowKind::Orphan });
     }
-    let misplaced = message.strip_prefix("ループ外で").and_then(|r| r.strip_suffix("が使用されています"))
+    let misplaced = message.strip_prefix("REPEAT, FOR, WHILE, DOの中以外で")
+        .and_then(|r| r.strip_suffix("文が使われました"))
         .or_else(|| ["ELSEの後に", "CASEELSEの後に"].iter()
             .find_map(|p| message.strip_prefix(p)).and_then(|r| r.strip_suffix("が置かれています")));
     misplaced.filter(|keyword| is_identifier(keyword))
