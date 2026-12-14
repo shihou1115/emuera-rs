@@ -110,8 +110,8 @@ fn load_game(
         analysis_mode,
     );
     let mut config = Config::load_from_dir(exe_dir, &csv_dir, analysis_mode, &mut diag)?;
-    config.use_scoped_variable_instruction =
-        emuera_core::SettingJson::load_from_dir(exe_dir, &mut diag).use_scoped_variable_instruction;
+    let setting = emuera_core::SettingJson::load_from_dir(exe_dir, &mut diag);
+    config.use_scoped_variable_instruction = setting.use_scoped_variable_instruction;
     diag.min_level = if debug_mode {
         WarningLevel::Info.as_i32()
     } else {
@@ -130,7 +130,8 @@ fn load_game(
     };
 
     let game_base = GameBase::load_from_csv(&emuera_core::ci_join(&csv_dir, "GAMEBASE.CSV"), &config, &mut diag)?;
-    let mut constant = ConstantData::load_data(&csv_dir, &config, &mut diag)?;
+    let chara_rename = (config.use_rename_file && setting.use_rename_in_chara_csv).then_some(&rename);
+    let mut constant = ConstantData::load_data_with_rename(&csv_dir, &config, chara_rename, &mut diag)?;
     let mut var_data = VariableData::new(game_base, &constant, &replace);
     let mut idents = IdentifierDictionary::new(&config, &constant);
     let erh_result = HeaderFileLoader::load_header_files(
@@ -1110,10 +1111,10 @@ impl RuntimeConsole for CapturedConsole {
     fn print_html_island_with_sprites(
         &mut self,
         html: &str,
-        no_newline: bool,
+        layer: i64,
         sprites: Option<&dyn emuera_runtime::SpriteLookup>,
     ) -> Result<(), EmueraError> {
-        self.inner.print_html_island_with_sprites(html, no_newline, sprites)
+        self.inner.print_html_island_with_sprites(html, layer, sprites)
     }
     fn set_hovered_button(&mut self, text: String) { self.inner.set_hovered_button(text) }
     fn set_text_box_from_host(&mut self, text: String) { self.inner.set_text_box_from_host(text) }

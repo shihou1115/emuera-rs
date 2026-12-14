@@ -1531,7 +1531,7 @@ pub const fn instruction_meta(code: FunctionCode) -> InstructionMeta {
         C::ONEBINPUTS => ("ONEBINPUTS", A::SpInputS),
         C::SKIPLOG => ("SKIPLOG", A::IntExpression),
         C::HTML_PRINT_ISLAND => ("HTML_PRINT_ISLAND", A::SpHtmlPrint),
-        C::HTML_PRINT_ISLAND_CLEAR => ("HTML_PRINT_ISLAND_CLEAR", A::Void),
+        C::HTML_PRINT_ISLAND_CLEAR => ("HTML_PRINT_ISLAND_CLEAR", A::IntExpressionNullable),
         C::TOOLTIP_SETFONT => ("TOOLTIP_SETFONT", A::StrExpression),
         C::TOOLTIP_SETFONTSIZE => ("TOOLTIP_SETFONTSIZE", A::IntExpression),
         C::TOOLTIP_CUSTOM => ("TOOLTIP_CUSTOM", A::IntExpression),

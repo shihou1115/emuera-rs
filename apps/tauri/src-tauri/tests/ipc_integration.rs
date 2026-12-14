@@ -439,13 +439,50 @@ fn host_input_origin_and_primitive_response() {
     assert!(p.console().is_active());
     assert_ne!(p.console().get_key(65), 0);
     // H1: mouse down -> kind=1, WinForms Left=0x100000, x=12, y=300-321=-21, live cbg_hit=123
-    let mouse_batch = app.submit_primitive_input(1, 0x10_0000, None, Some(12), Some(300));
+    let mouse_batch = app.submit_primitive_input(1, 0x10_0000, None, Some(12), Some(300), None, None);
     assert!(mouse_batch.error.is_none(), "{:?}", mouse_batch.error);
     assert!(app.get_plain_log().contains("1/1048576/12/-21/123"));
     // H1: key down -> kind=3, vk=65, keydata=65 | Shift(0x10000) = 65601
-    let key_batch = app.submit_primitive_input(3, 65, Some(0x1_0000), None, None);
+    let key_batch = app.submit_primitive_input(3, 65, Some(0x1_0000), None, None, None, None);
     assert!(key_batch.quit, "{:?}", key_batch.error);
     assert!(app.get_plain_log().contains("3/65/65601/0/0"));
+}
+
+#[test]
+fn primitive_mouse_forwards_button_values_for_ee_and_vvii() {
+    for (vvii_setting, expected_col) in [(false, 0usize), (true, 5usize)] {
+        let game = fixture(
+            "RESULTS:0 = keep\n\
+             RESULTS:5 = stale\n\
+             INPUTMOUSEKEY\n\
+             PRINTFORML STR:{RESULT:5}/%RESULTS:0%/%RESULTS:5%\n\
+             INPUTMOUSEKEY\n\
+             PRINTFORML INT:{RESULT:5}/%RESULTS:0%/%RESULTS:5%\n\
+             QUIT",
+        );
+        if vvii_setting {
+            fs::write(game.0.join("setting.json"), r#"{"FontAntialias":1}"#).unwrap();
+        }
+        let mut app = AppSession::new();
+        let snapshot = app.load_game(game.0.clone(), None, false);
+        assert_loaded(&snapshot);
+        assert_eq!(snapshot.pending_input.unwrap().input_type, InputType::PrimitiveMouseKey);
+
+        let str_batch = app.submit_primitive_input(1, 0x10_0000, None, Some(5), Some(5), None, Some("POPUP".into()));
+        assert!(str_batch.error.is_none(), "{:?}", str_batch.error);
+        let int_batch = app.submit_primitive_input(1, 0x10_0000, None, Some(5), Some(5), Some(77), None);
+        assert!(int_batch.quit, "{:?}", int_batch.error);
+
+        let log = app.get_plain_log();
+        if expected_col == 5 {
+            assert!(log.contains("STR:0/keep/POPUP"), "{log}");
+            assert!(log.contains("INT:77/keep/"), "{log}");
+            assert!(!log.contains("INT:77/keep/POPUP"), "{log}");
+        } else {
+            assert!(log.contains("STR:0/POPUP/stale"), "{log}");
+            assert!(log.contains("INT:77/POPUP/stale"), "{log}");
+        }
+    }
 }
 
 #[cfg(windows)]

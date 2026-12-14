@@ -305,8 +305,8 @@ impl ConsoleQuery for LlmConsoleQuery<'_> {
         fn set_flow_input(&mut self, def: i64, mouse: Option<bool>, can_skip: Option<bool>, force_skip: Option<bool>);
         fn set_flow_inputs(&mut self, enable: bool, def_str: Option<&str>);
         fn emit_set_messkip(&mut self, skip: bool);
-        fn emit_print_html_island(&mut self, html: &str, no_newline: bool, lookup: Option<&emuera_script::SpriteSizeLookup<'_>>) -> Result<(), EmueraError>;
-        fn emit_clear_html_island(&mut self);
+        fn emit_print_html_island(&mut self, html: &str, layer: i64, lookup: Option<&emuera_script::SpriteSizeLookup<'_>>) -> Result<(), EmueraError>;
+        fn emit_clear_html_island(&mut self, layer: Option<i64>);
         fn emit_set_tooltip_font(&mut self, name: &str);
         fn emit_set_tooltip_font_size(&mut self, size: i32);
         fn emit_set_tooltip_custom(&mut self, enabled: bool);
@@ -491,7 +491,7 @@ pub trait RuntimeConsole: ConsoleQuery {
     fn set_text_box_from_host(&mut self, _text: String) {  }
     fn current_text_box(&self) -> &str { "" }
     fn flow_input_state(&self) -> FlowInputState { FlowInputState::default() }
-    fn print_html_island_with_sprites(&mut self, _html: &str, _no_newline: bool, _sprites: Option<&dyn SpriteLookup>) -> Result<(), EmueraError> { Ok(()) }
+    fn print_html_island_with_sprites(&mut self, _html: &str, _layer: i64, _sprites: Option<&dyn SpriteLookup>) -> Result<(), EmueraError> { Ok(()) }
     /// `PRINTBUTTONC` / `PRINTBUTTONLC`: pads to `print_c_length` then prints the button.
     fn print_button_c(&mut self, text: &str, value: ButtonValue, right_align: bool, config: &Config) {
         let pad = (config.print_c_length.max(0) as usize)
@@ -888,13 +888,13 @@ impl ConsoleQuery for HeadlessConsole {
         self.messkip = skip;
     }
 
-    fn emit_print_html_island(&mut self, html: &str, no_newline: bool, lookup: Option<&emuera_script::SpriteSizeLookup<'_>>) -> Result<(), EmueraError> {
+    fn emit_print_html_island(&mut self, html: &str, layer: i64, lookup: Option<&emuera_script::SpriteSizeLookup<'_>>) -> Result<(), EmueraError> {
         let adapter = lookup.map(FnSpriteLookup);
-        self.print_html_island_with_sprites(html, no_newline, adapter.as_ref().map(|lookup| lookup as &dyn SpriteLookup))
+        self.print_html_island_with_sprites(html, layer, adapter.as_ref().map(|lookup| lookup as &dyn SpriteLookup))
     }
 
-    fn emit_clear_html_island(&mut self) {
-        self.inner.clear_html_island();
+    fn emit_clear_html_island(&mut self, layer: Option<i64>) {
+        self.inner.clear_html_island(layer);
         self.sync_frontend_events();
     }
 
@@ -1358,8 +1358,8 @@ impl RuntimeConsole for HeadlessConsole {
         self.flow_input.clone()
     }
 
-    fn print_html_island_with_sprites(&mut self, html: &str, no_newline: bool, sprites: Option<&dyn SpriteLookup>) -> Result<(), EmueraError> {
-        self.inner.print_html_island(html, no_newline, sprites)?;
+    fn print_html_island_with_sprites(&mut self, html: &str, layer: i64, sprites: Option<&dyn SpriteLookup>) -> Result<(), EmueraError> {
+        self.inner.print_html_island(html, layer, sprites)?;
         self.sync_frontend_events();
         Ok(())
     }

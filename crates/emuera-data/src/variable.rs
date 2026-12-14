@@ -931,7 +931,11 @@ impl VariableData {
     }
 
     pub fn set_results(&mut self, s: impl Into<String>) {
-        if let Some(slot) = self.data_string_array[VariableCode::RESULTS.slot_index()].first_mut() {
+        self.set_results_at(0, s);
+    }
+
+    pub fn set_results_at(&mut self, index: usize, s: impl Into<String>) {
+        if let Some(slot) = self.data_string_array[VariableCode::RESULTS.slot_index()].get_mut(index) {
             *slot = Some(s.into());
         }
     }

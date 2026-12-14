@@ -30,7 +30,12 @@ impl std::error::Error for XmlError {}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum NodeKind {
     Document,
-    Element { name: String, attrs: Vec<(String, String)> },
+    Element {
+        name: String,
+        attrs: Vec<(String, String)>,
+        #[serde(default)]
+        is_empty: bool,
+    },
     Text(String),
     CData(String),
     Comment(String),
@@ -183,8 +188,9 @@ impl EmXmlDoc {
                         check_chars(&value)?;
                         attrs.push((key.to_owned(), value.into_owned()));
                     }
-                    let id = doc.append(parent, NodeKind::Element { name, attrs });
-                    if matches!(event, Event::Start(_)) {
+                    let is_empty = matches!(event, Event::Empty(_));
+                    let id = doc.append(parent, NodeKind::Element { name, attrs, is_empty });
+                    if !is_empty {
                         parent = id;
                     }
                 }
@@ -258,6 +264,9 @@ impl EmXmlDoc {
     }
 
     fn append(&mut self, parent: NodeId, kind: NodeKind) -> NodeId {
+        if let NodeKind::Element { is_empty, .. } = &mut self.node_mut(parent).kind {
+            *is_empty = false;
+        }
         let id = self.nodes.len();
         self.nodes.push(Some(XmlNode { parent: Some(parent), children: Vec::new(), kind }));
         self.node_mut(parent).children.push(id);
@@ -423,7 +432,7 @@ impl EmXmlDoc {
                     self.write_node(child, result);
                 }
             }
-            NodeKind::Element { name, attrs } => {
+            NodeKind::Element { name, attrs, is_empty } => {
                 result.push('<');
                 result.push_str(name);
                 for (key, value) in attrs {
@@ -433,7 +442,7 @@ impl EmXmlDoc {
                     result.push_str(&escape_xml_attribute(value));
                     result.push('"');
                 }
-                if node.children.is_empty() {
+                if node.children.is_empty() && *is_empty {
                     result.push_str(" />");
                 } else {
                     result.push('>');
@@ -508,7 +517,8 @@ impl EmXmlDoc {
                             doc.import(source, child, id);
                         }
                     }
-                    (NodeKind::Element { .. }, 1) => {
+                    (NodeKind::Element { is_empty, .. }, 1) => {
+                        *is_empty = false;
                         doc.clear_children(id);
                         if !value.is_empty() {
                             doc.append_text(id, value);
@@ -787,7 +797,7 @@ mod tests {
         assert_eq!(doc.select_from("..", attr).unwrap(), [item]);
         assert!(doc.select("..").unwrap().is_empty());
         assert_eq!(doc.select("//item[@code='ab']/value | //item[@code='ab']/@code | //item[@code='ab']").unwrap(), [item, attr, value]);
-        for xpath in ["", "/root/", "///root", "//child::item", "//item[@code='x]", "//item[not(@code]", "//item[1][", "//item|"] {
+        for xpath in ["", "/root/", "///root", "//bogus::item", "//child::", "::item", "//child::@code", "//item[@code='x]", "//item[not(@code]", "//item[1][", "//item|"] {
             assert!(doc.select(xpath).is_err(), "{xpath}");
         }
     }
@@ -850,6 +860,107 @@ mod tests {
         assert_eq!(doc.add_node("/", false, 0, "<x/>", &[]).unwrap(), 1);
         assert!(doc.add_node("/", false, 0, "<y/>", &[]).is_err());
         assert_eq!(doc.outer_xml((0, None)), "<x />");
+    }
+
+    #[test]
+    fn preserves_empty_vs_explicit_close_tags() {
+        let doc = EmXmlDoc::parse("<r><div></div><div/></r>").unwrap();
+        assert_eq!(doc.outer_xml((0, None)), "<r><div></div><div /></r>");
+
+        // eraFL UIC_ADD pattern: <container name='a'><div></div></container> + attributes
+        let mut uic = EmXmlDoc::parse("<layout><containers id='1'></containers></layout>").unwrap();
+        assert_eq!(
+            uic.add_node(
+                "//containers[@id='1']",
+                false,
+                0,
+                "<container name='main'><div></div></container>",
+                &[],
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            uic.add_attribute(
+                "//containers[@id='1']/container[@name='main']/div",
+                false,
+                0,
+                "border",
+                "0px",
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            uic.inner_xml(first(&uic, "//containers[@id='1']/container[@name='main']")),
+            "<div border=\"0px\"></div>"
+        );
+
+        let mut mod_doc = EmXmlDoc::parse("<r><a/><b/><b>text</b><div><x/></div></r>").unwrap();
+        assert_eq!(mod_doc.set("/r/a", false, 1, "").unwrap(), 1);
+        assert_eq!(mod_doc.outer_xml(first(&mod_doc, "/r/a")), "<a></a>");
+        assert_eq!(mod_doc.set("/r/b[1]", false, 2, "").unwrap(), 1);
+        assert_eq!(mod_doc.outer_xml(first(&mod_doc, "/r/b[1]")), "<b />");
+        assert_eq!(mod_doc.set("/r/b[2]", false, 2, "").unwrap(), 1);
+        assert_eq!(mod_doc.outer_xml(first(&mod_doc, "/r/b[2]")), "<b></b>");
+        assert_eq!(mod_doc.remove_node("/r/div/x", false).unwrap(), 1);
+        assert_eq!(mod_doc.outer_xml(first(&mod_doc, "/r/div")), "<div></div>");
+    }
+
+    #[test]
+    fn xpath_standard_axes_and_namespace_names() {
+        // eraFL CC_MODIFIER pattern: descendant:: inside predicate
+        let skills = EmXmlDoc::parse(
+            "<root><defname id='1'><skill><modifier/></skill></defname><defname id='2'><modifier/></defname><defname id='3'><skill/></defname></root>",
+        )
+        .unwrap();
+        let matched: Vec<_> = skills
+            .select("//defname[descendant::modifier]/@id")
+            .unwrap()
+            .into_iter()
+            .filter_map(|t| skills.node_value(t))
+            .collect();
+        assert_eq!(matched, ["1", "2"]);
+
+        let tree = EmXmlDoc::parse(
+            "<r><a x='1'><a1/>txt<!--c--><xs:element/></a><b y='2'><b1/><b2/></b><c/></r>",
+        )
+        .unwrap();
+        let names = |ctx: XmlTarget, xpath: &str| -> Vec<String> {
+            tree.select_from(xpath, ctx)
+                .unwrap()
+                .into_iter()
+                .map(|t| tree.node_name(t))
+                .collect()
+        };
+        let a = first(&tree, "/r/a");
+        let x = first(&tree, "/r/a/@x");
+        let b = first(&tree, "/r/b");
+        let y = first(&tree, "/r/b/@y");
+        let b2 = first(&tree, "/r/b/b2");
+
+        assert_eq!(names(a, "child::*"), ["a1", "xs:element"]);
+        assert_eq!(names(a, "child::comment()"), ["#comment"]);
+        assert_eq!(names(a, "xs:element"), ["xs:element"]);
+        assert_eq!(names(a, "attribute::*"), ["x"]);
+        assert_eq!(names(a, "attribute::node()"), ["x"]);
+        assert_eq!(names(a, "attribute::comment()"), Vec::<String>::new());
+        assert_eq!(names(b, "descendant-or-self::*"), ["b", "b1", "b2"]);
+        assert_eq!(names(b2, "parent::*"), ["b"]);
+        assert_eq!(names(x, "parent::*"), ["a"]);
+        assert_eq!(names(b2, "ancestor::*[1]"), ["b"]);
+        assert_eq!(names(b2, "ancestor-or-self::*"), ["r", "b", "b2"]);
+        assert_eq!(names(x, "self::node()"), ["x"]);
+        assert_eq!(names(x, "self::*"), Vec::<String>::new());
+        assert_eq!(names(a, "following-sibling::*"), ["b", "c"]);
+        assert_eq!(names(b2, "preceding-sibling::*"), ["b1"]);
+        assert_eq!(names(first(&tree, "/r/c"), "preceding-sibling::*[1]"), ["b"]);
+        assert_eq!(names(x, "following::node()"), ["a1", "#text", "#comment", "xs:element", "b", "b1", "b2", "c"]);
+        assert_eq!(names(b2, "preceding::*[1]"), ["b1"]);
+        assert_eq!(names(b2, "preceding::*"), ["a", "a1", "xs:element", "b1"]);
+        assert_eq!(names(x, "preceding::node()"), Vec::<String>::new());
+        assert_eq!(names(y, "preceding::*[1]"), ["xs:element"]);
+        assert_eq!(names(y, "preceding::*"), ["a", "a1", "xs:element"]);
     }
 
     #[test]

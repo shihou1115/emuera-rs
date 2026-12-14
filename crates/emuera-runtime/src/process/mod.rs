@@ -129,7 +129,8 @@ impl RuntimeGame {
         let mut contents = ContentStore::default();
         contents.load_contents(exe_dir, &config, &mut diag)?;
         let game_base = GameBase::load_from_csv(&emuera_core::ci_join(&csv_dir, "GAMEBASE.CSV"), &config, &mut diag)?;
-        let mut constant = ConstantData::load_data(&csv_dir, &config, &mut diag)?;
+        let chara_rename = (config.use_rename_file && setting.use_rename_in_chara_csv).then_some(&rename);
+        let mut constant = ConstantData::load_data_with_rename(&csv_dir, &config, chara_rename, &mut diag)?;
         let mut var_data = VariableData::new(game_base, &constant, &replace);
         let mut idents = IdentifierDictionary::new(&config, &constant);
         let erh_result = HeaderFileLoader::load_header_files(

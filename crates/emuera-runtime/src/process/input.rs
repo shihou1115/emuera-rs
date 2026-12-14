@@ -338,7 +338,9 @@ pub(super) fn apply_script_input(
                     result5,
                     results,
                 } => {
-                    if let Some(value) = results {
+                    if env.config.emuera_net_vvii {
+                        env.vars.set_results_at(5, results.as_deref().unwrap_or(""));
+                    } else if let Some(value) = results {
                         env.vars.set_results(value);
                     }
                     [result0, result1, result2, result3, result4, result5]

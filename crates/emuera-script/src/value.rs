@@ -79,12 +79,12 @@ pub trait ConsoleQuery {
     fn emit_print_html_island(
         &mut self,
         _html: &str,
-        _no_newline: bool,
+        _layer: i64,
         _lookup: Option<&SpriteSizeLookup<'_>>,
     ) -> Result<(), EmueraError> {
         Ok(())
     }
-    fn emit_clear_html_island(&mut self) {}
+    fn emit_clear_html_island(&mut self, _layer: Option<i64>) {}
     fn emit_set_tooltip_font(&mut self, _name: &str) {}
     fn emit_set_tooltip_font_size(&mut self, _size: i32) {}
     fn emit_set_tooltip_custom(&mut self, _enabled: bool) {}

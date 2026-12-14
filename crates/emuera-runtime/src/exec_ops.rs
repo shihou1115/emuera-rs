@@ -153,7 +153,10 @@ pub(crate) fn exec_non_flow_instruction_at<'p>(
             let skip = ints_at(env, arg, pos)?.first().copied().unwrap_or(0) != 0;
             env.console.emit_set_messkip(skip);
         }
-        HTML_PRINT_ISLAND_CLEAR => env.console.emit_clear_html_island(),
+        HTML_PRINT_ISLAND_CLEAR => {
+            let layer = ints_at(env, arg, pos)?.first().copied();
+            env.console.emit_clear_html_island(layer);
+        }
         TOOLTIP_SETFONT => {
             let name = text_at(env, arg, pos)?;
             env.console.emit_set_tooltip_font(&name);
@@ -555,20 +558,20 @@ fn print_extra<'p>(
             }
         }
         (HTML_PRINT | HTML_PRINT_ISLAND, InstructionArg::HtmlPrint(hp)) => {
-            let (html, no_newline) = env.with_eval_ctx(pos, |ctx| {
-                Ok::<_, EmueraError>((emuera_script::eval_str(&hp.html, ctx)?, hp.no_newline.as_ref().map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(0) != 0))
+            let (html, second) = env.with_eval_ctx(pos, |ctx| {
+                Ok::<_, EmueraError>((emuera_script::eval_str(&hp.html, ctx)?, hp.no_newline.as_ref().map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(0)))
             })?;
             let contents = &*env.contents;
             match &mut env.console {
                 crate::console::ExecConsole::Runtime(console) if code == HTML_PRINT_ISLAND =>
-                    console.print_html_island_with_sprites(&html, no_newline, Some(&crate::console::ContentSprites(contents)))?,
+                    console.print_html_island_with_sprites(&html, second, Some(&crate::console::ContentSprites(contents)))?,
                 crate::console::ExecConsole::Query(console) if code == HTML_PRINT_ISLAND =>
-                    console.emit_print_html_island(&html, no_newline, Some(&|name| contents.sprite_base_size(name)))?,
+                    console.emit_print_html_island(&html, second, Some(&|name| contents.sprite_base_size(name)))?,
                 crate::console::ExecConsole::Runtime(console) => console.print_html_with_sprites(
-                    &html, no_newline, Some(&crate::console::ContentSprites(contents)),
+                    &html, second != 0, Some(&crate::console::ContentSprites(contents)),
                 )?,
                 crate::console::ExecConsole::Query(console) => console.emit_print_html_with_lookup(
-                    &html, no_newline, Some(&|s| contents.sprite_base_size(s)),
+                    &html, second != 0, Some(&|s| contents.sprite_base_size(s)),
                 )?,
             }
         }

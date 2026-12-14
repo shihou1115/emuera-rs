@@ -14,6 +14,7 @@ use crate::style::{
     ConsoleConfig, DisplayLineAlignment, FontStyleFlags, StringStyle, TooltipSettings,
 };
 use emuera_core::{Config, EmueraError, ReplaceConfig, RgbColor, strlen_lang};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Clone)]
@@ -23,6 +24,7 @@ pub struct VirtualConsole {
     buffer: PrintStringBuffer,
     lines: LineLog,
     html_island: Vec<DisplayLine>,
+    html_island_layers: BTreeMap<i64, Vec<DisplayLine>>,
     bg_images: Vec<BackgroundImageLayer>,
     generation: i64,
     last_button_generation: i64,
@@ -87,6 +89,7 @@ impl VirtualConsole {
             config,
             lines: LineLog::new(),
             html_island: Vec::new(),
+            html_island_layers: BTreeMap::new(),
             bg_images: Vec::new(),
             generation: 0,
             last_button_generation: 0,
@@ -344,7 +347,7 @@ impl VirtualConsole {
     pub fn print_html_island(
         &mut self,
         html: &str,
-        _no_newline: bool,
+        layer: i64,
         lookup: Option<&dyn SpriteLookup>,
     ) -> Result<(), EmueraError> {
         let lines = html::html_to_display_lines_with_sprites(
@@ -353,14 +356,29 @@ impl VirtualConsole {
         if lines.iter().any(|line| line_has_button(line, &|button| button.is_button)) {
             self.update_generation();
         }
-        self.html_island.extend(lines);
-        self.events.push(FrontendEvent::UpdateHtmlIsland(self.html_island.clone()));
+        self.html_island_layers.entry(layer).or_default().extend(lines);
+        self.rebuild_html_island();
         Ok(())
     }
 
-    pub fn clear_html_island(&mut self) {
-        self.html_island.clear();
-        self.events.push(FrontendEvent::UpdateHtmlIsland(Vec::new()));
+    pub fn clear_html_island(&mut self, layer: Option<i64>) {
+        match layer {
+            None => {
+                self.html_island_layers.clear();
+                self.html_island.clear();
+                self.events.push(FrontendEvent::UpdateHtmlIsland(Vec::new()));
+            }
+            Some(id) => {
+                if self.html_island_layers.remove(&id).is_some() {
+                    self.rebuild_html_island();
+                }
+            }
+        }
+    }
+
+    fn rebuild_html_island(&mut self) {
+        self.html_island = self.html_island_layers.values().flatten().cloned().collect();
+        self.events.push(FrontendEvent::UpdateHtmlIsland(self.html_island.clone()));
     }
 
     pub fn html_island(&self) -> &[DisplayLine] {
@@ -628,7 +646,7 @@ impl VirtualConsole {
         self.next_line_no = 0;
         self.logical_line_count = 0;
         self.events.push(FrontendEvent::ClearDisplay);
-        self.clear_html_island();
+        self.clear_html_island(None);
     }
 
     /// Display lines of logical line `line_no` (0 = first printed).
@@ -1533,8 +1551,8 @@ mod tests {
     #[test]
     fn island_background_and_frontend_events() {
         let mut c = VirtualConsole::default();
-        c.print_html_island("<button value='island'>a</button>", false, None).unwrap();
-        c.print_html_island("<div size='100,100'><button value='002'>b</button></div>", true, None).unwrap();
+        c.print_html_island("<button value='island'>a</button>", 0, None).unwrap();
+        c.print_html_island("<div size='100,100'><button value='002'>b</button></div>", 1, None).unwrap();
         assert_eq!(c.html_island().len(), 2);
         assert!(c.display_lines().is_empty());
         assert!(c.has_active_button(true));
@@ -1543,7 +1561,7 @@ mod tests {
         assert!(c.matches_active_str_button("2"));
         assert!(c.matches_active_int_button(2));
         assert!(matches!(c.frontend_events().last(), Some(FrontendEvent::UpdateHtmlIsland(lines)) if lines.len() == 2));
-        c.clear_html_island();
+        c.clear_html_island(None);
         assert!(!c.has_active_button(false));
 
         for (name, depth) in [("front", 0), ("Back", 9), ("back", 9)] {
@@ -1556,12 +1574,36 @@ mod tests {
         let count = c.frontend_events().len();
         c.remove_bg_image("absent");
         assert_eq!(c.frontend_events().len(), count);
-        c.print_html_island("text", false, None).unwrap();
+        c.print_html_island("text", 0, None).unwrap();
         c.clear_display();
         assert!(c.html_island().is_empty());
         assert_eq!(c.bg_images().len(), 2);
         c.clear_bg_images();
         assert!(matches!(c.frontend_events().last(), Some(FrontendEvent::UpdateBgImages(layers)) if layers.is_empty()));
+    }
+
+    #[test]
+    fn html_island_orders_and_clears_by_layer() {
+        let mut c = VirtualConsole::default();
+        c.print_html_island("<button value='top'>top</button>", 99, None).unwrap();
+        c.print_html_island("<button value='back'>back</button>", 98, None).unwrap();
+        let texts = |console: &VirtualConsole| -> Vec<String> {
+            console.html_island().iter().map(|line| line.to_plain_text()).collect()
+        };
+        assert_eq!(texts(&c), ["back", "top"]);
+
+        let events_before = c.frontend_events().len();
+        c.clear_html_island(Some(123));
+        assert_eq!(c.frontend_events().len(), events_before);
+        assert_eq!(texts(&c), ["back", "top"]);
+
+        c.clear_html_island(Some(99));
+        assert_eq!(texts(&c), ["back"]);
+        assert!(c.matches_active_str_button("back"));
+        assert!(!c.matches_active_str_button("top"));
+
+        c.clear_html_island(None);
+        assert!(c.html_island().is_empty());
     }
 
     #[test]
@@ -1586,7 +1628,7 @@ mod tests {
 
         // Nested <div> buttons and html_island buttons remain active across generation advances.
         c.print_html("<div size='100,100'><button value='05'>divbtn</button></div>", false).unwrap();
-        c.print_html_island("<button value='6'>island</button>", false, None).unwrap();
+        c.print_html_island("<button value='6'>island</button>", 0, None).unwrap();
         c.new_generation(true, true, false, Some(("A.ERB".into(), 10)));
         c.new_generation(true, true, false, Some(("A.ERB".into(), 11)));
         assert_eq!(c.last_button_generation(), 2);
@@ -1595,7 +1637,7 @@ mod tests {
         assert!(c.matches_active_str_button("05"));
         assert!(c.matches_active_int_button(6));
 
-        c.clear_html_island();
+        c.clear_html_island(None);
         assert!(!c.matches_active_int_button(6));
         assert!(c.matches_active_int_button(5));
     }

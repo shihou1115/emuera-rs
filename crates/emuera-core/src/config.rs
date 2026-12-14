@@ -1797,6 +1797,8 @@ pub struct SettingJson {
     pub use_button_focus_background_color: bool,
     pub use_new_random: bool,
     pub use_scoped_variable_instruction: bool,
+    #[serde(rename = "UseRenameInCharaCSV")]
+    pub use_rename_in_chara_csv: bool,
     /// VVII 版 Emuera.NET 独自のキー (EE の setting.json には無いもの) が書かれているか。
     #[serde(skip)]
     pub emuera_net_vvii: bool,
@@ -2026,11 +2028,16 @@ mod tests {
             use_button_focus_background_color: true,
             use_new_random: true,
             use_scoped_variable_instruction: false,
+            use_rename_in_chara_csv: false,
             emuera_net_vvii: false,
         });
         assert!(diag.warnings().is_empty());
         std::fs::write(&path, r#"{"UseNewRandom":true,"FontAntialias":1}"#).unwrap();
         assert!(SettingJson::load_from_dir(&dir, &mut diag).emuera_net_vvii);
+        std::fs::write(&path, r#"{"UseRenameInCharaCSV":true}"#).unwrap();
+        let rename_setting = SettingJson::load_from_dir(&dir, &mut diag);
+        assert!(rename_setting.use_rename_in_chara_csv);
+        assert!(rename_setting.emuera_net_vvii);
         std::fs::write(&path, "{]").unwrap();
         assert_eq!(SettingJson::load_from_dir(&dir, &mut diag), SettingJson::default());
         assert_eq!(diag.warnings().len(), 1);

@@ -717,6 +717,7 @@ impl AppSession {
         self.batch_with_events(all_events, false, self.error.clone())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn submit_primitive_input(
         &mut self,
         kind: i64,
@@ -724,6 +725,8 @@ impl AppSession {
         modifiers: Option<i64>,
         x: Option<i64>,
         y: Option<i64>,
+        button_int: Option<i64>,
+        button_str: Option<String>,
     ) -> StepBatch {
         let (_w, height) = self.effective_client_size();
         let px = x.unwrap_or(i64::from(self.mouse_pos.0));
@@ -732,8 +735,13 @@ impl AppSession {
         let response = match kind {
             1 => {
                 let cbg_hit = self.process.as_ref().map_or(-1, |p| p.cbg_hit_test(px as i32, py_top as i32, height));
+                let (result5, results) = match (button_int, button_str) {
+                    (Some(v), _) => (v, None),
+                    (None, Some(s)) => (0, Some(s)),
+                    (None, None) => (0, None),
+                };
                 InputResponse::MouseKey {
-                    result0: 1, result1: key_or_button, result2: px, result3: py_bottom, result4: i64::from(cbg_hit), result5: 0, results: None,
+                    result0: 1, result1: key_or_button, result2: px, result3: py_bottom, result4: i64::from(cbg_hit), result5, results,
                 }
             }
             2 => InputResponse::MouseKey {

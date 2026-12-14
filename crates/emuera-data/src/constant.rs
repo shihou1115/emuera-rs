@@ -7,7 +7,7 @@ use crate::var_code::{
 use emuera_core::stream::skip_line_white_space;
 use emuera_core::{
     Config, DiagnosticSink, EmueraError, EraStreamReader, LexOptions, LexicalAnalyzer,
-    ScriptPosition, StringStream, WarningLevel, discover_files,
+    RenameMap, ScriptPosition, StringStream, WarningLevel, discover_files,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -488,6 +488,15 @@ impl ConstantData {
         config: &Config,
         diag: &mut DiagnosticSink,
     ) -> Result<Self, EmueraError> {
+        Self::load_data_with_rename(csv_dir, config, None, diag)
+    }
+
+    pub fn load_data_with_rename(
+        csv_dir: &Path,
+        config: &Config,
+        rename: Option<&RenameMap>,
+        diag: &mut DiagnosticSink,
+    ) -> Result<Self, EmueraError> {
         let mut data = Self::new();
         data.load_variable_size_data(&emuera_core::ci_join(csv_dir, "VariableSize.CSV"), config, diag)?;
 
@@ -566,7 +575,7 @@ impl ConstantData {
             }
         }
 
-        data.load_character_data(csv_dir, config, diag)?;
+        data.load_character_data(csv_dir, config, rename, diag)?;
         data.load_var_ext(csv_dir, config, diag)?;
 
         for tmpl in &data.character_templates {
@@ -1329,6 +1338,7 @@ impl ConstantData {
         &mut self,
         csv_dir: &Path,
         config: &Config,
+        rename: Option<&RenameMap>,
         diag: &mut DiagnosticSink,
     ) -> Result<(), EmueraError> {
         if !csv_dir.is_dir() {
@@ -1344,14 +1354,15 @@ impl ConstantData {
         // Opening and decoding the files takes most of the time on variants with thousands of
         // them (eraMegaten: 2298): do that on worker threads and parse them here in file order.
         let lang = config.use_language;
+        let use_rename = rename.is_some_and(|map| !map.is_empty());
         let mut first_err = None;
         emuera_core::parallel::for_each_ordered(
             &csv_paths,
-            |(rel_name, full_path)| EraStreamReader::open(full_path, Some(rel_name), lang, false),
+            |(rel_name, full_path)| EraStreamReader::open(full_path, Some(rel_name), lang, use_rename),
             |index, reader| {
                 if first_err.is_none()
                     && let Err(e) = reader
-                        .and_then(|reader| self.load_character_data_file(reader, &csv_paths[index].0, config, diag))
+                        .and_then(|reader| self.load_character_data_file(reader, &csv_paths[index].0, config, rename, diag))
                 {
                     first_err = Some(e);
                 }
@@ -1410,6 +1421,7 @@ impl ConstantData {
         mut reader: EraStreamReader,
         csv_name: &str,
         config: &Config,
+        rename: Option<&RenameMap>,
         diag: &mut DiagnosticSink,
     ) -> Result<(), EmueraError> {
         let lex_opts = LexOptions {
@@ -1418,7 +1430,7 @@ impl ConstantData {
         };
         let mut tmpl: Option<CharacterTemplateBuilder> = None;
 
-        while let Some((line_no, raw_line)) = reader.read_enabled_line_numbered(false, None, &lex_opts)? {
+        while let Some((line_no, raw_line)) = reader.read_enabled_line_numbered(false, rename, &lex_opts)? {
             let line = skip_line_white_space(&raw_line, &lex_opts);
             let mut parts = line.split(',');
             let t0 = parts.next().unwrap_or("");
@@ -2079,6 +2091,33 @@ mod var_ext_tests {
         assert!(cfg.is_global_dt("DT_TEST") && cfg.is_save_dt("slot") && cfg.is_static_dt("cache"));
         assert_eq!(diagnostics.warnings().len(), 1);
         assert!(diagnostics.warnings()[0].message.contains("UNKNOWN"));
+    }
+
+    #[test]
+    fn loads_character_csv_with_optional_rename_expansion() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("chara-rename-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("ABL.CSV"), "0,スキル1\n").unwrap();
+        std::fs::write(root.join("_Rename.csv"), "401,スキル:ディア\n").unwrap();
+        std::fs::write(
+            root.join("Chara0.csv"),
+            "番号,0\n名前,ピクシー\n能力,0,[[スキル:ディア]]\n",
+        )
+        .unwrap();
+
+        let config = Config::default();
+        let mut diag = DiagnosticSink::default();
+        let rename = RenameMap::load_from_file(&root.join("_Rename.csv"), config.use_language).unwrap();
+
+        let without_rename = ConstantData::load_data(&root, &config, &mut diag).unwrap();
+        assert_eq!(without_rename.character_templates[0].abl.get(&0), Some(&1));
+
+        let with_rename = ConstantData::load_data_with_rename(&root, &config, Some(&rename), &mut diag).unwrap();
+        assert_eq!(with_rename.character_templates[0].abl.get(&0), Some(&401));
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

@@ -2675,3 +2675,38 @@ RETURNF 1
     quit(&mut process);
     assert_eq!(flags(&process, 2), [6, 2]);
 }
+
+#[test]
+fn variant_compat_use_rename_in_chara_csv() {
+    let dir = TempDir::new();
+    let saves = TempDir::new();
+    let csv = dir.0.join("csv");
+    let erb = dir.0.join("erb");
+    fs::create_dir_all(&csv).unwrap();
+    fs::create_dir_all(&erb).unwrap();
+    fs::write(
+        csv.join("GAMEBASE.CSV"),
+        "コード,1\nバージョン,100\nタイトル,RenameCharaTest\n",
+    )
+    .unwrap();
+    fs::write(dir.0.join("emuera.config"), "_Rename.csvを利用する:YES\n").unwrap();
+    fs::write(dir.0.join("setting.json"), r#"{"UseRenameInCharaCSV":true}"#).unwrap();
+    fs::write(csv.join("_Rename.csv"), "401,スキル:ディア\n").unwrap();
+    fs::write(csv.join("ABL.CSV"), "0,スキル1\n").unwrap();
+    fs::write(
+        csv.join("Chara0.csv"),
+        "番号,0\n名前,ピクシー\n能力,0,[[スキル:ディア]]\n",
+    )
+    .unwrap();
+    fs::write(
+        erb.join("MAIN.ERB"),
+        "@SYSTEM_TITLE\nADDCHARA 0\nFLAG:0 = ABL:0:0\nQUIT\n",
+    )
+    .unwrap();
+
+    let game = RuntimeGame::load_from_dir(&dir.0, Some(saves.0.clone()), false, false).unwrap();
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    quit(&mut process);
+    assert_eq!(flags(&process, 1), [401]);
+}

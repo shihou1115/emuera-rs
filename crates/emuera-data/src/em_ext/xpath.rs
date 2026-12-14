@@ -1,4 +1,4 @@
-use super::xml::{EmXmlDoc, NodeKind, XmlError, XmlTarget};
+use super::xml::{EmXmlDoc, NodeId, NodeKind, XmlError, XmlTarget};
 use std::collections::HashSet;
 
 /// A parsed XPath expression for selecting nodes and attributes.
@@ -16,17 +16,32 @@ struct Path {
 #[derive(Debug, Clone)]
 struct Step {
     descendants: bool,
+    axis: Axis,
     test: NodeTest,
     predicates: Vec<Predicate>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Axis {
+    Child,
+    Descendant,
+    DescendantOrSelf,
+    Parent,
+    Ancestor,
+    AncestorOrSelf,
+    Current,
+    Attribute,
+    FollowingSibling,
+    PrecedingSibling,
+    Following,
+    Preceding,
+}
+
 #[derive(Debug, Clone)]
 enum NodeTest {
-    SelfNode,
-    Parent,
-    Element(String),
-    Attribute(String),
+    Name(String),
     Text,
+    Comment,
     Any,
 }
 
@@ -146,26 +161,219 @@ impl Path {
     }
 }
 
+impl Axis {
+    fn parse(name: &str) -> Result<Self, XmlError> {
+        match name {
+            "child" => Ok(Self::Child),
+            "descendant" => Ok(Self::Descendant),
+            "descendant-or-self" => Ok(Self::DescendantOrSelf),
+            "parent" => Ok(Self::Parent),
+            "ancestor" => Ok(Self::Ancestor),
+            "ancestor-or-self" => Ok(Self::AncestorOrSelf),
+            "self" => Ok(Self::Current),
+            "attribute" => Ok(Self::Attribute),
+            "following-sibling" => Ok(Self::FollowingSibling),
+            "preceding-sibling" => Ok(Self::PrecedingSibling),
+            "following" => Ok(Self::Following),
+            "preceding" => Ok(Self::Preceding),
+            _ => Err(invalid("unsupported XPath axis")),
+        }
+    }
+
+    fn collect(self, doc: &EmXmlDoc, (id, attr): XmlTarget) -> Vec<XmlTarget> {
+        let mut out = Vec::new();
+        let node = doc.node(id).unwrap();
+        match self {
+            Self::Child => {
+                if attr.is_none() {
+                    out.extend(node.children.iter().map(|&child| (child, None)));
+                }
+            }
+            Self::Descendant => {
+                if attr.is_none() {
+                    collect_strict_descendants(doc, id, &mut out);
+                }
+            }
+            Self::DescendantOrSelf => {
+                out.push((id, attr));
+                if attr.is_none() {
+                    collect_strict_descendants(doc, id, &mut out);
+                }
+            }
+            Self::Parent => {
+                if attr.is_some() {
+                    out.push((id, None));
+                } else if let Some(parent) = node.parent {
+                    out.push((parent, None));
+                }
+            }
+            Self::Ancestor => collect_ancestors(doc, id, attr.is_some(), &mut out),
+            Self::AncestorOrSelf => {
+                out.push((id, attr));
+                collect_ancestors(doc, id, attr.is_some(), &mut out);
+            }
+            Self::Current => out.push((id, attr)),
+            Self::Attribute => {
+                if attr.is_none() {
+                    out.extend((0..doc.attrs(id).len()).map(|index| (id, Some(index))));
+                }
+            }
+            Self::FollowingSibling => {
+                if attr.is_none()
+                    && let Some(parent_id) = node.parent
+                {
+                    let siblings = &doc.node(parent_id).unwrap().children;
+                    if let Some(pos) = siblings.iter().position(|&c| c == id) {
+                        out.extend(siblings[pos + 1..].iter().map(|&c| (c, None)));
+                    }
+                }
+            }
+            Self::PrecedingSibling => {
+                if attr.is_none()
+                    && let Some(parent_id) = node.parent
+                {
+                    let siblings = &doc.node(parent_id).unwrap().children;
+                    if let Some(pos) = siblings.iter().position(|&c| c == id) {
+                        out.extend(siblings[..pos].iter().rev().map(|&c| (c, None)));
+                    }
+                }
+            }
+            Self::Following => {
+                if attr.is_some() {
+                    for &child in &node.children {
+                        collect_preorder(doc, child, &mut out);
+                    }
+                }
+                let mut cur = id;
+                while let Some(parent_id) = doc.node(cur).and_then(|n| n.parent) {
+                    let siblings = &doc.node(parent_id).unwrap().children;
+                    if let Some(pos) = siblings.iter().position(|&c| c == cur) {
+                        for &sib in &siblings[pos + 1..] {
+                            collect_preorder(doc, sib, &mut out);
+                        }
+                    }
+                    cur = parent_id;
+                }
+            }
+            Self::Preceding => {
+                let mut cur = id;
+                while let Some(parent_id) = doc.node(cur).and_then(|n| n.parent) {
+                    let siblings = &doc.node(parent_id).unwrap().children;
+                    if let Some(pos) = siblings.iter().position(|&c| c == cur) {
+                        for &sib in siblings[..pos].iter().rev() {
+                            collect_reverse_preorder(doc, sib, &mut out);
+                        }
+                    }
+                    cur = parent_id;
+                }
+            }
+        }
+        out
+    }
+}
+
+fn collect_ancestors(doc: &EmXmlDoc, id: NodeId, include_owner: bool, out: &mut Vec<XmlTarget>) {
+    let mut cur = if include_owner { Some(id) } else { doc.node(id).and_then(|n| n.parent) };
+    while let Some(parent) = cur {
+        out.push((parent, None));
+        cur = doc.node(parent).and_then(|n| n.parent);
+    }
+}
+
+fn collect_strict_descendants(doc: &EmXmlDoc, id: NodeId, out: &mut Vec<XmlTarget>) {
+    if let Some(node) = doc.node(id) {
+        let mut stack: Vec<NodeId> = node.children.iter().rev().copied().collect();
+        while let Some(child) = stack.pop() {
+            out.push((child, None));
+            if let Some(child_node) = doc.node(child) {
+                stack.extend(child_node.children.iter().rev().copied());
+            }
+        }
+    }
+}
+
+fn collect_preorder(doc: &EmXmlDoc, root: NodeId, out: &mut Vec<XmlTarget>) {
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        out.push((id, None));
+        if let Some(node) = doc.node(id) {
+            stack.extend(node.children.iter().rev().copied());
+        }
+    }
+}
+
+fn collect_reverse_preorder(doc: &EmXmlDoc, root: NodeId, out: &mut Vec<XmlTarget>) {
+    let mut stack = vec![(root, false)];
+    while let Some((id, visited)) = stack.pop() {
+        if visited {
+            out.push((id, None));
+        } else {
+            stack.push((id, true));
+            if let Some(node) = doc.node(id) {
+                for &child in &node.children {
+                    stack.push((child, false));
+                }
+            }
+        }
+    }
+}
+
+impl NodeTest {
+    fn parse_name_or_kind(raw: &str, allow_kind_tests: bool) -> Result<Self, XmlError> {
+        if allow_kind_tests {
+            match raw {
+                "text()" => return Ok(Self::Text),
+                "comment()" => return Ok(Self::Comment),
+                "node()" => return Ok(Self::Any),
+                _ => {}
+            }
+        }
+        if raw != "*" {
+            super::xml::check_name(raw).map_err(|_| invalid("invalid node test"))?;
+        }
+        Ok(Self::Name(raw.to_owned()))
+    }
+
+    fn matches(&self, doc: &EmXmlDoc, (id, attr): XmlTarget, axis: Axis) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Text => attr.is_none()
+                && matches!(doc.node(id).unwrap().kind, NodeKind::Text(_) | NodeKind::CData(_)),
+            Self::Comment => attr.is_none()
+                && matches!(doc.node(id).unwrap().kind, NodeKind::Comment(_)),
+            Self::Name(name) if axis == Axis::Attribute => attr
+                .and_then(|index| doc.attrs(id).get(index))
+                .is_some_and(|(key, _)| name == "*" || name == key),
+            Self::Name(name) => attr.is_none()
+                && matches!(&doc.node(id).unwrap().kind, NodeKind::Element { name: tag, .. } if name == "*" || name == tag),
+        }
+    }
+}
+
 impl Step {
     fn parse(input: &str, descendants: bool) -> Result<Self, XmlError> {
-        let head = input.split_once('[').map_or(input, |(head, _)| head).trim();
-        if head.contains("::") {
-            return Err(invalid("unsupported XPath axis"));
-        }
-        let test = match head {
-            "." => NodeTest::SelfNode,
-            ".." => NodeTest::Parent,
-            "text()" => NodeTest::Text,
-            "node()" => NodeTest::Any,
-            _ => {
-                let (attribute, name) = head.strip_prefix('@').map_or((false, head), |name| (true, name));
-                if name != "*" {
-                    super::xml::check_name(name).map_err(|_| invalid("invalid node test"))?;
-                }
-                if attribute { NodeTest::Attribute(name.to_owned()) } else { NodeTest::Element(name.to_owned()) }
-            }
+        let (head_raw, mut suffix) = match input.find('[') {
+            Some(idx) => (&input[..idx], input[idx..].trim()),
+            None => (input, ""),
         };
-        let mut suffix = input[head.len()..].trim();
+        let head = head_raw.trim();
+        let (axis, test) = match head {
+            "." => (Axis::Current, NodeTest::Any),
+            ".." => (Axis::Parent, NodeTest::Any),
+            _ if head.contains("::") => {
+                let (axis_str, rest) = head.split_once("::").unwrap();
+                let axis = Axis::parse(axis_str.trim())?;
+                let test_str = rest.trim();
+                if test_str.is_empty() || test_str.starts_with('@') {
+                    return Err(invalid("invalid node test"));
+                }
+                (axis, NodeTest::parse_name_or_kind(test_str, true)?)
+            }
+            _ if head.starts_with('@') => {
+                (Axis::Attribute, NodeTest::parse_name_or_kind(head[1..].trim(), false)?)
+            }
+            _ => (Axis::Child, NodeTest::parse_name_or_kind(head, true)?),
+        };
         let mut predicates = Vec::new();
         while !suffix.is_empty() {
             if !suffix.starts_with('[') {
@@ -175,7 +383,7 @@ impl Step {
             predicates.push(Predicate::parse(&suffix[1..end])?);
             suffix = suffix[end + 1..].trim();
         }
-        Ok(Self { descendants, test, predicates })
+        Ok(Self { descendants, axis, test, predicates })
     }
 
     fn evaluate(&self, doc: &EmXmlDoc, context: XmlTarget) -> Vec<XmlTarget> {
@@ -190,32 +398,9 @@ impl Step {
         result
     }
 
-    fn for_context(&self, doc: &EmXmlDoc, (id, attr): XmlTarget) -> Vec<XmlTarget> {
-        let node = doc.node(id).unwrap();
-        let mut candidates = match &self.test {
-            NodeTest::SelfNode => vec![(id, attr)],
-            NodeTest::Parent => {
-                if attr.is_some() {
-                    vec![(id, None)]
-                } else {
-                    node.parent.into_iter().map(|parent| (parent, None)).collect()
-                }
-            }
-            _ if attr.is_some() => Vec::new(),
-            NodeTest::Attribute(name) => doc.attrs(id).iter().enumerate()
-                .filter_map(|(index, (key, _))| (name == "*" || name == key).then_some((id, Some(index))))
-                .collect(),
-            test => node.children.iter().filter_map(|&child| {
-                let kind = &doc.node(child).unwrap().kind;
-                let matched = match test {
-                    NodeTest::Any => true,
-                    NodeTest::Element(name) => matches!(kind, NodeKind::Element { name: tag, .. } if name == "*" || name == tag),
-                    NodeTest::Text => matches!(kind, NodeKind::Text(_) | NodeKind::CData(_)),
-                    _ => unreachable!(),
-                };
-                matched.then_some((child, None))
-            }).collect(),
-        };
+    fn for_context(&self, doc: &EmXmlDoc, target: XmlTarget) -> Vec<XmlTarget> {
+        let mut candidates = self.axis.collect(doc, target);
+        candidates.retain(|&candidate| self.test.matches(doc, candidate, self.axis));
         for predicate in &self.predicates {
             let count = candidates.len();
             let mut pos = 0;
