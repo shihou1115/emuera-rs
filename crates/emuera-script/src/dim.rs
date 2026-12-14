@@ -207,12 +207,7 @@ pub fn parse_dim_line(
                         position,
                     });
                 }
-                if is_global {
-                    return Err(EmueraError::Code {
-                        message: format!("{kw}キーワードが二重に指定されています"),
-                        position,
-                    });
-                }
+                // C# does not reject a repeated GLOBAL keyword.
                 is_global = true;
             }
             "SAVEDATA" => {

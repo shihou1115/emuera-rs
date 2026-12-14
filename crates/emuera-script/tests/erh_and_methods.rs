@@ -1276,6 +1276,7 @@ fn audit_erh_preprocessor_and_dim_keyword_checks() {
     let env = TestEnv::new("audit_erh_ref", Some(("ref.erh", "#DIM REF AUDIT_R, 0\r\n")));
     assert!(env.header_res.had_error);
 
+    // C# has no duplicate check for GLOBAL.
     let env = TestEnv::new("audit_erh_global2", Some(("g.erh", "#DIM GLOBAL GLOBAL AUDIT_G\r\n")));
-    assert!(env.header_res.had_error);
+    assert!(!env.header_res.had_error);
 }

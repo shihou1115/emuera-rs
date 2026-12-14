@@ -3441,3 +3441,37 @@ fn adddefchara_also_adds_the_gamebase_default_character() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("N=2 A1=10 [N10]"), "{lines}");
 }
+
+#[test]
+fn a_repeated_global_keyword_is_accepted_like_csharp() {
+    // C# UserDefinedVariableData.Create has no duplicate check for GLOBAL (Survey SG_GLOBAL_DUPLICATE).
+    let script = "@SYSTEM_TITLE\nQUIT\n";
+    let (_root, game) = parity_game("", &[("erb/test.erb", script), ("erb/a.erh", "#DIM GLOBAL GLOBAL SG_NUM, 1\n")]);
+    assert!(game.program.header_load_error.is_none(), "{:?}", game.diag.warnings());
+}
+
+#[test]
+fn array_assignment_evaluates_every_value_before_the_destination_index() {
+    // C# SET_Instruction builds the value array, then VariableDest.SetValue (Survey SETTRACE01).
+    let script = "\n@SYSTEM_TITLE\nFLAG:0 = 0\nLOCAL:(IDX()) = V(2), V(6)\nPRINTFORML O={FLAG:0} {LOCAL:4} {LOCAL:5}\nQUIT\n@IDX\n#FUNCTION\nFLAG:0 = FLAG:0 * 10 + 5\nRETURNF 4\n@V(X)\n#FUNCTION\nFLAG:0 = FLAG:0 * 10 + X\nRETURNF X * 10\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("O=265 20 60"), "{lines}");
+}
+
+#[test]
+fn csvbase_accepts_indices_up_to_the_larger_of_base_and_maxbase() {
+    // C# CharacterTemplate.ArrayLength(BASE) (Survey CSVBASE_ASYM_BASE_LT_MAXBASE).
+    let script = "@SYSTEM_TITLE\nPRINTFORML V={CSVBASE(10, 100)}\nQUIT\n";
+    let (_root, game) = parity_game("", &[
+        ("erb/test.erb", script),
+        ("csv/Chara10.csv", "番号,10\n名前,A\n基礎,100,1902\n"),
+        ("csv/VariableSize.csv", "BASE,100\nMAXBASE,101\n"),
+    ]);
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("V=1902"), "{lines}");
+}

@@ -964,14 +964,22 @@ fn mutate<'p>(
         }
         Set(set) => {
             let (lhs, op, rhs, raw_str, is_array_set) = (&set.lhs, set.op, &set.rhs, &set.raw_str, set.is_array_set);
-            let dst = Operand::resolve(env, lhs)?;
+            let plain = matches!(op, OperatorCode::Assignment | OperatorCode::AssignmentStr);
+            // C# SET_Instruction evaluates every value of `X:i = a, b` before it resolves the
+            // destination (VariableDest.SetValue(values)).
+            let values_first = is_array_set || (plain && rhs.len() > 1);
+            let early_dst = if values_first { None } else { Some(Operand::resolve(env, lhs)?) };
             let values = env.with_eval_ctx(pos, |ctx| {
                 if let Some(form) = raw_str {
                     return Ok(vec![Value::Str(eval_str_form(form, ctx)?)]);
                 }
                 rhs.iter().map(|expr| eval_expr(expr, ctx)).collect::<Result<Vec<_>, _>>()
             })?;
-            if is_array_set || matches!(op, OperatorCode::Assignment | OperatorCode::AssignmentStr) {
+            let dst = match early_dst {
+                Some(dst) => dst,
+                None => Operand::resolve(env, lhs)?,
+            };
+            if is_array_set || plain {
                 if values.len() <= 1 && !is_array_set {
                     let value = values.into_iter().next().ok_or_else(|| EmueraError::code("Missing assignment value"))?;
                     dst.write(env, value)?;

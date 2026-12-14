@@ -1469,7 +1469,12 @@ pub fn csv_int(
         CsvIntField::Equip => (VariableCode::EQUIP, &tmpl.equip),
         CsvIntField::Juel => (VariableCode::JUEL, &tmpl.juel),
     };
-    let len = ctx.constant.character_int_array_length[var_code.slot_index()];
+    let lengths = &ctx.constant.character_int_array_length;
+    let mut len = lengths[var_code.slot_index()];
+    if var_code == VariableCode::BASE {
+        // C# CharacterTemplate.ArrayLength(BASE): the larger of BASE and MAXBASE.
+        len = len.max(lengths[VariableCode::MAXBASE.slot_index()]);
+    }
     if arg2 < 0 || (arg2 as usize) >= len {
         return Err(EmueraError::code("参照可能範囲外を参照しました"));
     }
