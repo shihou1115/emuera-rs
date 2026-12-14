@@ -1178,3 +1178,38 @@ RETURN
         "代入演算子に\"==\"が使われています",
     ]);
 }
+
+#[test]
+fn savevar_varsize_sortchara_alignment_and_missing_calls_use_csharp_wording() {
+    // C# SP_SAVEVAR / SP_VAR / SP_SORTCHARA builders, ALIGNMENT keyword check and
+    // ErbLoader function-not-found handling (Survey SAVEVAR_PARSER_20261115 etc.).
+    let mut h = Harness::new();
+    h.load_sources(&[("S.ERB", "
+@SVA
+SAVEVAR \"a\", \"b\"
+SAVEVAR \"a\", \"b\", 1 + 1
+SAVEVAR \"a\", \"b\", CHARANUM
+SAVEVAR \"a\", \"b\", CFLAG
+SAVEVAR \"a\", \"b\", LOCAL
+SAVEVAR \"a\", \"b\", FLAG, FLAG
+VARSIZE RAND
+SORTCHARA A
+ALIGNMENT INVALID
+CALLF ZZNOFUNC
+RETURN
+")], reduce_all());
+    let messages: Vec<_> = h.diag.drain().into_iter().map(|w| w.message).collect();
+    assert_eq!(messages, [
+        "SAVEVAR命令:引数が足りません",
+        "SAVEVAR命令:第3引数に変数以外を指定することはできません",
+        "SAVEVAR命令:第3引数に変更できない変数を指定することはできません",
+        "SAVEVAR命令:キャラクタ変数CFLAGはセーブできません(キャラクタ変数のSAVEにはSAVECHARAを使用します)",
+        "SAVEVAR命令:ローカル変数LOCALはセーブできません",
+        "SAVEVAR命令:変数FLAGを二度以上保存しようとしています",
+        "命令の引数解析中に特定できないエラーが発生",
+        "VARSIZE命令:第１引数に配列でない変数を指定することはできません",
+        "SORTCHARA命令:第１引数はキャラクタ変数でなければなりません",
+        "ALIGNMENTのキーワード\"INVALID\"は未定義です",
+        "指定された関数名\"@ZZNOFUNC\"は存在しません",
+    ]);
+}

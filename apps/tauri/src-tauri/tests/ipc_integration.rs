@@ -76,7 +76,7 @@ fn diagnostic_analysis_resolves_real_script_context_and_safe_fixes() {
             .unwrap_or_else(|| panic!("Missing warning: {message}\n{:?}", state.warnings));
         session.analyze_diagnostic("warn", &warning.message, warning.position.as_ref())
     };
-    let unknown = analyze_warning("呼び出し先関数@ISIMTERCHANGEABILITY_K4518が見つかりません");
+    let unknown = analyze_warning("指定された関数名\"@ISIMTERCHANGEABILITY_K4518\"は存在しません");
     let expected_file = Path::new("erb").join("test.erb").to_string_lossy().into_owned();
     assert_eq!(unknown.category, Category::UnknownFunction);
     assert_eq!(unknown.resolved_file.as_deref(), Some(expected_file.as_str()));

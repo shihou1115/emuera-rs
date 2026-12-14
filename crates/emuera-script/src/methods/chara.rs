@@ -275,17 +275,33 @@ pub fn eval(
         BuiltinMethodId::VarSize => {
             let var_name = eval_str_arg(args, 0, ctx)?;
             let first_dim = i64::from(ctx.config.varsize_dim_config);
+            // C# resolves the variable before it evaluates the dimension argument, and its
+            // "not a variable name" message evaluates the first argument once more.
+            let lens = match resolve_var_lengths(&var_name, ctx) {
+                Err(e) if e.to_string().starts_with("VARSIZEの1番目の引数(") => {
+                    let again = eval_str_arg(args, 0, ctx)?;
+                    return Err(EmueraError::code(format!("VARSIZEの1番目の引数(\"{again}\")が変数名ではありません")));
+                }
+                r => r?,
+            };
             let dim = opt_int(args, 1, ctx)?.unwrap_or(first_dim);
-            let lens = resolve_var_lengths(&var_name, ctx)?;
             if lens.is_empty() {
                 return Err(EmueraError::code(format!(
                     "配列型でない変数{var_name}にVARSIZEを使用しました"
                 )));
             }
             if !(first_dim..first_dim + lens.len() as i64).contains(&dim) {
+                // C# VariableToken.GetLength(dimension).
+                let is_chara = matches!(
+                    ctx.idents.resolve_variable(&var_name, None, ctx.private_var_defs),
+                    Ok(Some(ResolvedVariable::UserChara { .. }))
+                ) || matches!(
+                    ctx.idents.resolve_variable(&var_name, None, ctx.private_var_defs),
+                    Ok(Some(ResolvedVariable::Builtin(code))) if code.is_chara()
+                );
+                let kind = if is_chara { "配列型変数のキャラ変数" } else { "配列型変数" };
                 return Err(EmueraError::code(format!(
-                    "VARSIZE関数の2番目の引数({dim})が変数{var_name}の次元数({})の範囲外です",
-                    lens.len()
+                    "{kind}{var_name}の存在しない次元の長さを取得しようとしました"
                 )));
             }
             Ok(Value::Int(lens[(dim - first_dim) as usize] as i64))
@@ -367,7 +383,7 @@ fn resolve_var_lengths(var_name: &str, ctx: &EvalContext<'_>) -> Result<VarLengt
         }
     }
     Err(EmueraError::code(format!(
-        "VARSIZE関数の1番目の引数(\"{var_name}\")が定義された変数名ではありません"
+        "VARSIZEの1番目の引数(\"{var_name}\")が変数名ではありません"
     )))
 }
 

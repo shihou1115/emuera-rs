@@ -258,6 +258,7 @@ fn classify_message(message: &str) -> MessageDetail<'_> {
         .or_else(|| message.strip_prefix("関数\"@").or_else(|| message.strip_prefix("式中関数\"@"))
             .and_then(|s| s.strip_suffix("\"が見つかりません")))
         .or_else(|| message.strip_prefix('"').and_then(|s| s.strip_suffix("\"は定義された関数ではありません")))
+        .or_else(|| message.strip_prefix("指定された関数名\"@").and_then(|s| s.strip_suffix("\"は存在しません")))
     {
         (UnknownFunction, Some(name), Usage::Call)
     } else if let Some((name, _)) = [

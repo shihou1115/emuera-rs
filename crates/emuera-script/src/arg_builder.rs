@@ -258,7 +258,7 @@ fn parse_single_str(
         if nullable {
             return Ok(None);
         }
-        return Err(EmueraError::code("文字列引数が指定されていません"));
+        return Err(EmueraError::code("引数が足りません"));
     }
     let expr = {
         let mut pctx = ParseContext {
@@ -532,12 +532,8 @@ fn is_builder_warn_message(msg: &str) -> bool {
     if matches!(msg, "引数がありません" | "引数が足りません" | "引数が設定されていません" | "引数が多すぎます") {
         return true;
     }
-    msg.strip_prefix('第').is_some_and(|rest| {
-        rest.contains("引数")
-            && (rest.ends_with("引数を認識できません")
-                || rest.ends_with("引数の型が正しくありません")
-                || rest.ends_with("引数を省略できません"))
-    })
+    // Every "第N引数..." message comes from a builder `warn`.
+    msg.strip_prefix('第').is_some_and(|rest| rest.contains("引数"))
 }
 
 fn build_instruction_arg_inner(
@@ -1255,10 +1251,7 @@ fn build_instruction_arg_inner(
             };
             let mut key_var = expect_var(key_expr, "SORTCHARAの第1引数")?;
             if !key_var.is_chara {
-                return Err(EmueraError::code(format!(
-                    "SORTCHARAの第1引数{}がキャラクタ変数ではありません",
-                    key_var.name()
-                )));
+                return Err(EmueraError::code("SORTCHARA命令:第１引数はキャラクタ変数でなければなりません"));
             }
             fold_var_indices(&mut key_var, ctx)?;
             let is_str = key_var.value_type == ValueType::Str;
@@ -1594,20 +1587,58 @@ fn build_instruction_arg_inner(
             })))
         }
         ArgKind::SpSaveVar => {
+            // C# SP_SAVEVAR_ArgumentBuilder: checkArgumentType (string, string, any...) and then
+            // getChangeableVariable plus the save-specific variable checks.
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 3, usize::MAX, fn_name)?;
+            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            if args.len() < 3 {
+                return Err(EmueraError::code("引数が足りません"));
+            }
+            for (i, arg) in args.iter().enumerate() {
+                let Some(e) = arg else {
+                    return Err(EmueraError::code(format!("第{}引数を認識できません", i + 1)));
+                };
+                if i < 2 && e.value_type() != ValueType::Str {
+                    return Err(EmueraError::code(format!("第{}引数の型が正しくありません", i + 1)));
+                }
+            }
             let filename = require_str_at(&args, 0, fn_name)?;
             let desc = require_str_at(&args, 1, fn_name)?;
-            let mut vars = Vec::with_capacity(args.len() - 2);
-            for i in 2..args.len() {
-                vars.push(expect_writable_var(
-                    require_arg_at(&args, i, fn_name)?,
-                    true,
-                    None,
-                    fn_name,
-                    ctx,
-                )?);
+            let mut vars: Vec<VariableRef> = Vec::with_capacity(args.len() - 2);
+            for (i, arg) in args.into_iter().enumerate().skip(2) {
+                let n = i + 1;
+                let var = match arg.expect("checked above") {
+                    // A `#DIM CONST` reference folds to its value, so C# sees no variable.
+                    Expr::Var(v) if !(v.is_const && !v.is_calc) => *v,
+                    _ => return Err(EmueraError::code(format!("第{n}引数に変数以外を指定することはできません"))),
+                };
+                let message = if var.is_const {
+                    format!("第{n}引数に変更できない変数を指定することはできません")
+                } else if var.is_chara {
+                    format!("キャラクタ変数{}はセーブできません(キャラクタ変数のSAVEにはSAVECHARAを使用します)", var.name())
+                } else if matches!(var.target, VarTarget::UserPrivate { .. }) {
+                    format!("プライベート変数{}はセーブできません", var.name())
+                } else if var.var_code().is_some_and(|c| c.is_local()) {
+                    format!("ローカル変数{}はセーブできません", var.name())
+                } else if var.is_calc {
+                    "疑似変数はセーブできません".to_owned()
+                } else if var.is_ref {
+                    "参照型変数はセーブできません".to_owned()
+                } else {
+                    vars.push(var);
+                    continue;
+                };
+                return Err(EmueraError::code(format!("{fn_name}命令:{message}")));
+            }
+            for (i, a) in vars.iter().enumerate() {
+                if vars[i + 1..].iter().any(|b| b.target == a.target) {
+                    ctx.diag.warn(
+                        format!("{fn_name}命令:変数{}を二度以上保存しようとしています", a.name()),
+                        ctx.position.map(PositionRef::to_owned),
+                        WarningLevel::Warn,
+                    );
+                    return Err(EmueraError::code("命令の引数解析中に特定できないエラーが発生"));
+                }
             }
             Ok(InstructionArg::SaveVar(Box::new(SaveVarArg {
                 filename,
@@ -1661,7 +1692,7 @@ fn build_instruction_arg_inner(
                 "RIGHT" => TextAlignment::Right,
                 _ => {
                     return Err(EmueraError::code(format!(
-                        "ALIGNMENTの引数\"{kw}\"はLEFT/CENTER/RIGHTのいずれかでなければなりません"
+                        "ALIGNMENTのキーワード\"{kw}\"は未定義です"
                     )));
                 }
             };
@@ -1718,8 +1749,24 @@ fn build_instruction_arg_inner(
                 return Err(EmueraError::code("第１引数を読み取ることができません"));
             }
             let resolved = ctx.idents.resolve_variable(&name, None, ctx.private_var_defs)?;
-            if resolved.is_none() {
-                return Err(EmueraError::code("第１引数に変数以外を指定することはできません"));
+            let not_array = match resolved {
+                None => return Err(EmueraError::code("第１引数に変数以外を指定することはできません")),
+                Some(crate::ResolvedVariable::Builtin(code) | crate::ResolvedVariable::Local(code)) => {
+                    !(code.is_array_1d() || code.is_array_2d() || code.is_array_3d())
+                        || code == emuera_data::VariableCode::RAND
+                }
+                Some(_) => false,
+            };
+            if not_array {
+                return Err(EmueraError::code("第１引数に配列でない変数を指定することはできません"));
+            }
+            LexicalAnalyzer::skip_white_space(&mut st, &opts);
+            if !st.eos() {
+                ctx.diag.warn(
+                    format!("{fn_name}命令:引数の後に余分な文字があります"),
+                    ctx.position.map(PositionRef::to_owned),
+                    WarningLevel::Warn,
+                );
             }
             Ok(InstructionArg::RawStr(name.into_boxed_str()))
         }

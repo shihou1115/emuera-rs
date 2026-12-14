@@ -582,9 +582,16 @@ pub(super) fn set_jump_to_label(
                 node.mark_error(msg);
             }
             Link::NotFound(msg) => {
-                if let Some(pos) = pos {
-                    warn_with_flag(diag, config.function_not_found_warning, msg, pos);
+                // C# ErbLoader.printFunctionNotFoundWarning: the line becomes an error line
+                // (level 2); FunctionNotFoundWarning only controls whether it is displayed.
+                // CALLF reports through ParserMediator.Warn directly, ignoring the flag.
+                if let Some(pos) = pos
+                    && (node.code == FunctionCode::CALLF
+                        || !matches!(config.function_not_found_warning, DisplayWarningFlag::Ignore))
+                {
+                    diag.warn(&msg, Some(pos), WarningLevel::Error);
                 }
+                node.mark_error(msg);
             }
         }
     }
@@ -693,7 +700,7 @@ fn link_of(
             } else if !is_callf && config.compati_call_event && program.event_labels.contains_key(&key) {
                 Some(Link::Event(key))
             } else {
-                (!code.is_try()).then(|| Link::NotFound(format!("呼び出し先関数@{target_name}が見つかりません")))
+                (!code.is_try()).then(|| Link::NotFound(format!("指定された関数名\"@{target_name}\"は存在しません")))
             }
         }
         FunctionCode::FUNC => {
