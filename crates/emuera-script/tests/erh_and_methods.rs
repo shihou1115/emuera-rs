@@ -1232,6 +1232,7 @@ fn audit_math_overflow_and_precision_edges() {
     assert!(s.starts_with('-'), "{s}");
     // STRJOIN with an out-of-range start is an error, not an overflow panic.
     assert!(env.eval("STRJOIN(RESULTS, \",\", -9223372036854775807)").is_err());
+    assert!(env.eval("STRJOIN(RESULTS, \",\", -9223372036854775807 - 1)").is_err());
     assert!(env.eval("STRJOIN(RESULTS, \",\", 0, 9223372036854775807)").is_err());
 }
 

@@ -425,7 +425,7 @@ pub fn eval(
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
             let count = match opt_int(args, 3, ctx)? {
                 Some(c) => c,
-                None => var_eval::var_last_length(vref, ctx)? as i64 - start,
+                None => (var_eval::var_last_length(vref, ctx)? as i64).wrapping_sub(start),
             };
             let prefix = crate::methods::math::eval_prefix_checked(vref, ctx)?;
             if count < 0 {
