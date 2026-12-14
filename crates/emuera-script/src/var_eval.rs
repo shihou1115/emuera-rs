@@ -4,7 +4,7 @@ use crate::value::{EvalContext, Value};
 use emuera_core::{EmueraError, PositionRef};
 use emuera_data::game_base::EMUERA_INTERNAL_VERSION;
 use emuera_data::{
-    CharacterData, CompactIndexMap, CsvNameTable, LocalStore, UserDefCharaArray,
+    CompactIndexMap, CsvNameTable, LocalStore, UserDefCharaArray,
     UserDefinedVarStorage, VariableCode,
 };
 use crate::regex_util::{self, Regex};
@@ -2250,19 +2250,3 @@ fn permute_first_dim_generic(
     Ok(())
 }
 
-/// Ensures at least one pseudo/template helper compiles cleanly if used in future phases.
-pub fn add_default_chara(ctx: &mut EvalContext<'_>) {
-    let tmpl = ctx.constant.get_character_template(0);
-    let ch = match tmpl {
-        Some(t) => CharacterData::from_template(
-            t,
-            ctx.constant,
-            ctx.replace,
-            &ctx.vars.user_def_chara_defs,
-        ),
-        None => CharacterData::empty(ctx.constant, &ctx.vars.user_def_chara_defs),
-    };
-    if let Ok(vars) = ctx.vars.as_mut() {
-        vars.characters.push(ch);
-    }
-}

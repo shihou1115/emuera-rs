@@ -998,7 +998,7 @@ fn mutate<'p>(
             // destination's subscripts are evaluated once for each access.
             let n = Operand::resolve(env, &t.var)?.read(env)?.as_int()?;
             let next = if env.config.times_not_rigorous_calculation {
-                ((n as f64) * t.coeff) as i64
+                dotnet_f64_to_i64((n as f64) * t.coeff)
             } else {
                 times_decimal(n, t.coeff)
             };
@@ -1109,8 +1109,18 @@ fn print_text<'a, 'p>(
     })
 }
 
+/// C# `unchecked((Int64)double)` on x64 (cvttsd2si): NaN and values outside the Int64 range
+/// give Int64.MinValue instead of saturating like Rust's `as`.
+fn dotnet_f64_to_i64(d: f64) -> i64 {
+    if d.is_nan() || d >= 9_223_372_036_854_775_808.0 || d < -9_223_372_036_854_775_808.0 {
+        i64::MIN
+    } else {
+        d as i64
+    }
+}
+
 fn times_decimal(n: i64, coeff: f64) -> i64 {
-    let fallback = || ((n as f64) * coeff) as i64;
+    let fallback = || dotnet_f64_to_i64((n as f64) * coeff);
     if !coeff.is_finite() {
         return fallback();
     }
@@ -1246,6 +1256,10 @@ mod tests {
 
     #[test]
     fn times_decimal_matches_csharp_exact_multiplication() {
+        // Survey TIMES_INT64_MAX_X2_MODE_*: the overflow falls back to (Int64)(double).
+        assert_eq!(times_decimal(i64::MAX, 2.0), i64::MIN);
+        assert_eq!(dotnet_f64_to_i64((i64::MAX as f64) * 2.0), i64::MIN);
+        assert_eq!(dotnet_f64_to_i64(-1.5), -1);
         assert_eq!(times_decimal(100, 0.29), 29);
         assert_eq!(times_decimal(-100, 0.29), -29);
         assert_eq!(times_decimal(100, -0.29), -29);

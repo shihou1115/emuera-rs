@@ -3423,3 +3423,21 @@ fn spriteanimeaddframe_on_a_missing_sprite_throws_a_null_reference() {
     let err = process.run(1_000_000).unwrap_err();
     assert!(err.to_string().starts_with("System.NullReferenceException:"), "{err}");
 }
+
+#[test]
+fn adddefchara_also_adds_the_gamebase_default_character() {
+    // C# ADDDEFCHARA adds CSV character 0, then GameBase's 最初からいるキャラ when > 0
+    // (Survey ADDDEFCHARA_DEFAULTCHARACTER10).
+    let script = "@SYSTEM_TITLE\nADDDEFCHARA\nPRINTFORML N={CHARANUM} A1={NO:1} [%NAME:1%]\nQUIT\n";
+    let (_root, game) = parity_game("", &[
+        ("erb/test.erb", script),
+        ("csv/GameBase.csv", "コード,1\n最初からいるキャラ,10\n"),
+        ("csv/Chara0.csv", "番号,0\n名前,N0\n"),
+        ("csv/Chara10.csv", "番号,10\n名前,N10\n"),
+    ]);
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("N=2 A1=10 [N10]"), "{lines}");
+}

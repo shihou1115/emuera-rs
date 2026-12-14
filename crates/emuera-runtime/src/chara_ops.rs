@@ -401,7 +401,6 @@ pub(crate) fn exec_chara_or_array_instruction(
     arg: &InstructionArg,
 ) -> Result<StepResult, EmueraError> {
     use FunctionCode::*;
-    let pos = position(env);
     match code {
         ADDCHARA | ADDSPCHARA => {
             // C# AddCharaInstruction.DoInstruction checks before evaluating the arguments.
@@ -418,7 +417,12 @@ pub(crate) fn exec_chara_or_array_instruction(
             if env.state.current_frame().is_some_and(|frame| env.program.get_label(frame.top_label).name.as_ref() != "SYSTEM_TITLE") {
                 return Err(EmueraError::code("@SYSTEM_TITLE以外でこの命令を使うことはできません"));
             }
-            env.with_eval_ctx(pos, emuera_script::var_eval::add_default_chara);
+            // C# ADDDEFCHARA: character 0, then GameBase's default character when it is > 0.
+            env.vars.add_character_from_csv_no(0, env.constant, env.replace);
+            let default_character = env.vars.game_base.default_character;
+            if default_character > 0 {
+                env.vars.add_character_from_csv_no(default_character, env.constant, env.replace);
+            }
         }
         ADDVOIDCHARA => { env.vars.add_pseudo_character(env.constant, env.replace); }
         DELCHARA => {
