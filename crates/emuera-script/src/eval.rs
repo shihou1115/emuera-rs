@@ -504,6 +504,7 @@ pub fn eval_case_match(
 ) -> Result<bool, EmueraError> {
     match (target, case_expr) {
         (Value::Int(v), CaseExpr::Normal(e)) => Ok(*v == eval_int(e, ctx)?),
+        // C# CaseExpression.GetBool uses `&&`: the upper bound is skipped when the lower fails.
         (Value::Int(v), CaseExpr::To { left, right }) => {
             Ok(eval_int(left, ctx)? <= *v && *v <= eval_int(right, ctx)?)
         }
@@ -513,9 +514,10 @@ pub fn eval_case_match(
         }
         (Value::Str(s), CaseExpr::Normal(e)) => Ok(s.as_str() == comparison_str(e, ctx)?),
         (Value::Str(s), CaseExpr::To { left, right }) => {
-            let l = comparison_str(left, ctx)?;
-            let r = comparison_str(right, ctx)?;
-            Ok(l.as_ref() <= s.as_str() && s.as_str() <= r.as_ref())
+            if comparison_str(left, ctx)?.as_ref() > s.as_str() {
+                return Ok(false);
+            }
+            Ok(s.as_str() <= comparison_str(right, ctx)?.as_ref())
         }
         (Value::Str(s), CaseExpr::Is { op, rhs }) => {
             let cmp = make_binary_expr(*op, Expr::Str(s.as_str().into()), rhs.clone())?;

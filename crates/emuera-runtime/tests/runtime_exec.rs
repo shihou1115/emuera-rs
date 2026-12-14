@@ -2995,3 +2995,14 @@ fn getchara_ignores_the_second_argument_without_compati_sp_chara() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("G0"), "{lines}");
 }
+
+#[test]
+fn string_case_to_skips_the_upper_bound_when_the_lower_fails() {
+    // C# CaseExpression.GetBool(string) short-circuits with `&&` (Survey SELECT277).
+    let script = "\n@SYSTEM_TITLE\nSELECTCASE \"b\"\nCASE \"c\" TO HI()\nPRINTL BODY\nENDSELECT\nPRINTFORML H{A}\nQUIT\n\
+@HI\n#FUNCTIONS\nA = 1\nRETURNF \"z\"\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("H0") && !lines.contains("BODY"), "{lines}");
+}
