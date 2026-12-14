@@ -20,6 +20,44 @@ pub fn same_name(a: &str, b: &str) -> bool {
     }
 }
 
+/// .NET Framework `double.ToString()` (general format, 15 significant digits) as Native
+/// Emuera prints it in messages such as `計算結果(1.28516001143593E+19)が…`.
+pub fn dotnet_double_to_string(v: f64) -> String {
+    if v.is_nan() {
+        return "NaN".to_owned();
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "∞" } else { "-∞" }.to_owned();
+    }
+    if v == 0.0 {
+        return "0".to_owned();
+    }
+    let sign = if v < 0.0 { "-" } else { "" };
+    let sci = format!("{:.14e}", v.abs());
+    let (mantissa, exp) = sci.split_once('e').expect("scientific format");
+    let exp: i32 = exp.parse().expect("exponent");
+    let mut digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    while digits.len() > 1 && digits.ends_with('0') {
+        digits.pop();
+    }
+    let body = if !(-5 < exp && exp < 15) {
+        let (head, rest) = digits.split_at(1);
+        let mant = if rest.is_empty() { head.to_owned() } else { format!("{head}.{rest}") };
+        let esign = if exp < 0 { '-' } else { '+' };
+        format!("{mant}E{esign}{:02}", exp.abs())
+    } else if exp >= 0 {
+        let int_len = exp as usize + 1;
+        if digits.len() <= int_len {
+            format!("{digits}{}", "0".repeat(int_len - digits.len()))
+        } else {
+            format!("{}.{}", &digits[..int_len], &digits[int_len..])
+        }
+    } else {
+        format!("0.{}{digits}", "0".repeat((-exp - 1) as usize))
+    };
+    format!("{sign}{body}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::same_name;
@@ -46,5 +84,25 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod dotnet_double_tests {
+    use super::dotnet_double_to_string as f;
+
+    #[test]
+    fn matches_dotnet_framework_general_format() {
+        assert_eq!(f(12851600114359308000.0), "1.28516001143593E+19");
+        assert_eq!(f(9223372036854775807.0), "9.22337203685478E+18");
+        assert_eq!(f(1e15), "1E+15");
+        assert_eq!(f(123456789012345.0), "123456789012345");
+        assert_eq!(f(0.5), "0.5");
+        assert_eq!(f(1.0 / 3.0), "0.333333333333333");
+        assert_eq!(f(0.0001), "0.0001");
+        assert_eq!(f(0.00001), "1E-05");
+        assert_eq!(f(-2.5), "-2.5");
+        assert_eq!(f(100.0), "100");
+        assert_eq!(f(f64::INFINITY), "∞");
     }
 }

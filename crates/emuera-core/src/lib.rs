@@ -39,4 +39,4 @@ pub use stream::{
 };
 
 pub use sound::SoundCommand;
-pub use text::same_name;
+pub use text::{dotnet_double_to_string, same_name};

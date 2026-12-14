@@ -1311,13 +1311,18 @@ fn control_flow_message(message: &str) -> Option<ControlFlowMessage<'_>> {
         return Some(ControlFlowMessage { keyword: opener, kind: ControlFlowKind::Unclosed });
     }
     if let Some(rest) = message.strip_prefix("対応する")
-        && let Some((_, keyword)) = rest.strip_suffix("です").and_then(|r| r.split_once("のない"))
+        && let Some((_, keyword)) = rest
+            .strip_suffix("文です")
+            .and_then(|r| r.split_once("の無い"))
+            .or_else(|| rest.strip_suffix("です").and_then(|r| r.split_once("のない")))
         && is_identifier(keyword)
     {
         return Some(ControlFlowMessage { keyword, kind: ControlFlowKind::Orphan });
     }
     let misplaced = message.strip_prefix("REPEAT, FOR, WHILE, DOの中以外で")
         .and_then(|r| r.strip_suffix("文が使われました"))
+        .or_else(|| ["IF～ENDIFの外で", "SELECTCASE～ENDSELECTの外で"].iter()
+            .find_map(|p| message.strip_prefix(p)).and_then(|r| r.strip_suffix("文が使われました")))
         .or_else(|| ["ELSEの後に", "CASEELSEの後に"].iter()
             .find_map(|p| message.strip_prefix(p)).and_then(|r| r.strip_suffix("が置かれています")));
     misplaced.filter(|keyword| is_identifier(keyword))

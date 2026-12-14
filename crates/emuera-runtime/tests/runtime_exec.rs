@@ -2804,3 +2804,22 @@ fn setcolor_masks_packed_values_and_checks_components_like_csharp() {
         assert!(err.to_string().contains(message), "{body}: {err}");
     }
 }
+
+#[test]
+fn runtime_error_wording_follows_csharp_messages() {
+    // C# ScriptProc / Creator.Method error texts (Survey round 5 message pairs).
+    for (body, message) in [
+        ("POWER FLAG:0, 10, 30", "累乗結果(1E+30)が64ビット符号付き整数の範囲外です"),
+        ("FORCEKANA 4", "命令FORCEKANAの引数が指定可能な範囲(0～3)を超えています"),
+        ("PRINTS \"A\" * -1", "文字列に負の値(-1)を乗算しようとしました"),
+        ("PRINTS \"A\" * 10000", "文字列に10000以上の値(10000)を乗算しようとしました"),
+        ("PRINTS TOSTR(1, \"Z\")", "TOSTR関数の書式指定が間違っています"),
+        ("PRINTS STRJOIN(LOCALS, \",\", 0, -1)", "STRJOINの第4引数(-1)が負の値になっています"),
+        ("BAR 1, 0, 10", "BARの最大値が正の値ではありません"),
+        ("FLAG:0 = FINDCHARA(NO, 0, 5)", "関数の第3引数(5)はキャラクタ位置の範囲外です"),
+    ] {
+        let (_root, _saves, mut process) = fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n"), "", true);
+        let err = process.run(1_000_000).expect_err(body);
+        assert!(err.to_string().contains(message), "{body}: {err}");
+    }
+}

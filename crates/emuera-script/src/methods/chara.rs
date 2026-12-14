@@ -243,26 +243,26 @@ pub fn eval(
             let Some(Some(Expr::Var(v))) = args.first() else {
                 return Err(EmueraError::exe("FINDCHARAの変数引数が不正です"));
             };
+            // C# FindcharaMethod: element, start, end, range check, then the target. The C#
+            // message drops the function name ("関数の第3引数…").
             let elem = eval_elem_for_chara(v, ctx)?;
-            let target = match v.value_type {
-                ValueType::Int => Value::Int(eval_int_arg(args, 1, ctx)?),
-                ValueType::Str => Value::Str(eval_str_arg(args, 1, ctx)?),
-            };
             let chara_len = ctx.vars.characters.len() as i64;
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
             let end = opt_int(args, 3, ctx)?.unwrap_or(chara_len);
-            if start < 0 || start > chara_len {
+            if start < 0 || start >= chara_len {
                 return Err(EmueraError::code(format!(
-                    "{}関数の3番目の引数({start})がキャラ登録数の範囲外です",
-                    id.canonical_name()
+                    "関数の第3引数({start})はキャラクタ位置の範囲外です"
                 )));
             }
             if end < 0 || end > chara_len {
                 return Err(EmueraError::code(format!(
-                    "{}関数の4番目の引数({end})がキャラ登録数の範囲外です",
-                    id.canonical_name()
+                    "関数の第4引数({end})はキャラクタ位置の範囲外です"
                 )));
             }
+            let target = match v.value_type {
+                ValueType::Int => Value::Int(eval_int_arg(args, 1, ctx)?),
+                ValueType::Str => Value::Str(eval_str_arg(args, 1, ctx)?),
+            };
             let is_last = id == BuiltinMethodId::FindLastChara;
             let found = var_eval::find_chara(v, &elem, &target, start, end, is_last, ctx)?;
             Ok(Value::Int(found))

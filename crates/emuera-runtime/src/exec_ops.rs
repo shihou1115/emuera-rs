@@ -264,7 +264,7 @@ pub(crate) fn exec_non_flow_instruction_at<'p>(
                 .copied()
                 .ok_or_else(|| EmueraError::code("FORCEKANAの引数が不足しています"))?;
             if !(0..=3).contains(&mode) {
-                return Err(EmueraError::code("FORCEKANA requires a mode from 0 to 3"));
+                return Err(EmueraError::code("命令FORCEKANAの引数が指定可能な範囲(0～3)を超えています"));
             }
             env.state.force_kana = mode;
         }
@@ -379,7 +379,7 @@ pub(crate) fn exec_non_flow_instruction_at<'p>(
                             .copied()
                             .ok_or_else(|| EmueraError::code("ASSERTの引数が不足しています"))?;
                         if cond == 0 {
-                            return Err(EmueraError::code("ASSERT failed"));
+                            return Err(EmueraError::code("ASSERT文の引数が0です"));
                         }
                     }
                     _ => {
@@ -466,12 +466,17 @@ pub(crate) fn exec_non_flow_instruction_at<'p>(
         }
         ENCODETOUNI => {
             let s = text_at(env, arg, pos)?;
+            // C# checks the UTF-16 length against RESULT's size minus the length slot.
+            let utf16_len = s.encode_utf16().count();
+            let max = env.vars.int_1d(VariableCode::RESULT).len().saturating_sub(1);
+            if utf16_len > max {
+                return Err(EmueraError::code(format!(
+                    "ENCODETOUNIの引数が長すぎます（現在{utf16_len}文字。最大{max}文字まで）"
+                )));
+            }
             let mut values = vec![0];
             values.extend(s.chars().map(|c| i64::from(u32::from(c))));
             values[0] = values.len() as i64 - 1;
-            if values.len() > env.vars.int_1d(VariableCode::RESULT).len() {
-                return Err(EmueraError::code("ENCODETOUNI exceeds RESULT capacity"));
-            }
             env.vars.set_result_x(&values);
         }
         VARSIZE => {
@@ -686,8 +691,8 @@ fn print_extra<'p>(
                 .copied()
                 .ok_or_else(|| EmueraError::code("キャラクタ番号が指定されていません"))?;
             let index = usize::try_from(raw)
-                .map_err(|_| EmueraError::code("Invalid character index"))?;
-            let chara = env.vars.characters.get(index).ok_or_else(|| EmueraError::code("Invalid character index"))?;
+                .map_err(|_| EmueraError::code("存在しない登録キャラクタを参照しようとしました"))?;
+            let chara = env.vars.characters.get(index).ok_or_else(|| EmueraError::code("存在しない登録キャラクタを参照しようとしました"))?;
             let len = chara.data_integer_array[VariableCode::PALAM.slot_index()].len();
             let mut count = 0i32;
             for i in 0..len.min(100) {
@@ -975,11 +980,9 @@ fn mutate<'p>(
         Power(p) => {
             let dst = Operand::resolve(env, &p.dst)?;
             let (base, exp) = env.with_eval_ctx(pos, |ctx| Ok::<_, EmueraError>((eval_int(&p.base, ctx)?, eval_int(&p.exp, ctx)?)))?;
-            let value = (base as f64).powf(exp as f64);
-            if !(-9223372036854775808.0..9223372036854775808.0).contains(&value) {
-                return Err(EmueraError::code("POWER result out of range"));
-            }
-            dst.write(env, Value::Int(value as i64))?;
+            // C# ScriptProc POWER: same checks and wording as the POWER function.
+            let value = emuera_script::methods::math::checked_f64_to_i64((base as f64).powf(exp as f64), "累乗")?;
+            dst.write(env, Value::Int(value))?;
         }
         _ => return Err(EmueraError::code("Invalid mutation arguments")),
     }

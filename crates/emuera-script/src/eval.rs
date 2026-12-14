@@ -163,13 +163,14 @@ pub fn eval_str(expr: &Expr, ctx: &mut EvalContext<'_>) -> Result<String, Emuera
                         let c = eval_int(lhs, ctx)?;
                         (eval_str(rhs, ctx)?, c)
                     };
+                    // C# OperatorMethod string multiplication wording.
                     if count < 0 {
-                        return Err(EmueraError::code("文字列に負の数を掛けることはできません"));
+                        return Err(EmueraError::code(format!("文字列に負の値({count})を乗算しようとしました")));
                     }
                     if count >= 10000 {
-                        return Err(EmueraError::code(
-                            "文字列に10000以上の数を掛けることはできません",
-                        ));
+                        return Err(EmueraError::code(format!(
+                            "文字列に10000以上の値({count})を乗算しようとしました"
+                        )));
                     }
                     Ok(s.repeat(count as usize))
                 }

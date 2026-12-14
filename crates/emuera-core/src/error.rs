@@ -176,7 +176,7 @@ pub enum EmueraError {
         position: Option<ScriptPosition>,
     },
 
-    #[error("Identifier not found: {message}")]
+    #[error("{message}")]
     IdentifierNotFound {
         name: String,
         message: String,

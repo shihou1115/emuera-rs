@@ -636,16 +636,20 @@ fn expect_var(opt: Option<&Expr>) -> Result<&crate::ast::VariableRef, EmueraErro
     }
 }
 
-fn checked_f64_to_i64(d: f64, label: &str) -> Result<i64, EmueraError> {
+/// C# PowerMethod ("累乗結果…") and LOG/EXPONENT ("計算値…" / "計算結果(…)…"), with the
+/// value printed by .NET `double.ToString()`.
+pub fn checked_f64_to_i64(d: f64, label: &str) -> Result<i64, EmueraError> {
+    let head = if label == "累乗" { "累乗結果" } else { "計算値" };
     if d.is_nan() {
-        return Err(EmueraError::code(format!("{label}結果が非数値です")));
+        return Err(EmueraError::code(format!("{head}が非数値です")));
     }
     if d.is_infinite() {
-        return Err(EmueraError::code(format!("{label}結果が無限大です")));
+        return Err(EmueraError::code(format!("{head}が無限大です")));
     }
     if d >= (i64::MAX as f64) || d <= (i64::MIN as f64) {
         return Err(EmueraError::code(format!(
-            "{label}結果({d})が64ビット符号付き整数の範囲外です"
+            "{label}結果({})が64ビット符号付き整数の範囲外です",
+            emuera_core::dotnet_double_to_string(d)
         )));
     }
     Ok(d as i64)

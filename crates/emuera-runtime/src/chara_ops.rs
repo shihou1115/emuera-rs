@@ -418,12 +418,15 @@ pub(crate) fn exec_chara_or_array_instruction(
             let len = env.vars.characters.len() as i64;
             let chars = ints(env, arg)?;
             if let InstructionArg::IntVec(exprs) = arg {
-                for (expr, index) in exprs.iter().zip(&chars) {
+                for (i, (expr, index)) in exprs.iter().zip(&chars).enumerate() {
                     let optional = matches!(expr, Expr::Var(var) if matches!(
                         var.var_code(), Some(VariableCode::MASTER | VariableCode::TARGET | VariableCode::ASSI)
                     ));
                     if !optional && !(0..len).contains(index) {
-                        return Err(EmueraError::code("PICKUPCHARA character index out of range"));
+                        return Err(EmueraError::code(format!(
+                            "命令PICKUPCHARAの第{}引数にキャラリストの範囲外の値({index})が与えられました",
+                            i + 1
+                        )));
                     }
                 }
             }

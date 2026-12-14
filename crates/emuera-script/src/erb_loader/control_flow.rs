@@ -164,6 +164,18 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                     continue;
                 }
 
+                if code == FunctionCode::DATALIST
+                    && !stack.last().is_some_and(|f| f.code.is_data_container())
+                {
+                    // C# ErbLoader: DATALIST needs an enclosing PRINTDATA/STRDATA.
+                    let msg = "対応するPRINTDATA系命令のないDATALISTです";
+                    diag.warn(msg, Some(pos()), WarningLevel::Error);
+                    if let Some(n) = fl.lines[idx].as_instruction_mut() {
+                        n.mark_error(msg);
+                    }
+                    continue;
+                }
+
                 if code.is_block_opener() {
                     stack.push(NestFrame {
                         open_idx: idx,
@@ -180,27 +192,27 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                         if let Some(top) = stack.last_mut()
                             && top.code == FunctionCode::IF
                         {
+                            // C# ErbLoader: a branch after ELSE is only a level-1 warning and is
+                            // still added (it can never be reached).
                             if top.in_else_or_catch {
-                                let msg =
-                                    format!("ELSEの後に{}が置かれています", code.canonical_name());
-                                diag.warn(&msg, Some(pos()), WarningLevel::Error);
-                                if let Some(n) = fl.lines[idx].as_instruction_mut() {
-                                    n.mark_error(msg);
-                                }
-                            } else {
-                                if let Some(&prev_branch) = top.branches.last()
-                                    && let Some(prev_node) =
-                                        fl.lines[prev_branch].as_instruction_mut()
-                                {
-                                    prev_node.set_jump_to_line(Some(idx));
-                                }
-                                top.branches.push(idx);
-                                if code == FunctionCode::ELSE {
-                                    top.in_else_or_catch = true;
-                                }
+                                let msg = format!(
+                                    "ELSE文より後で{}文が使われました",
+                                    code.canonical_name()
+                                );
+                                diag.warn(&msg, Some(pos()), WarningLevel::Warn);
+                            }
+                            if let Some(&prev_branch) = top.branches.last()
+                                && let Some(prev_node) =
+                                    fl.lines[prev_branch].as_instruction_mut()
+                            {
+                                prev_node.set_jump_to_line(Some(idx));
+                            }
+                            top.branches.push(idx);
+                            if code == FunctionCode::ELSE {
+                                top.in_else_or_catch = true;
                             }
                         } else {
-                            let msg = format!("対応するIFのない{}です", code.canonical_name());
+                            let msg = format!("IF～ENDIFの外で{}文が使われました", code.canonical_name());
                             diag.warn(&msg, Some(pos()), WarningLevel::Error);
                             if let Some(n) = fl.lines[idx].as_instruction_mut() {
                                 n.mark_error(msg);
@@ -224,7 +236,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                                 }
                             }
                         } else {
-                            let msg = "対応するIFのないENDIFです";
+                            let msg = "対応するIFの無いENDIF文です";
                             diag.warn(msg, Some(pos()), WarningLevel::Error);
                             if let Some(n) = fl.lines[idx].as_instruction_mut() {
                                 n.mark_error(msg);
@@ -237,29 +249,27 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                         {
                             if top.in_else_or_catch {
                                 let msg = format!(
-                                    "CASEELSEの後に{}が置かれています",
+                                    "CASEELSE文より後で{}文が使われました",
                                     code.canonical_name()
                                 );
-                                diag.warn(&msg, Some(pos()), WarningLevel::Error);
-                                if let Some(n) = fl.lines[idx].as_instruction_mut() {
-                                    n.mark_error(msg);
-                                }
-                            } else {
-                                if let Some(&prev_branch) = top.branches.last()
-                                    && let Some(prev_node) =
-                                        fl.lines[prev_branch].as_instruction_mut()
-                                {
-                                    prev_node.set_jump_to_line(Some(idx));
-                                }
-                                top.branches.push(idx);
-                                top.has_case = true;
-                                if code == FunctionCode::CASEELSE {
-                                    top.in_else_or_catch = true;
-                                }
+                                diag.warn(&msg, Some(pos()), WarningLevel::Warn);
+                            }
+                            if let Some(&prev_branch) = top.branches.last()
+                                && let Some(prev_node) =
+                                    fl.lines[prev_branch].as_instruction_mut()
+                            {
+                                prev_node.set_jump_to_line(Some(idx));
+                            }
+                            top.branches.push(idx);
+                            top.has_case = true;
+                            if code == FunctionCode::CASEELSE {
+                                top.in_else_or_catch = true;
                             }
                         } else {
-                            let msg =
-                                format!("対応するSELECTCASEのない{}です", code.canonical_name());
+                            let msg = format!(
+                                "SELECTCASE～ENDSELECTの外で{}文が使われました",
+                                code.canonical_name()
+                            );
                             diag.warn(&msg, Some(pos()), WarningLevel::Error);
                             if let Some(n) = fl.lines[idx].as_instruction_mut() {
                                 n.mark_error(msg);
@@ -288,7 +298,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                                 }
                             }
                         } else {
-                            let msg = "対応するSELECTCASEのないENDSELECTです";
+                            let msg = "対応するSELECTCASEの無いENDSELECT文です";
                             diag.warn(msg, Some(pos()), WarningLevel::Error);
                             if let Some(n) = fl.lines[idx].as_instruction_mut() {
                                 n.mark_error(msg);
@@ -333,7 +343,8 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                             }
                         } else {
                             let msg = format!(
-                                "対応する{}のない{}です",
+                                // C# ErbLoader: "対応する{parent}の無い{name}文です".
+                                "対応する{}の無い{}文です",
                                 expected.canonical_name(),
                                 code.canonical_name()
                             );
@@ -373,7 +384,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                                 top.branches.push(idx);
                             }
                         } else {
-                            let msg = "対応するTRYC*のないCATCHです";
+                            let msg = "対応するTRYC系命令がありません";
                             diag.warn(msg, Some(pos()), WarningLevel::Error);
                             if let Some(n) = fl.lines[idx].as_instruction_mut() {
                                 n.mark_error(msg);
@@ -391,7 +402,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                                 }
                             }
                         } else {
-                            let msg = "対応するTRYC*のないENDCATCHです";
+                            let msg = "対応するCATCHのないENDCATCHです";
                             diag.warn(msg, Some(pos()), WarningLevel::Error);
                             if let Some(n) = fl.lines[idx].as_instruction_mut() {
                                 n.mark_error(msg);
@@ -445,7 +456,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                                 open_node.set_jump_to_end(Some(idx));
                             }
                         } else {
-                            let msg = "対応するPRINTDATA/STRDATAのないENDDATAです";
+                            let msg = "対応するPRINTDATA系命令もしくはSTRDATAのないENDDATAです";
                             diag.warn(msg, Some(pos()), WarningLevel::Error);
                             if let Some(n) = fl.lines[idx].as_instruction_mut() {
                                 n.mark_error(msg);
@@ -463,7 +474,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                                 open_node.set_jump_to_end(Some(idx));
                             }
                         } else {
-                            let msg = "対応するTRY*LISTのないENDFUNCです";
+                            let msg = "対応するTRYCALLLIST系命令のないENDFUNCです";
                             diag.warn(msg, Some(pos()), WarningLevel::Error);
                             if let Some(n) = fl.lines[idx].as_instruction_mut() {
                                 n.mark_error(msg);
@@ -476,7 +487,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                         });
                         if !in_data {
                             let msg = format!(
-                                "PRINTDATA/STRDATA/DATALISTの外で{}が使用されています",
+                                "対応するPRINTDATA系命令のない{}です",
                                 code.canonical_name()
                             );
                             diag.warn(&msg, Some(pos()), WarningLevel::Error);
@@ -488,7 +499,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                     FunctionCode::FUNC => {
                         let in_list = stack.last().is_some_and(|f| f.code.is_try_list());
                         if !in_list {
-                            let msg = "TRY*LISTの外でFUNCが使用されています";
+                            let msg = "対応するTRYCALLLIST系命令のないFUNCです";
                             diag.warn(msg, Some(pos()), WarningLevel::Error);
                             if let Some(n) = fl.lines[idx].as_instruction_mut() {
                                 n.mark_error(msg);

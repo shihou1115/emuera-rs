@@ -1093,7 +1093,7 @@ pub fn eval(
             let ms = eval_int(args[0].as_ref().unwrap(), ctx)?;
             if ms < i64::from(i32::MIN) || ms > i64::from(i16::MAX) {
                 return Err(EmueraError::code(format!(
-                    "SETANIMETIMER関数の引数({ms})が範囲外です(-2147483648～32767)"
+                    "SETANIMETIMER関数:第1引数に不適切な値({ms})が指定されました"
                 )));
             }
             ctx.console.set_anime_timer(ms as i32);

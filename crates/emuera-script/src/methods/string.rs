@@ -1,7 +1,6 @@
 use crate::ast::Expr;
 use crate::eval::{eval_int, eval_str, eval_str_form};
 use crate::methods::id::BuiltinMethodId;
-use crate::methods::math::eval_prefix_for_array;
 use crate::methods::{check_fixed_types, check_min_max, optional_arg, require_arg};
 use crate::parser::{ParseContext, parse_str_form_str};
 use crate::value::{EvalContext, Value, ValueType};
@@ -191,7 +190,9 @@ pub fn eval(
         BuiltinMethodId::ToStr => {
             let val = eval_int_arg(args, 0, ctx)?;
             if let Some(fmt) = opt_str(args, 1, ctx)? {
-                Ok(Value::Str(format_int_dotnet(val, &fmt)?))
+                Ok(Value::Str(format_int_dotnet(val, &fmt).map_err(|_| {
+                    EmueraError::code("TOSTR関数の書式指定が間違っています")
+                })?))
             } else {
                 Ok(Value::Str(val.to_string()))
             }
@@ -379,30 +380,22 @@ pub fn eval(
             let Some(Some(Expr::Var(vref))) = args.first() else {
                 return Err(EmueraError::exe("STRJOINの変数引数が不正です"));
             };
-            let prefix = eval_prefix_for_array(vref, ctx)?;
+            // C# StrJoinMethod: delimiter, start, count, the variable's indices, then the
+            // negative-count check and IsArrayRangeValid(start, start + count, 2, 3).
             let delimiter = opt_str(args, 1, ctx)?.unwrap_or_else(|| ",".to_string());
-            let last_len = var_eval::var_last_length(vref, ctx)? as i64;
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
-            if start < 0 || start > last_len {
-                return Err(EmueraError::code(format!(
-                    "STRJOIN命令の第3引数({start})は配列{}の範囲外です",
-                    vref.name()
-                )));
-            }
-            let default_count = last_len - start;
-            let count = opt_int(args, 3, ctx)?.unwrap_or(default_count);
+            let count = match opt_int(args, 3, ctx)? {
+                Some(c) => c,
+                None => var_eval::var_last_length(vref, ctx)? as i64 - start,
+            };
+            let prefix = crate::methods::math::eval_prefix_checked(vref, ctx)?;
             if count < 0 {
                 return Err(EmueraError::code(format!(
-                    "STRJOIN関数の4番目の引数({count})に負の値が指定されました"
+                    "STRJOINの第4引数({count})が負の値になっています"
                 )));
             }
-            let end = start.checked_add(count).ok_or_else(|| {
-                EmueraError::code(format!(
-                    "STRJOIN命令の第4引数({count})は配列{}の範囲外です",
-                    vref.name()
-                ))
-            })?;
-            var_eval::check_array_range(vref, &prefix, start, end, "STRJOIN", 3, 4, ctx)?;
+            let end = start.saturating_add(count);
+            var_eval::check_array_range(vref, &prefix, start, end, "STRJOIN", 2, 3, ctx)?;
             let joined = var_eval::get_joined_str(vref, &prefix, &delimiter, start, count, ctx)?;
             Ok(Value::Str(joined))
         }
@@ -411,10 +404,10 @@ pub fn eval(
             let max = eval_int_arg(args, 1, ctx)?;
             let len = eval_int_arg(args, 2, ctx)?;
             if max <= 0 {
-                return Err(EmueraError::code("BARの最大値に0以下の値が指定されました"));
+                return Err(EmueraError::code("BARの最大値が正の値ではありません"));
             }
             if len <= 0 {
-                return Err(EmueraError::code("BARの長さに0以下の値が指定されました"));
+                return Err(EmueraError::code("BARの長さが正の値ではありません"));
             }
             let len_u = len as usize;
             let filled = if val <= 0 {
@@ -439,7 +432,9 @@ pub fn eval(
         BuiltinMethodId::MoneyStr => {
             let money = eval_int_arg(args, 0, ctx)?;
             let num_str = if let Some(fmt) = opt_str(args, 1, ctx)? {
-                format_int_dotnet(money, &fmt)?
+                format_int_dotnet(money, &fmt).map_err(|_| {
+                    EmueraError::code("MONEYSTR関数の第2引数の書式指定が間違っています")
+                })?
             } else {
                 money.to_string()
             };

@@ -1053,3 +1053,50 @@ RETURN
         ("IFに対応するENDIFが見つかりません".to_owned(), Some(9)),
     ]);
 }
+
+#[test]
+fn orphan_and_misplaced_block_lines_use_csharp_wording() {
+    // C# ErbLoader nest check: orphan closers, branches outside their block, and branches after
+    // ELSE/CASEELSE (a Lv1 warning; the branch is still kept).
+    let mut h = Harness::new();
+    h.load_sources(&[("O.ERB", "
+@OBA
+ENDIF
+ELSE
+NEXT
+ENDSELECT
+CASE 1
+ENDCATCH
+ENDDATA
+DATALIST
+RETURN
+@OBB
+IF 1
+ELSE
+ELSEIF 1
+ENDIF
+SELECTCASE 1
+CASEELSE
+CASE 2
+ENDSELECT
+RETURN
+")], reduce_all());
+    let messages: Vec<_> = h
+        .diag
+        .drain()
+        .into_iter()
+        .map(|w| (w.message, w.position.map(|p| p.line_no)))
+        .collect();
+    assert_eq!(messages, [
+        ("対応するIFの無いENDIF文です".to_owned(), Some(3)),
+        ("IF～ENDIFの外でELSE文が使われました".to_owned(), Some(4)),
+        ("対応するFORの無いNEXT文です".to_owned(), Some(5)),
+        ("対応するSELECTCASEの無いENDSELECT文です".to_owned(), Some(6)),
+        ("SELECTCASE～ENDSELECTの外でCASE文が使われました".to_owned(), Some(7)),
+        ("対応するCATCHのないENDCATCHです".to_owned(), Some(8)),
+        ("対応するPRINTDATA系命令もしくはSTRDATAのないENDDATAです".to_owned(), Some(9)),
+        ("対応するPRINTDATA系命令のないDATALISTです".to_owned(), Some(10)),
+        ("ELSE文より後でELSEIF文が使われました".to_owned(), Some(15)),
+        ("CASEELSE文より後でCASE文が使われました".to_owned(), Some(19)),
+    ]);
+}
