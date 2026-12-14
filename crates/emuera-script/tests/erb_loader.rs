@@ -1234,3 +1234,43 @@ RETURN
         "PRINTCPERLINE命令:第1引数に変数以外を指定することはできません",
     ]);
 }
+
+#[test]
+fn nested_repeat_and_empty_printdata_give_csharp_level1_warnings() {
+    // C# ErbLoader: one Lv1 warning per enclosing REPEAT, and an ENDDATA closing a PRINTDATA
+    // with no DATA/DATAFORM/DATALIST (Survey PILOTREPEAT16, PRINTDB15).
+    let mut h = Harness::new();
+    h.load_sources(&[("R.ERB", "
+@RA
+REPEAT 2
+REPEAT 2
+REPEAT 2
+REND
+REND
+REND
+PRINTDATA
+ENDDATA
+PRINTDATA
+DATA
+ENDDATA
+STRDATA
+DATALIST
+DATA a
+ENDLIST
+ENDDATA
+RETURN
+")], reduce_all());
+    let messages: Vec<_> = h
+        .diag
+        .drain()
+        .into_iter()
+        .map(|w| (w.message, w.position.map(|p| p.line_no), w.level))
+        .collect();
+    let nest = "REPEAT文が入れ子にされています（無限ループの恐れがあります）".to_owned();
+    assert_eq!(messages, [
+        (nest.clone(), Some(4), WarningLevel::Warn),
+        (nest.clone(), Some(5), WarningLevel::Warn),
+        (nest, Some(5), WarningLevel::Warn),
+        ("PRINTDATA命令に表示データがありません（この命令は無視されます）".to_owned(), Some(10), WarningLevel::Warn),
+    ]);
+}

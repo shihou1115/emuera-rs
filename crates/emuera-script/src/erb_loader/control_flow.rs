@@ -12,6 +12,8 @@ struct NestFrame {
     branches: Vec<usize>,
     in_else_or_catch: bool,
     has_case: bool,
+    /// DATA / DATAFORM / closed DATALIST entries directly inside a PRINTDATA / STRDATA.
+    data_count: usize,
 }
 
 impl NestFrame {
@@ -176,6 +178,23 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                     continue;
                 }
 
+                if code == FunctionCode::REPEAT {
+                    // C# ErbLoader warns once for every enclosing REPEAT (they share COUNT).
+                    for _ in stack.iter().filter(|f| f.code == FunctionCode::REPEAT) {
+                        diag.warn(
+                            "REPEAT文が入れ子にされています（無限ループの恐れがあります）",
+                            Some(pos()),
+                            WarningLevel::Warn,
+                        );
+                    }
+                }
+                if matches!(code, FunctionCode::DATA | FunctionCode::DATAFORM)
+                    && let Some(top) = stack.last_mut()
+                    && top.code.is_data_container()
+                {
+                    top.data_count += 1;
+                }
+
                 if code.is_block_opener() {
                     stack.push(NestFrame {
                         open_idx: idx,
@@ -183,6 +202,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                         branches: vec![idx],
                         in_else_or_catch: false,
                         has_case: false,
+                        data_count: 0,
                     });
                     continue;
                 }
@@ -432,6 +452,11 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                             && top.code == FunctionCode::DATALIST
                         {
                             let frame = stack.pop().unwrap();
+                            if let Some(parent) = stack.last_mut()
+                                && parent.code.is_data_container()
+                            {
+                                parent.data_count += 1;
+                            }
                             if let Some(open_node) = fl.lines[frame.open_idx].as_instruction_mut()
                             {
                                 open_node.set_jump_to_line(Some(idx));
@@ -450,6 +475,13 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                             && top.code.is_data_container()
                         {
                             let frame = stack.pop().unwrap();
+                            if frame.data_count == 0 {
+                                let msg = format!(
+                                    "{}命令に表示データがありません（この命令は無視されます）",
+                                    frame.code.canonical_name()
+                                );
+                                diag.warn(&msg, Some(pos()), WarningLevel::Warn);
+                            }
                             if let Some(open_node) = fl.lines[frame.open_idx].as_instruction_mut()
                             {
                                 open_node.set_jump_to_line(Some(idx));
