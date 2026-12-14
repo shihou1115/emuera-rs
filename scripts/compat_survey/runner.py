@@ -16,7 +16,9 @@ from pathlib import Path
 
 DIAGNOSTIC = Path(".survey-diagnostic.json")
 SCRIPT_END = "予期しないスクリプト終端です"
-UNEXPECTED = re.compile(r"System\.[A-Za-z.]+Exception:")
+# Exceptions the engine raises as EmueraError::Unexpected; System.OverflowException stays a
+# CodeEE-style runtime stop, which is how the C# evidence records it.
+UNEXPECTED = re.compile(r"System\.(IndexOutOfRange|NullReference)Exception:")
 POSITION = re.compile(r"^(?P<message>.*) \((?P<file>[^():]+\.(?:ERB|ERH)):(?P<line>\d+)\)$", re.I | re.S)
 
 
