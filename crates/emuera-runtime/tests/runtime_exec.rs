@@ -3093,3 +3093,16 @@ fn getnumb_rejects_an_unknown_variable_before_reading_the_key() {
     assert!(err.to_string().contains("GETNUMBの1番目の引数(\"NO_SUCH_VAR\")が変数名ではありません"), "{err}");
     assert!(!printed_lines(&process).iter().any(|l| l.contains("KEY_EVAL")));
 }
+
+#[test]
+fn arraymsort_rejects_any_empty_string_key_and_applies_arrays_in_turn() {
+    // C# ArrayMultiSortMethod returns 0 on an empty string key anywhere in the array, and
+    // permutes arrays one at a time (Survey ARRAYMSORTINVOKE176, ARRAYMSORTPARTIAL177).
+    let script = "\n@SYSTEM_TITLE\n\
+LOCALS:0 '= \"c\"\nLOCALS:2 '= \"b\"\nLOCAL:0 = 30\nLOCAL:2 = 20\n\
+PRINTFORML E{ARRAYMSORT(LOCALS, LOCAL)} {LOCAL:0}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("E0 30"), "{lines}");
+}

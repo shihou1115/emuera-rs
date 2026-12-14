@@ -2093,8 +2093,9 @@ pub fn array_msort(vars: &[&VariableRef], ctx: &mut EvalContext<'_>) -> Result<i
             let mut items: Vec<(String, usize)> = Vec::with_capacity(key_len);
             for i in 0..key_len {
                 let s = get_var_str_at(key_var, &[i as i64], ctx)?;
+                // C# ArrayMultiSortMethod: any empty string key (not just a trailing one) fails.
                 if s.is_empty() {
-                    break;
+                    return Ok(0);
                 }
                 items.push((s, i));
             }
@@ -2103,15 +2104,13 @@ pub fn array_msort(vars: &[&VariableRef], ctx: &mut EvalContext<'_>) -> Result<i
         }
     };
 
+    // C# applies the permutation array by array and returns 0 at the first array that is too
+    // short, leaving the earlier ones already sorted.
     let n = perm.len();
     for vref in vars {
-        let lens = var_lengths(vref, ctx)?;
-        if lens[0] < n {
+        if var_lengths(vref, ctx)?[0] < n {
             return Ok(0);
         }
-    }
-
-    for vref in vars {
         permute_var_first_dim(vref, &perm, ctx)?;
     }
     Ok(1)
