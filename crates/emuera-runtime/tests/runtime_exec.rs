@@ -3220,3 +3220,13 @@ fn pickupchara_matches_assi_against_the_rewritten_pick_list_like_csharp() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("P2|0|-1|-1"), "{lines}");
 }
+
+#[test]
+fn continue_reports_a_failing_loop_condition_at_the_loop_line() {
+    // C# CONTINUE_Instruction throws CodeEE(tFunc.ErrMes, tFunc.Position) for the LOOP line
+    // (Survey CONTINUE_CONDITION_ERROR).
+    let script = "\n@SYSTEM_TITLE\nDO\nCONTINUE\nLOOP 1 / 0\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let error = process.run(1_000_000).unwrap_err();
+    assert_eq!(error.position().map(|p| p.line_no), Some(5), "{error:?}");
+}

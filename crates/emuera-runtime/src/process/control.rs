@@ -319,14 +319,21 @@ pub(super) fn exec_continue(
         FunctionCode::WHILE => loop_head_cond(env, label, head)?,
         FunctionCode::DO => {
             let loop_node = node_at(program, label, close).ok_or_else(|| missing_link(node.code))?;
+            let lpos = line_pos(program, label, close).unwrap_or(pos);
+            // C# CONTINUE_Instruction: an error LOOP line throws CodeEE(tFunc.ErrMes, tFunc.Position),
+            // so a LOOP argument that fails to build (C# folds `LOOP 1 / 0` at load) is reported
+            // at the LOOP line, not at the CONTINUE.
             if loop_node.is_error {
-                return Err(EmueraError::code(
+                return Err(EmueraError::code_at(
                     loop_node.err_message().unwrap_or_default(),
+                    lpos.to_owned(),
                 ));
             }
-            let lpos = line_pos(program, label, close).unwrap_or(pos);
-            let InstructionArg::Int(e) =
-                instruction_arg(env, program.get_label(label), loop_node, lpos)?
+            let arg = instruction_arg(env, program.get_label(label), loop_node, lpos).map_err(|e| match e {
+                EmueraError::Code { message, position: None } => EmueraError::code_at(message, lpos.to_owned()),
+                other => other,
+            })?;
+            let InstructionArg::Int(e) = arg
             else {
                 return Err(missing_link(FunctionCode::LOOP));
             };
