@@ -3,6 +3,7 @@ pub mod color;
 pub mod config;
 pub mod encoding;
 pub mod error;
+pub mod html_text;
 pub mod key_macro;
 pub mod lang;
 pub mod lexer;

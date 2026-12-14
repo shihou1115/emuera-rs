@@ -3287,3 +3287,24 @@ fn trycgoto_to_a_missing_constant_label_runs_the_next_line() {
     assert!(lines.contains("NEXT1") && !lines.contains("CATCH1"), "{lines}");
     assert!(lines.contains("CATCH2") && !lines.contains("NEXT2"), "{lines}");
 }
+
+#[test]
+fn forcekana_hiragana_keeps_vu_as_katakana() {
+    // VB StrConv(Hiragana | Wide) turns ｳﾞ into ヴ, not ゔ (Survey KANALITERAL213).
+    let script = "\n@SYSTEM_TITLE\nFORCEKANA 3\nPRINTK ｳﾞｱ\nPRINTL |\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("ヴあ|"), "{lines}");
+}
+
+#[test]
+fn html_toplaintext_strips_tags_without_newlines_and_rejects_bad_entities() {
+    // C# Html2PlainText: Regex.Replace(str, "\<[^<]*\>", "") then Unescape (Survey BARHTML_GUARDS).
+    let script = "\n@SYSTEM_TITLE\nPRINTFORML [%HTML_TOPLAINTEXT(\"a<br>b&amp;c\")%]\nPRINTFORML [%HTML_TOPLAINTEXT(\"x&y\")%]\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).unwrap_err();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("[ab&amp;c]"), "{lines}");
+    assert!(err.to_string().contains("'&'に対応する';'がみつかりません"), "{err}");
+}

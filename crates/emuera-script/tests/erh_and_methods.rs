@@ -581,7 +581,7 @@ fn string_html_and_private_mod_string_methods() {
     assert_eq!(env.eval_str("HTML_ESCAPE(\"<a b='c'>&\")"), "&lt;a b=&apos;c&apos;&gt;&amp;");
     assert_eq!(
         env.eval_str("HTML_TOPLAINTEXT(\"<font color='#fff'>A&amp;B</font><br>C\")"),
-        "A&B\nC"
+        "A&BC"
     );
 }
 

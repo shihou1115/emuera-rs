@@ -484,7 +484,7 @@ pub fn eval(
         }
         BuiltinMethodId::HtmlToPlainText => {
             let s = eval_str_arg(args, 0, ctx)?;
-            Ok(Value::Str(html_to_plain_text(&s)))
+            Ok(Value::Str(emuera_core::html_text::html_to_plain_text(&s)?))
         }
         _ => Err(EmueraError::exe("string::eval called with non-string method")),
     }

@@ -1062,7 +1062,9 @@ fn convert_kana(text: Cow<'_, str>, mode: i64) -> Cow<'_, str> {
             '\u{3041}'..='\u{3096}' | '\u{309D}'..='\u{309E}' => char::from_u32(ch as u32 + 0x60).unwrap_or(ch),
             _ => ch,
         }).collect()),
+        // VB StrConv(Hiragana) (LCMapString) leaves ヴ as katakana (Survey KANALITERAL213).
         2 | 3 => Cow::Owned(text.chars().map(|ch| match ch {
+            '\u{30F4}' => ch,
             '\u{30A1}'..='\u{30F6}' | '\u{30FD}'..='\u{30FE}' => char::from_u32(ch as u32 - 0x60).unwrap_or(ch),
             _ => ch,
         }).collect()),
