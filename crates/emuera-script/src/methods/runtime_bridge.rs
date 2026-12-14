@@ -1047,6 +1047,9 @@ pub fn eval(
         BuiltinMethodId::LineIsEmpty => Ok(Value::Int(i64::from(ctx.console.line_is_empty()))),
         BuiltinMethodId::GetLineStr => {
             let pat = eval_str(args[0].as_ref().unwrap(), ctx)?;
+            if pat.is_empty() {
+                return Err(EmueraError::code("GETLINESTR関数の引数が空文字列です"));
+            }
             Ok(Value::Str(ctx.console.get_st_bar(&pat, ctx.config)))
         }
         BuiltinMethodId::HtmlGetPrintedStr => {

@@ -658,7 +658,9 @@ impl FunctionCode {
             | C::QUIT
             | C::BEGIN
             | C::SAVEGAME
-            | C::LOADGAME => F::NONE,
+            | C::LOADGAME
+            // C# registers OUTPUTLOG with argb[VOID] and no flags (not METHOD_SAFE).
+            | C::OUTPUTLOG => F::NONE,
 
             C::PRINT
             | C::PRINTL
@@ -690,8 +692,7 @@ impl FunctionCode {
             | C::ADDSPCHARA
             | C::ADDDEFCHARA
             | C::DELCHARA
-            | C::PUTFORM
-            | C::OUTPUTLOG => MS,
+            | C::PUTFORM => MS,
 
             C::PRINTN
             | C::PRINTVN

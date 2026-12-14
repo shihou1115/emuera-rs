@@ -73,7 +73,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
 
                 if is_method && !code.is_method_safe() {
                     let msg = format!(
-                        "#FUNCTION指定された関数の中で命令{}は使用できません",
+                        "{}命令は#FUNCTION中で使うことはできません",
                         code.canonical_name()
                     );
                     diag.warn(&msg, Some(pos()), WarningLevel::Error);

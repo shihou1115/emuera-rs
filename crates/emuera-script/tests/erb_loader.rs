@@ -1274,3 +1274,17 @@ RETURN
         ("PRINTDATA命令に表示データがありません（この命令は無視されます）".to_owned(), Some(10), WarningLevel::Warn),
     ]);
 }
+
+#[test]
+fn outputlog_is_not_allowed_in_a_function_method() {
+    // C# FunctionIdentifier: OUTPUTLOG has no METHOD_SAFE flag (Survey FUNCTION_METHOD_UNSAFE_OUTPUTLOG).
+    let mut h = Harness::new();
+    h.load_sources(&[("F.ERB", "
+@FA
+#FUNCTION
+OUTPUTLOG
+RETURNF 1
+")], reduce_all());
+    let messages: Vec<_> = h.diag.drain().into_iter().map(|w| (w.message, w.position.map(|p| p.line_no))).collect();
+    assert_eq!(messages, [("OUTPUTLOG命令は#FUNCTION中で使うことはできません".to_owned(), Some(4))]);
+}

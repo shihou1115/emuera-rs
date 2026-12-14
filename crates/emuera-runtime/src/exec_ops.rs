@@ -304,7 +304,13 @@ pub(crate) fn exec_non_flow_instruction_at<'p>(
                         args: Box::new([Some(emuera_script::Expr::Str(name.clone()))]),
                         return_type: emuera_script::ValueType::Int,
                     };
-                    env.with_eval_ctx(pos, |ctx| eval_int(&expr, ctx))?
+                    let color = env.with_eval_ctx(pos, |ctx| eval_int(&expr, ctx))?;
+                    // C# ArgumentBuilder (built when the line first runs): Color.FromName with
+                    // alpha 0 is an unknown name.
+                    if color < 0 {
+                        return Err(EmueraError::code(format!("指定された色名\"{name}\"は無効な色名です")));
+                    }
+                    color
                 }
                 _ => return Err(EmueraError::code("Expected a color")),
             };

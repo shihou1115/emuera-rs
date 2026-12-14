@@ -3194,3 +3194,18 @@ fn times_evaluates_the_destination_subscript_for_the_read_and_the_write() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("T2 10 20"), "{lines}");
 }
+
+#[test]
+fn getlinestr_empty_and_unknown_color_names_are_errors() {
+    // C# GetLineStrMethod and the SETCOLORBYNAME argument builder (Survey HTMLBUFFER219,
+    // SETCOLORBYNAME_UNKNOWN).
+    for (script, message) in [
+        ("\n@SYSTEM_TITLE\nPRINTS GETLINESTR(\"\")\nQUIT\n", "GETLINESTR関数の引数が空文字列です"),
+        ("\n@SYSTEM_TITLE\nSETCOLORBYNAME nosuchcolor\nQUIT\n", "指定された色名\"nosuchcolor\"は無効な色名です"),
+        ("\n@SYSTEM_TITLE\nSETBGCOLORBYNAME nosuchcolor\nQUIT\n", "指定された色名\"nosuchcolor\"は無効な色名です"),
+    ] {
+        let (_root, _saves, mut process) = fixture(script, "", true);
+        let error = process.run(1_000_000).unwrap_err();
+        assert_eq!(error.to_string(), message);
+    }
+}

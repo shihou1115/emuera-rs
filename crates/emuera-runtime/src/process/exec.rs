@@ -162,7 +162,7 @@ pub(super) fn exec_instruction<'p>(
     }
     if env.in_method && !code.is_method_safe() {
         return Err(EmueraError::code(format!(
-            "#FUNCTION指定された関数の中で命令{}は使用できません",
+            "{}命令は#FUNCTION中で使うことはできません",
             code.canonical_name()
         )));
     }
