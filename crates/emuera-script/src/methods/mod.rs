@@ -506,25 +506,16 @@ pub(crate) fn check_fixed_types(
     args: &[Option<Expr>],
     expected: &[ValueType],
 ) -> Result<(), EmueraError> {
+    // C# FunctionMethod.CheckArgumentType (SyntaxErrMesMethodDefaultArgument* resources).
     if args.len() != expected.len() {
-        return Err(EmueraError::code(format!(
-            "{name}関数の引数の数が正しくありません({}個必要ですが{}個指定されています)",
-            expected.len(),
-            args.len()
-        )));
+        return Err(EmueraError::code(format!("{name}関数:引数の数が間違っています")));
     }
     for (i, (arg, &ty)) in args.iter().zip(expected.iter()).enumerate() {
         let Some(expr) = arg else {
-            return Err(EmueraError::code(format!(
-                "{name}関数の{}番目の引数は省略できません",
-                i + 1
-            )));
+            return Err(EmueraError::code(format!("{name}関数:第{}引数は省略できません", i + 1)));
         };
         if expr.value_type() != ty {
-            return Err(EmueraError::code(format!(
-                "{name}関数の{}番目の引数の型が正しくありません",
-                i + 1
-            )));
+            return Err(EmueraError::code(format!("{name}関数:第{}引数の型が間違っています", i + 1)));
         }
     }
     Ok(())

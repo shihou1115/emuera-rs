@@ -270,10 +270,11 @@ fn classify_message(message: &str) -> MessageDetail<'_> {
     {
         (UnknownIdentifier, Some(name.trim()), Usage::Value)
     } else if message.contains("引数") && [
-        "が多すぎます", "が少なすぎます", "引数の数が正しくありません", "引数が必要です",
+        "が多すぎます", "が少なすぎます", "引数の数が正しくありません", "引数の数が間違っています", "引数が必要です",
         "個でなければなりません", "引数が不足しています", "余分な引数があります",
     ].iter().any(|part| message.contains(part)) {
         if let Some((name, _)) = message.split_once("関数の引数")
+            .or_else(|| message.split_once("関数:引数"))
             .or_else(|| message.split_once("関数には少なくとも")) {
             (ArgumentCount, Some(name), Usage::Call)
         } else if let Some(name) = message.strip_prefix("関数@")

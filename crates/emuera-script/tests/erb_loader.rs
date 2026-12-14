@@ -1100,3 +1100,31 @@ RETURN
         ("CASEELSE文より後でCASE文が使われました".to_owned(), Some(19)),
     ]);
 }
+
+#[test]
+fn argument_check_messages_use_csharp_prefixes() {
+    // C# ArgumentBuilder.warn prefixes "{name}命令:", FunctionMethod.CheckArgumentType uses the
+    // SyntaxErrMesMethodDefaultArgument* resources, and CSV* methods have their own wording.
+    let mut h = Harness::new();
+    h.load_sources(&[("A.ERB", "
+@ACA
+PRINTS 1
+SAVEVAR \"a\", 1, LOCAL
+SAVEVAR \"a\", \"b\", , LOCAL
+PRINTS TOFULL()
+PRINTS TOHALF(1)
+PRINTS CSVCALLNAME(\"a\")
+PRINTS CSVBASE(1, \"a\")
+RETURN
+")], reduce_all());
+    let messages: Vec<_> = h.diag.drain().into_iter().map(|w| w.message).collect();
+    assert_eq!(messages, [
+        "PRINTS命令:第1引数の型が正しくありません",
+        "SAVEVAR命令:第2引数の型が正しくありません",
+        "SAVEVAR命令:第3引数を認識できません",
+        "TOFULL関数:引数の数が間違っています",
+        "TOHALF関数:第1引数の型が間違っています",
+        "CSVCALLNAME関数の1番目の引数が数値ではありません",
+        "CSVBASE関数の2番目の変数が数値ではありません",
+    ]);
+}

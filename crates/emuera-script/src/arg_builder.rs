@@ -149,7 +149,7 @@ fn parse_and_fold_args(
             None => {
                 if !allow_null {
                     return Err(EmueraError::code(format!(
-                        "第{}引数は省略できません",
+                        "第{}引数を認識できません",
                         idx + 1
                     )));
                 }
@@ -244,7 +244,7 @@ fn parse_single_str(
         return Err(EmueraError::code("余分な引数が指定されています"));
     }
     if expr.value_type() != ValueType::Str {
-        return Err(EmueraError::code("引数が文字列型ではありません"));
+        return Err(EmueraError::code("第1引数の型が正しくありません"));
     }
     Ok(Some(restructure(expr, ctx)?))
 }
@@ -376,7 +376,11 @@ fn require_arg_at(args: &[Option<Expr>], idx: usize, name: &str) -> Result<Expr,
         .and_then(|a| a.as_ref())
         .cloned()
         .ok_or_else(|| {
-            EmueraError::code(format!("{name}の第{}引数が指定されていません", idx + 1))
+            if idx < args.len() {
+                EmueraError::code(format!("{name}命令:第{}引数を認識できません", idx + 1))
+            } else {
+                EmueraError::code(format!("{name}命令:引数が足りません"))
+            }
         })
 }
 
@@ -384,7 +388,7 @@ fn require_int_at(args: &[Option<Expr>], idx: usize, name: &str) -> Result<Expr,
     let expr = require_arg_at(args, idx, name)?;
     if expr.value_type() != ValueType::Int {
         return Err(EmueraError::code(format!(
-            "{name}の第{}引数が整数型ではありません",
+            "{name}命令:第{}引数の型が正しくありません",
             idx + 1
         )));
     }
@@ -395,7 +399,7 @@ fn require_str_at(args: &[Option<Expr>], idx: usize, name: &str) -> Result<Expr,
     let expr = require_arg_at(args, idx, name)?;
     if expr.value_type() != ValueType::Str {
         return Err(EmueraError::code(format!(
-            "{name}の第{}引数が文字列型ではありません",
+            "{name}命令:第{}引数の型が正しくありません",
             idx + 1
         )));
     }
@@ -411,7 +415,7 @@ fn opt_int_at(
         Some(e) => {
             if e.value_type() != ValueType::Int {
                 return Err(EmueraError::code(format!(
-                    "{name}の第{}引数が整数型ではありません",
+                    "{name}命令:第{}引数の型が正しくありません",
                     idx + 1
                 )));
             }
@@ -430,7 +434,7 @@ fn opt_str_at(
         Some(e) => {
             if e.value_type() != ValueType::Str {
                 return Err(EmueraError::code(format!(
-                    "{name}の第{}引数が文字列型ではありません",
+                    "{name}命令:第{}引数の型が正しくありません",
                     idx + 1
                 )));
             }
@@ -478,6 +482,38 @@ pub fn build_instruction_arg(
     ctx: &mut EvalContext<'_>,
     debug_mode: bool,
 ) -> Result<InstructionArg, EmueraError> {
+    build_instruction_arg_inner(code, raw_arg, ctx, debug_mode).map_err(|e| {
+        let msg = e.to_string();
+        if is_builder_warn_message(&msg) {
+            EmueraError::code(format!("{}命令:{msg}", code.canonical_name()))
+        } else {
+            e
+        }
+    })
+}
+
+/// Messages that C# `ArgumentBuilder.warn` emits, which it prefixes with `"{name}命令:"`.
+fn is_builder_warn_message(msg: &str) -> bool {
+    if msg.contains("命令:") {
+        return false;
+    }
+    if matches!(msg, "引数がありません" | "引数が足りません" | "引数が設定されていません" | "引数が多すぎます") {
+        return true;
+    }
+    msg.strip_prefix('第').is_some_and(|rest| {
+        rest.contains("引数")
+            && (rest.ends_with("引数を認識できません")
+                || rest.ends_with("引数の型が正しくありません")
+                || rest.ends_with("引数を省略できません"))
+    })
+}
+
+fn build_instruction_arg_inner(
+    code: FunctionCode,
+    raw_arg: &str,
+    ctx: &mut EvalContext<'_>,
+    debug_mode: bool,
+) -> Result<InstructionArg, EmueraError> {
     let fn_name = code.canonical_name();
     if code.is_llm_opt_in() && !ctx.idents.llm_enabled() {
         return Err(EmueraError::code(format!(
@@ -512,14 +548,14 @@ pub fn build_instruction_arg(
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
             let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
             if args.is_empty() {
-                return Err(EmueraError::code(format!("{fn_name}に引数が指定されていません")));
+                return Err(EmueraError::code("引数が設定されていません"));
             }
             let mut ints = Vec::with_capacity(args.len());
             for (i, a) in args.into_iter().enumerate() {
                 let expr = a.unwrap();
                 if expr.value_type() != ValueType::Int {
                     return Err(EmueraError::code(format!(
-                        "{fn_name}の第{}引数が整数型ではありません",
+                        "第{}引数の型が正しくありません",
                         i + 1
                     )));
                 }

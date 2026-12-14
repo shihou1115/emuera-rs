@@ -17,7 +17,12 @@ pub fn check_args(
     _idents: &IdentifierDictionary,
 ) -> Result<(), EmueraError> {
     match id {
-        BuiltinMethodId::GetChara | BuiltinMethodId::ExistCsv => {
+        BuiltinMethodId::ExistCsv => {
+            check_min_max(name, args, 1, 2)?;
+            csv_int_arg(name, args, 0, true)?;
+            csv_int_arg(name, args, 1, false)
+        }
+        BuiltinMethodId::GetChara => {
             check_min_max(name, args, 1, 2)?;
             require_arg(name, args, 0, ValueType::Int)?;
             optional_arg(name, args, 1, ValueType::Int)
@@ -32,8 +37,8 @@ pub fn check_args(
         | BuiltinMethodId::CsvNickName
         | BuiltinMethodId::CsvMasterName => {
             check_min_max(name, args, 1, 2)?;
-            require_arg(name, args, 0, ValueType::Int)?;
-            optional_arg(name, args, 1, ValueType::Int)
+            csv_int_arg(name, args, 0, true)?;
+            csv_int_arg(name, args, 1, false)
         }
         BuiltinMethodId::CsvCStr
         | BuiltinMethodId::CsvBase
@@ -46,9 +51,9 @@ pub fn check_args(
         | BuiltinMethodId::CsvEquip
         | BuiltinMethodId::CsvJuel => {
             check_min_max(name, args, 2, 3)?;
-            require_arg(name, args, 0, ValueType::Int)?;
-            require_arg(name, args, 1, ValueType::Int)?;
-            optional_arg(name, args, 2, ValueType::Int)
+            csv_int_arg(name, args, 0, true)?;
+            csv_int_arg(name, args, 1, true)?;
+            csv_int_arg(name, args, 2, false)
         }
         BuiltinMethodId::FindChara | BuiltinMethodId::FindLastChara => {
             check_min_max(name, args, 2, 4)?;
@@ -404,3 +409,19 @@ fn sp_guard(sp: bool, ctx: &EvalContext<'_>) -> Result<(), EmueraError> {
 
 pub const SP_CHARA_DISABLED: &str =
     "SPキャラ関係の機能は標準では使用できません(互換性オプション「SPキャラを使用する」をONにしてください)";
+
+/// C# CSV* / EXISTCSV CheckArgumentType: the first argument is "引数が数値ではありません", later
+/// ones are worded "変数が数値ではありません".
+fn csv_int_arg(name: &str, args: &[Option<Expr>], idx: usize, required: bool) -> Result<(), EmueraError> {
+    let Some(expr) = args.get(idx).and_then(|a| a.as_ref()) else {
+        if required {
+            return Err(EmueraError::code(format!("{name}関数の{}番目の引数は省略できません", idx + 1)));
+        }
+        return Ok(());
+    };
+    if expr.value_type() != ValueType::Int {
+        let what = if idx == 0 { "引数" } else { "変数" };
+        return Err(EmueraError::code(format!("{name}関数の{}番目の{what}が数値ではありません", idx + 1)));
+    }
+    Ok(())
+}
