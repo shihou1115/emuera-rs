@@ -3,7 +3,7 @@ use crate::ast::{Expr, VariableRef};
 use crate::eval::{eval_int, eval_str};
 use crate::ident::{IdentifierDictionary, ResolvedVariable};
 use crate::methods::id::BuiltinMethodId;
-use crate::methods::math::{eval_elem_for_chara, eval_prefix_for_array};
+use crate::methods::math::{eval_elem_for_chara, eval_prefix_checked};
 use crate::methods::{check_fixed_types, check_min_max, optional_arg, require_arg};
 use crate::value::{EvalContext, Value, ValueType};
 use crate::var_eval::{self, CsvIntField, CsvStrField};
@@ -289,11 +289,12 @@ pub fn eval(
             let Some(Some(Expr::Var(v))) = args.first() else {
                 return Err(EmueraError::exe("FINDELEMENTの変数引数が不正です"));
             };
-            let prefix = eval_prefix_for_array(v, ctx)?;
+            // C# FindElementMethod: start, end, exact flag, then the variable's indices.
             let last_len = var_eval::var_last_length(v, ctx)? as i64;
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
             let end = opt_int(args, 3, ctx)?.unwrap_or(last_len);
             let is_exact = opt_int(args, 4, ctx)?.unwrap_or(0) != 0;
+            let prefix = eval_prefix_checked(v, ctx)?;
             let fn_name = id.canonical_name();
             var_eval::check_array_range(v, &prefix, start, end, fn_name, 3, 4, ctx)?;
             let is_last = id == BuiltinMethodId::FindLastElement;

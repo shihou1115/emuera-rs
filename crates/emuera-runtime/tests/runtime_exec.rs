@@ -2769,3 +2769,17 @@ fn array_shift_remove_sort_follow_csharp_order_and_bounds() {
         assert!(err.to_string().contains(message), "{body}: {err}");
     }
 }
+
+#[test]
+fn array_search_functions_evaluate_range_then_indices_then_target_like_csharp() {
+    // C# MatchMethod / SumArrayMethod / FindElementMethod (Survey MATCHARRAY_PARENT_20261116_*,
+    // ARRAY_BOUNDARY_NORMAL_CORRECTED_20261115): start/end first, then every index of the
+    // variable (GetFixedVariableTerm), then the target value.
+    let (_root, _saves, mut process) = fixture(
+        "\n@SYSTEM_TITLE\nORD = 0\nFLAG:0 = MATCH(ZZ:T(1, 0), T(2, 0), T(3, 0), T(4, 3))\nFLAG:1 = ORD\nORD = 0\nFLAG:2 = SUMARRAY(ZZ:T(1, 0), T(2, 0), T(3, 3))\nFLAG:3 = ORD\nQUIT\n@T(N, V)\n#FUNCTION\nORD = ORD * 10 + N\nRETURNF V\n",
+        "#DIM ZZ, 3\n#DIM ORD\n",
+        true,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 4), [3, 3412, 0, 231]);
+}

@@ -419,7 +419,7 @@ pub fn eval(
                 Some(v) => v,
                 None => var_eval::var_last_length(vref, ctx)? as i64,
             };
-            let prefix = eval_prefix_for_array(vref, ctx)?;
+            let prefix = eval_prefix_checked(vref, ctx)?;
             var_eval::check_array_range(vref, &prefix, start, end, "SUMARRAY", 2, 3, ctx)?;
             var_eval::sum_array(vref, &prefix, start, end, ctx)?
         }
@@ -428,38 +428,39 @@ pub fn eval(
             let start = opt_int(args, 1, ctx)?.unwrap_or(0);
             let chara_num = ctx.vars.characters.len() as i64;
             let end = opt_int(args, 2, ctx)?.unwrap_or(chara_num);
+            let elem = eval_elem_for_chara(vref, ctx)?;
             if start >= chara_num || start < 0 || end > chara_num || end < 0 {
                 return Err(EmueraError::code(format!(
                     "SUMCARRAY関数の範囲指定がキャラクタ配列の範囲を超えています({start}～{end})"
                 )));
             }
-            let elem = eval_elem_for_chara(vref, ctx)?;
             var_eval::sum_carray(vref, &elem, start, end, ctx)?
         }
+        // C# MatchMethod: start, end, the variable's indices, the range check, then the target.
         BuiltinMethodId::Match => {
             let vref = expect_var(args[0].as_ref())?;
-            let target = crate::eval::eval_expr(args[1].as_ref().unwrap(), ctx)?;
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
             let end = match opt_int(args, 3, ctx)? {
                 Some(v) => v,
                 None => var_eval::var_last_length(vref, ctx)? as i64,
             };
-            let prefix = eval_prefix_for_array(vref, ctx)?;
+            let prefix = eval_prefix_checked(vref, ctx)?;
             var_eval::check_array_range(vref, &prefix, start, end, "MATCH", 3, 4, ctx)?;
+            let target = crate::eval::eval_expr(args[1].as_ref().unwrap(), ctx)?;
             var_eval::match_array(vref, &prefix, &target, start, end, ctx)?
         }
         BuiltinMethodId::CMatch => {
             let vref = expect_var(args[0].as_ref())?;
-            let target = crate::eval::eval_expr(args[1].as_ref().unwrap(), ctx)?;
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
             let chara_num = ctx.vars.characters.len() as i64;
             let end = opt_int(args, 3, ctx)?.unwrap_or(chara_num);
+            let elem = eval_elem_for_chara(vref, ctx)?;
             if start >= chara_num || start < 0 || end > chara_num || end < 0 {
                 return Err(EmueraError::code(format!(
                     "CMATCH関数の範囲指定がキャラクタ配列の範囲を超えています({start}～{end})"
                 )));
             }
-            let elem = eval_elem_for_chara(vref, ctx)?;
+            let target = crate::eval::eval_expr(args[1].as_ref().unwrap(), ctx)?;
             var_eval::cmatch(vref, &elem, &target, start, end, ctx)?
         }
         BuiltinMethodId::MaxArray | BuiltinMethodId::MinArray => {
@@ -471,7 +472,7 @@ pub fn eval(
                 Some(v) => v,
                 None => var_eval::var_last_length(vref, ctx)? as i64,
             };
-            let prefix = eval_prefix_for_array(vref, ctx)?;
+            let prefix = eval_prefix_checked(vref, ctx)?;
             var_eval::check_array_range(vref, &prefix, start, end, fname, 2, 3, ctx)?;
             var_eval::max_min_array(vref, &prefix, start, end, is_max, ctx)?
         }
@@ -482,12 +483,12 @@ pub fn eval(
             let start = opt_int(args, 1, ctx)?.unwrap_or(0);
             let chara_num = ctx.vars.characters.len() as i64;
             let end = opt_int(args, 2, ctx)?.unwrap_or(chara_num);
+            let elem = eval_elem_for_chara(vref, ctx)?;
             if start >= chara_num || start < 0 || end > chara_num || end < 0 {
                 return Err(EmueraError::code(format!(
                     "{fname}関数の範囲指定がキャラクタ配列の範囲を超えています({start}～{end})"
                 )));
             }
-            let elem = eval_elem_for_chara(vref, ctx)?;
             var_eval::max_min_carray(vref, &elem, start, end, is_max, ctx)?
         }
         BuiltinMethodId::InRangeArray => {
@@ -499,7 +500,7 @@ pub fn eval(
                 Some(v) => v,
                 None => var_eval::var_last_length(vref, ctx)? as i64,
             };
-            let prefix = eval_prefix_for_array(vref, ctx)?;
+            let prefix = eval_prefix_checked(vref, ctx)?;
             var_eval::check_array_range(vref, &prefix, start, end, "INRANGEARRAY", 4, 5, ctx)?;
             var_eval::in_range_array(vref, &prefix, min, max, start, end, ctx)?
         }
@@ -510,12 +511,12 @@ pub fn eval(
             let start = opt_int(args, 3, ctx)?.unwrap_or(0);
             let chara_num = ctx.vars.characters.len() as i64;
             let end = opt_int(args, 4, ctx)?.unwrap_or(chara_num);
+            let elem = eval_elem_for_chara(vref, ctx)?;
             if start >= chara_num || start < 0 || end > chara_num || end < 0 {
                 return Err(EmueraError::code(format!(
                     "INRANGECARRAY関数の範囲指定がキャラクタ配列の範囲を超えています({start}～{end})"
                 )));
             }
-            let elem = eval_elem_for_chara(vref, ctx)?;
             var_eval::in_range_carray(vref, &elem, min, max, start, end, ctx)?
         }
         BuiltinMethodId::GetPalamLv => {
@@ -675,6 +676,23 @@ pub(crate) fn eval_prefix_for_array(
     Ok(out)
 }
 
+/// C# `VariableTerm.GetFixedVariableTerm` + `CheckElement` for the array functions
+/// (SUMARRAY / MATCH / MAXARRAY / MINARRAY / INRANGEARRAY / FINDELEMENT): every index is
+/// evaluated in order (including the iterated one) and validated; returns the fixed prefix.
+pub(crate) fn eval_prefix_checked(
+    vref: &crate::ast::VariableRef,
+    ctx: &mut EvalContext<'_>,
+) -> Result<Vec<i64>, EmueraError> {
+    let mut prefix = eval_prefix_for_array(vref, ctx)?;
+    let keep = prefix.len();
+    for (pos, arg) in vref.args.iter().enumerate().skip(keep) {
+        let v = eval_int(arg, ctx)?;
+        var_eval::check_single_index(vref, pos, v, ctx)?;
+    }
+    prefix.truncate(keep);
+    Ok(prefix)
+}
+
 pub(crate) fn eval_elem_for_chara(
     vref: &crate::ast::VariableRef,
     ctx: &mut EvalContext<'_>,
@@ -685,6 +703,8 @@ pub(crate) fn eval_elem_for_chara(
             if vref.is_no_arg {
                 Ok(vec![0])
             } else {
+                // C# GetFixedVariableTerm also evaluates the (ignored) character index.
+                eval_int(&vref.args[0], ctx)?;
                 Ok(vec![eval_int(&vref.args[1], ctx)?])
             }
         }
@@ -692,6 +712,7 @@ pub(crate) fn eval_elem_for_chara(
             if vref.is_no_arg {
                 Ok(vec![0, 0])
             } else {
+                eval_int(&vref.args[0], ctx)?;
                 Ok(vec![
                     eval_int(&vref.args[1], ctx)?,
                     eval_int(&vref.args[2], ctx)?,
