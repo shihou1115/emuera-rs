@@ -988,14 +988,15 @@ fn mutate<'p>(
             }
         }
         Times(t) => {
-            let dst = Operand::resolve(env, &t.var)?;
-            let n = dst.read(env)?.as_int()?;
+            // C# TIMES_Instruction reads with GetIntValue and writes with SetValue, so the
+            // destination's subscripts are evaluated once for each access.
+            let n = Operand::resolve(env, &t.var)?.read(env)?.as_int()?;
             let next = if env.config.times_not_rigorous_calculation {
                 ((n as f64) * t.coeff) as i64
             } else {
                 times_decimal(n, t.coeff)
             };
-            dst.write(env, Value::Int(next))?;
+            Operand::resolve(env, &t.var)?.write(env, Value::Int(next))?;
         }
         Swap(sw) => {
             let a = Operand::resolve(env, &sw.lhs)?;

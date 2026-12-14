@@ -3174,3 +3174,23 @@ fn erb_load_errors_stop_before_title_unless_compati_error_line() {
     let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
     process.begin_title().unwrap();
 }
+
+#[test]
+fn split_never_evaluates_the_destination_subscript() {
+    // C# SPLIT writes the bare destination array from index 0 (Survey SPLITCOMMAND191).
+    let script = "\n@SYSTEM_TITLE\nB = 0\nSPLIT \"x,y\", \",\", LOCALS:MARK(3), LOCAL:MARK(4)\nPRINTFORML S%LOCALS:0%%LOCALS:1% {LOCAL:1} {B}\nQUIT\n@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF 1\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("Sxy 2 4"), "{lines}");
+}
+
+#[test]
+fn times_evaluates_the_destination_subscript_for_the_read_and_the_write() {
+    // C# TIMES_Instruction: GetIntValue then SetValue (Survey TIMES_DESTINATION_SIDE_EFFECT).
+    let script = "\n@SYSTEM_TITLE\nB = 0\nLOCAL:0 = 10\nLOCAL:1 = 7\nTIMES LOCAL:MARK(), 2\nPRINTFORML T{B} {LOCAL:0} {LOCAL:1}\nQUIT\n@MARK\n#FUNCTION\nB += 1\nRETURNF B - 1\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("T2 10 20"), "{lines}");
+}

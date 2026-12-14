@@ -837,7 +837,11 @@ fn for_each_index(lengths: &[usize], mut f: impl FnMut(&[i64]) -> Result<(), Emu
 }
 
 fn write_parts(env: &mut ExecEnv<'_>, dst: &VariableRef, count: Option<&VariableRef>, parts: Vec<impl Into<String>>) -> Result<(), EmueraError> {
-    let dst = Operand::resolve(env, dst)?;
+    // C# SPLIT (Process.ScriptProc.cs): the destination is a bare VariableToken written from
+    // index 0, so its subscript is never evaluated.
+    let mut dst = dst.clone();
+    dst.args = Box::default();
+    let dst = Operand::resolve(env, &dst)?;
     let count = count.map(|var| Operand::resolve(env, var)).transpose()?;
     let total = parts.len() as i64;
     let len = dst.row_len(env)?;
