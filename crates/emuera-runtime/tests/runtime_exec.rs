@@ -3050,3 +3050,15 @@ fn spritemove_returns_zero_for_a_missing_sprite_before_reading_the_point() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("M00"), "{lines}");
 }
+
+#[test]
+fn getexplv_follows_csharp_loop_bounds() {
+    // C# getExpLv returns a negative max unchanged and overruns the table past its end
+    // (Survey LEVEL_BOUNDARY).
+    let script = "\n@SYSTEM_TITLE\nPRINTFORML L{GETEXPLV(5, -1)} {GETPALAMLV(0, 1001)}\nA = GETEXPLV(9223372036854775807, VARSIZE(\"EXPLV\"))\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("GETEXPLV past the table end");
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("L-1 0"), "{lines}");
+    assert!(err.to_string().contains("インデックスが配列の境界外です"), "{err}");
+}

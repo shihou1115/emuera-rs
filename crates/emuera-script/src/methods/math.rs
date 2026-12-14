@@ -514,12 +514,12 @@ pub fn eval(
         BuiltinMethodId::GetPalamLv => {
             let v = eval_arg_int(args, 0, ctx)?;
             let max_lv = eval_arg_int(args, 1, ctx)?;
-            var_eval::get_palam_lv(v, max_lv, ctx)
+            var_eval::get_palam_lv(v, max_lv, ctx)?
         }
         BuiltinMethodId::GetExpLv => {
             let v = eval_arg_int(args, 0, ctx)?;
             let max_lv = eval_arg_int(args, 1, ctx)?;
-            var_eval::get_exp_lv(v, max_lv, ctx)
+            var_eval::get_exp_lv(v, max_lv, ctx)?
         }
         BuiltinMethodId::GetNum => {
             let vref = expect_var(args[0].as_ref())?;

@@ -1360,28 +1360,27 @@ fn set_builtin_str(
 // VariableEvaluator operations (`VariableEvaluator.cs`)
 // =========================================================================
 
-pub fn get_palam_lv(pl: i64, max_lv: i64, ctx: &EvalContext<'_>) -> i64 {
-    let palamlv = ctx.vars.int_1d(VariableCode::PALAMLV);
-    let max_possible = palamlv.len().saturating_sub(1) as i64;
-    let clamped = max_lv.clamp(0, max_possible);
-    for i in 0..(clamped as usize) {
-        if pl < palamlv[i + 1] {
-            return i as i64;
+/// C# VariableEvaluator.getPalamLv/getExpLv: loops `(int)maxlv` times over table[i + 1] and
+/// returns `maxlv` itself when nothing matches, so a negative max comes back unchanged and a max
+/// past the table end throws (IndexOutOfRangeException) once the loop reaches it.
+fn level_from_table(pl: i64, max_lv: i64, table: &[i64]) -> Result<i64, EmueraError> {
+    for i in 0..(max_lv as i32).max(0) as usize {
+        let Some(&threshold) = table.get(i + 1) else {
+            return Err(EmueraError::code("インデックスが配列の境界外です。"));
+        };
+        if pl < threshold {
+            return Ok(i as i64);
         }
     }
-    clamped
+    Ok(max_lv)
 }
 
-pub fn get_exp_lv(pl: i64, max_lv: i64, ctx: &EvalContext<'_>) -> i64 {
-    let explv = ctx.vars.int_1d(VariableCode::EXPLV);
-    let max_possible = explv.len().saturating_sub(1) as i64;
-    let clamped = max_lv.clamp(0, max_possible);
-    for i in 0..(clamped as usize) {
-        if pl < explv[i + 1] {
-            return i as i64;
-        }
-    }
-    clamped
+pub fn get_palam_lv(pl: i64, max_lv: i64, ctx: &EvalContext<'_>) -> Result<i64, EmueraError> {
+    level_from_table(pl, max_lv, ctx.vars.int_1d(VariableCode::PALAMLV))
+}
+
+pub fn get_exp_lv(pl: i64, max_lv: i64, ctx: &EvalContext<'_>) -> Result<i64, EmueraError> {
+    level_from_table(pl, max_lv, ctx.vars.int_1d(VariableCode::EXPLV))
 }
 
 pub fn get_chara(no: i64, ctx: &EvalContext<'_>) -> i64 {
