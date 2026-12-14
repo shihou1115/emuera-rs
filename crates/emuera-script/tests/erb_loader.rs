@@ -795,3 +795,110 @@ fn errored_non_event_label_stays_registered_for_diagnostics() {
         "should not emit bogus missing/undefined diagnostic for errored labels: {diags:?}"
     );
 }
+
+#[test]
+fn for_allows_omitted_start_argument_like_csharp() {
+    let mut h = Harness::new();
+    let src = r#"
+@SYSTEM_TITLE
+    FOR LOCAL, , 5
+    NEXT
+    RETURN
+"#;
+    let prog = h.load_sources(&[("FOR_OMIT.ERB", src)], reduce_all());
+    let diags = h.diag.drain();
+    assert!(diags.is_empty(), "expected no diagnostics, got {diags:?}");
+    let node = prog.labels[0].lines()[0].as_instruction().unwrap();
+    match node.arg.get() {
+        Some(InstructionArg::For(for_arg)) => assert_eq!(for_arg.start, Expr::Int(0)),
+        other => panic!("expected InstructionArg::For, got {other:?}"),
+    }
+}
+
+#[test]
+fn findelement_accepts_fifth_arg_on_int_array_like_csharp() {
+    let mut h = Harness::new();
+    let src = r#"
+@SYSTEM_TITLE
+#DIM IARR, 10
+    LOCAL = FINDELEMENT(IARR, 1, 0, 10, 1)
+    LOCAL = FINDLASTELEMENT(IARR, 1, 0, 10, 1)
+    RETURN
+"#;
+    let _ = h.load_sources(&[("FINDELEM5.ERB", src)], reduce_all());
+    let diags = h.diag.drain();
+    assert!(diags.is_empty(), "expected no diagnostics, got {diags:?}");
+}
+
+#[test]
+fn duplicate_non_event_user_functions_respect_warn_normal_not_allow_overload() {
+    let f1 = "@DUP\n    RETURN\n@DUP_FN\n#FUNCTION\n    RETURNF 1\n";
+    let f2 = "@DUP\n    RETURN\n@DUP_FN\n#FUNCTION\n    RETURNF 2\n";
+
+    let mut h_silent = Harness::new();
+    h_silent.config.allow_function_overloading = false;
+    h_silent.config.warn_normal_function_overloading = false;
+    let prog_silent = h_silent.load_sources(&[("A.ERB", f1), ("B.ERB", f2)], reduce_all());
+    let diags_silent = h_silent.diag.drain();
+    assert!(
+        diags_silent.is_empty(),
+        "expected 0 errors and 0 warnings when warn_normal_function_overloading=false, got {diags_silent:?}"
+    );
+    let overloaded: Vec<_> = prog_silent.labels.iter().filter(|l| l.is_overloaded).collect();
+    assert_eq!(overloaded.len(), 2);
+    assert!(overloaded.iter().all(|l| !l.is_error));
+
+    let mut h_warn = Harness::new();
+    h_warn.config.allow_function_overloading = false;
+    h_warn.config.warn_normal_function_overloading = true;
+    let prog_warn = h_warn.load_sources(&[("A.ERB", f1), ("B.ERB", f2)], reduce_all());
+    let diags_warn = h_warn.diag.drain();
+    assert!(
+        diags_warn.iter().all(|w| w.level < WarningLevel::Error),
+        "expected no Error diagnostics, got {diags_warn:?}"
+    );
+    assert!(
+        diags_warn.iter().any(|w| w.level == WarningLevel::Warn && w.message.contains("@DUP")),
+        "expected Warn for duplicate @DUP, got {diags_warn:?}"
+    );
+    assert!(
+        diags_warn.iter().any(|w| w.level == WarningLevel::Warn && w.message.contains("@DUP_FN")),
+        "expected Warn for duplicate @DUP_FN, got {diags_warn:?}"
+    );
+    assert!(prog_warn.labels.iter().filter(|l| l.is_overloaded).all(|l| !l.is_error));
+}
+
+#[test]
+fn varset_multidim_no_arg_accepts_mismatched_value_like_csharp() {
+    let mut h = Harness::new();
+    let src_ok = r#"
+@SYSTEM_TITLE
+#DIMS S2D, 2, 3
+    VARSET S2D, -1
+    RETURN
+"#;
+    let prog = h.load_sources(&[("VARSET2D.ERB", src_ok)], reduce_all());
+    let diags = h.diag.drain();
+    assert!(diags.is_empty(), "expected no diagnostics, got {diags:?}");
+    let node = prog.labels[0].lines()[0].as_instruction().unwrap();
+    match node.arg.get() {
+        Some(InstructionArg::VarSet(vs)) => assert!(vs.val.is_none(), "{vs:?}"),
+        other => panic!("expected InstructionArg::VarSet, got {other:?}"),
+    }
+
+    let mut h_err = Harness::new();
+    let src_err = r#"
+@SYSTEM_TITLE
+#DIMS S1D, 3
+    VARSET S1D, -1
+    RETURN
+"#;
+    let _ = h_err.load_sources(&[("VARSET1D.ERB", src_err)], reduce_all());
+    let diags_err = h_err.diag.drain();
+    assert!(
+        diags_err
+            .iter()
+            .any(|w| w.level >= WarningLevel::Error && w.message.contains("VARSETの第2引数の型が変数と一致しません")),
+        "expected type mismatch error for 1D VARSET, got {diags_err:?}"
+    );
+}

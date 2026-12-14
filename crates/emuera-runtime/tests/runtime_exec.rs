@@ -2638,3 +2638,40 @@ RETURNF 1
         "expected original Pass-2 error for BROKEN_FN(), got: {err}"
     );
 }
+
+#[test]
+fn variant_compat_for_omitted_start_findelement_5arg_and_varset_2d() {
+    let (_root, _saves, mut process) = fixture(
+        r#"
+@SYSTEM_TITLE
+#DIM ARR = 10, 20, 30, 20
+#DIMS S2D, 2, 2
+FOR LOCAL, , 4
+    FLAG:0 += LOCAL
+NEXT
+SIF FLAG:0 != 6
+    THROW FOR omitted start: {FLAG:0}
+SIF FINDELEMENT(ARR, 20, 0, 4, BUMP_FIVE()) != 1
+    THROW FINDELEMENT 5arg
+SIF FINDLASTELEMENT(ARR, 20, 0, 4, BUMP_FIVE()) != 3
+    THROW FINDLASTELEMENT 5arg
+SIF FLAG:1 != 2
+    THROW 5th arg side effect: {FLAG:1}
+S2D:0:0 = foo
+S2D:1:1 = bar
+VARSET S2D, -1
+SIF S2D:0:0 != "" || S2D:1:1 != ""
+    THROW VARSET S2D: [%S2D:0:0%]/[%S2D:1:1%]
+QUIT
+
+@BUMP_FIVE
+#FUNCTION
+FLAG:1 += 1
+RETURNF 1
+"#,
+        "",
+        false,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 2), [6, 2]);
+}

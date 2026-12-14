@@ -605,7 +605,7 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpForNext => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
             check_len_range(&args, 3, 4, fn_name)?;
             let raw_var = {
                 // Re-parse without folding Var itself out; parse_arguments folded ints inside Var indices already if we avoided folding Expr::Var.
@@ -613,8 +613,12 @@ pub fn build_instruction_arg(
                 require_arg_at(&args, 0, fn_name)?
             };
             let var = expect_writable_var(raw_var, false, Some(ValueType::Int), "FORのカウンタ変数", ctx)?;
-            let start = require_int_at(&args, 1, fn_name)?;
+            // C# `SP_FOR_NEXT_ArgumentBuilder` allows omitting the 2nd arg (`start`), defaulting to 0.
+            let start = opt_int_at(&args, 1, fn_name)?.unwrap_or(Expr::Int(0));
             let end = require_int_at(&args, 2, fn_name)?;
+            if matches!(args.get(3), Some(None)) {
+                return Err(EmueraError::code(format!("{fn_name}の第4引数は省略できません")));
+            }
             let step = opt_int_at(&args, 3, fn_name)?;
             Ok(InstructionArg::For(Box::new(ForArg {
                 var,
@@ -797,13 +801,13 @@ pub fn build_instruction_arg(
             let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
             check_len_range(&args, 1, 4, fn_name)?;
             let var = expect_writable_var(require_arg_at(&args, 0, fn_name)?, true, None, fn_name, ctx)?;
+            let is_no_arg_term = var.is_no_arg && (var.dimensions > 1 || var.is_chara);
             let val = match args.get(1).and_then(|a| a.as_ref()) {
-                Some(e) => {
-                    if e.value_type() != var.value_type {
-                        return Err(EmueraError::code("VARSETの第2引数の型が変数と一致しません"));
-                    }
-                    Some(e.clone())
-                }
+                Some(e) if e.value_type() == var.value_type => Some(e.clone()),
+                // C# `SP_VAR_SET_ArgumentBuilder` skips value-type checking for `VariableNoArgTerm`
+                // (`ArgumentBuilder.cs:1380`), and `IOperandTerm` defaults mismatched reads to "" / 0.
+                Some(_) if is_no_arg_term => None,
+                Some(_) => return Err(EmueraError::code("VARSETの第2引数の型が変数と一致しません")),
                 None => None,
             };
             let start = opt_int_at(&args, 2, fn_name)?;

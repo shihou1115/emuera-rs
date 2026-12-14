@@ -1145,7 +1145,6 @@ impl Program {
                 is_only,
                 is_pri,
                 is_later,
-                is_method,
                 local_len,
                 locals_len,
             ) = {
@@ -1159,7 +1158,6 @@ impl Program {
                     l.is_only,
                     l.is_pri,
                     l.is_later,
-                    l.method_return_type.is_some(),
                     l.local_length(),
                     l.locals_length(),
                 )
@@ -1206,19 +1204,14 @@ impl Program {
                 self.labels[id.0].is_overloaded = true;
                 let existing_pos = self.labels[existing_id.0].position.to_position();
                 self.overloads.entry(key.clone()).or_default().push(id);
-                if !config.allow_function_overloading {
-                    let msg = format!(
-                        "関数@{name}は既に{}({}行目)で定義されています",
-                        existing_pos.filename, existing_pos.line_no
-                    );
-                    self.labels[id.0].mark_error(msg.clone());
-                    diag.warn(msg, Some(pos), WarningLevel::Error);
-                } else if config.warn_function_overloading
-                    && (is_method || config.warn_normal_function_overloading)
-                {
+                // C# `ErbLoader.cs:371-379`: `AllowFunctionOverloading` / `WarnFunctionOverloading`
+                // apply to overriding built-in system functions; duplicate user non-event functions
+                // keep the first definition and emit a Level-1 warning only when
+                // `WarnNormalFunctionOverloading` or analysis mode is enabled.
+                if config.warn_normal_function_overloading || diag.analysis_mode {
                     diag.warn(
                         format!(
-                            "関数@{name}は{}({}行目)で既に定義されているため無視されます",
+                            "関数@{name}は既に{}({}行目)で定義されているため無視されます",
                             existing_pos.filename, existing_pos.line_no
                         ),
                         Some(pos),

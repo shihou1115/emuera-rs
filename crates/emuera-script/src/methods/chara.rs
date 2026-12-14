@@ -101,11 +101,8 @@ pub fn check_args(
                     "{name}関数の1番目の引数が配列変数ではありません"
                 )));
             }
-            if v.value_type == ValueType::Int && args.len() > 4 {
-                return Err(EmueraError::code(format!(
-                    "{name}関数の引数が多すぎます"
-                )));
-            }
+            // C# `FindElementMethod.CheckArgumentType` accepts up to 5 args (optional int 5th arg)
+            // for both integer and string arrays.
             require_arg(name, args, 1, v.value_type)?;
             optional_arg(name, args, 2, ValueType::Int)?;
             optional_arg(name, args, 3, ValueType::Int)?;
@@ -291,6 +288,7 @@ pub fn eval(
             let last_len = var_eval::var_last_length(v, ctx)? as i64;
             let start = opt_int(args, 2, ctx)?.unwrap_or(0);
             let end = opt_int(args, 3, ctx)?.unwrap_or(last_len);
+            let is_exact = opt_int(args, 4, ctx)?.unwrap_or(0) != 0;
             let fn_name = id.canonical_name();
             var_eval::check_array_range(v, &prefix, start, end, fn_name, 3, 4, ctx)?;
             let is_last = id == BuiltinMethodId::FindLastElement;
@@ -302,7 +300,6 @@ pub fn eval(
                 ValueType::Str => {
                     let pattern = eval_str_arg(args, 1, ctx)?;
                     let re = regex_util::compile(&pattern, "")?;
-                    let is_exact = opt_int(args, 4, ctx)?.unwrap_or(0) != 0;
                     var_eval::find_element_regex(
                         v, &prefix, &re, start, end, is_exact, is_last, ctx,
                     )?
