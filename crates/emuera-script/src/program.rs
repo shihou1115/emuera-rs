@@ -881,6 +881,10 @@ pub struct Program {
     /// (a failed `#` line, an invalid label, or a line that could not be parsed). Unless
     /// CompatiErrorLine is on, C# refuses to begin TITLE after such a load.
     pub load_error: Option<ErbLoadError>,
+    /// Set when the ERH header load failed (C# `LoadHeaderFiles` returned false): the program
+    /// is empty and start-up stops with "ERHの読み込み中にエラーが発生したため処理を終了しました".
+    #[serde(skip)]
+    pub header_load_error: Option<ErbLoadError>,
 }
 
 /// See [`Program::load_error`].

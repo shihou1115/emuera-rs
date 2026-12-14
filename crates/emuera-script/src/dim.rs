@@ -69,12 +69,6 @@ pub fn parse_dim_line(
                 is_const = true;
             }
             "REF" => {
-                if !is_private {
-                    return Err(EmueraError::Code {
-                        message: format!("広域変数の宣言に{kw}キーワードは指定できません"),
-                        position,
-                    });
-                }
                 if static_defined && is_static {
                     return Err(EmueraError::Code {
                         message: format!("{kw}とSTATICキーワードは同時に指定できません"),
@@ -513,6 +507,14 @@ pub fn parse_dim_line(
                 });
             }
         }
+    }
+
+    // C# HeaderFileLoader throws NotImplCodeEE for a global REF once Create has succeeded.
+    if is_ref && !is_private {
+        return Err(EmueraError::Code {
+            message: "この機能は現バージョンでは使えません".to_string(),
+            position,
+        });
     }
 
     let scope = if is_private {

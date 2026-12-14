@@ -82,6 +82,18 @@ impl Process {
             self.console.print_single_line(&self.game.replace.load_label);
         }
         self.print_load_warnings();
+        if let Some(header_error) = self.game.program.header_load_error.clone() {
+            const STOP: &str = "ERHの読み込み中にエラーが発生したため処理を終了しました";
+            self.console.set_use_user_style(false);
+            self.console.print_single_line(STOP);
+            return Err(EmueraError::Code {
+                message: header_error.message,
+                position: Some(emuera_core::ScriptPosition::new(
+                    std::sync::Arc::<str>::from(header_error.file.as_str()),
+                    i32::try_from(header_error.line_no).unwrap_or(i32::MAX),
+                )),
+            });
+        }
         // C# Process.BeginTitle (Process.SystemProc.cs:152): a load that set ErbLoader's
         // `noError` to false stops here unless CompatiErrorLine is on.
         if let Some(load_error) = self.game.program.load_error.clone()

@@ -3308,3 +3308,25 @@ fn html_toplaintext_strips_tags_without_newlines_and_rejects_bad_entities() {
     assert!(lines.contains("[ab&amp;c]"), "{lines}");
     assert!(err.to_string().contains("'&'に対応する';'がみつかりません"), "{err}");
 }
+
+#[test]
+fn erh_load_errors_stop_at_title_and_global_ref_conflicts_are_checked_first() {
+    // C# Process.Initialize stops after a failed ERH load, and UserDefinedVariableData.Create
+    // checks keyword conflicts before rejecting a global REF (Survey MODIFIER_CONST_REF, DEFINE_*).
+    for (erh, message) in [
+        ("#DIM REF CONST AUD = 7\n", "CONSTとREFキーワードは同時に指定できません"),
+        ("#DIM GLOBAL REF AUD\n", "REFとGLOBALキーワードは同時に指定できません"),
+        ("#DIM REF AUD\n", "この機能は現バージョンでは使えません"),
+    ] {
+        let script = "@SYSTEM_TITLE\nPRINTL AFTER\nQUIT\n";
+        let (_root, game) = parity_game("", &[("erb/test.erb", script), ("erb/probe.erh", erh)]);
+        let header_error = game.program.header_load_error.clone().expect("header load error recorded");
+        assert_eq!((header_error.line_no, header_error.message.as_str()), (1, message), "{erh}");
+        let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+        let error = process.begin_title().unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+        let lines = printed_lines(&process).join("\n");
+        assert!(lines.contains("ERHの読み込み中にエラーが発生したため処理を終了しました"), "{lines}");
+        assert!(!lines.contains("AFTER"), "{lines}");
+    }
+}

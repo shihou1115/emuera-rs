@@ -61,7 +61,14 @@ def main():
     stop = None
     error = data.get("error")
     load_error = data.get("erb_load_error")
-    if error and load_error:
+    header_error = data.get("erh_load_error")
+    if error and header_error:
+        # Start-up refused because the ERH header load failed (C# LoadHeaderFiles == false).
+        name = Path(header_error["file"].replace("\\", "/")).name
+        stop = {"kind": "header_load", "file": name, "line": int(header_error["line_no"]), "message": header_error["message"]}
+        DIAGNOSTIC.write_text(json.dumps({"stop": stop}, ensure_ascii=False), encoding="utf-8")
+        sys.stderr.write(error + "\n")
+    elif error and load_error:
         # Start-up refused because the ERB load had errors (C# ErbLoader noError == false).
         name = Path(load_error["file"].replace("\\", "/")).name
         stop = {"kind": "erb_load", "file": name, "line": int(load_error["line_no"]), "message": load_error["message"]}

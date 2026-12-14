@@ -144,8 +144,26 @@ impl RuntimeGame {
             &mut diag,
         )?;
 
-        if !erh_result.had_error
-            && let Err(error) = HeaderFileLoader::load_erd_files(
+        if erh_result.had_error {
+            // C# Process.Initialize stops right after a failed ERH load: no ERD/ERB is read and
+            // the console shows the load label, the warnings and the stop message.
+            let header_load_error = diag.warnings().iter()
+                .find(|w| w.level == emuera_core::WarningLevel::Error)
+                .map(|w| emuera_script::ErbLoadError {
+                    file: w.position.as_ref().map(|p| p.filename.to_string()).unwrap_or_default(),
+                    line_no: w.position.as_ref().map_or(0, |p| i64::from(p.line_no)),
+                    message: w.message.clone(),
+                })
+                .unwrap_or_else(|| emuera_script::ErbLoadError {
+                    file: String::new(), line_no: 0, message: String::new(),
+                });
+            let program = Program { header_load_error: Some(header_load_error), ..Default::default() };
+            return Ok(Self {
+                config, setting, replace, constant, var_data, idents, program, diag, contents,
+                rng: Sfmt19937::from_seed(1), game_dir: exe_dir.to_owned(), save_dir, debug_mode,
+            });
+        }
+        if let Err(error) = HeaderFileLoader::load_erd_files(
                 &csv_dir, &erb_dir, &config, &var_data, &mut constant, &mut diag,
             )
         {
@@ -160,7 +178,7 @@ impl RuntimeGame {
         // C# Process.Initialize ignores `noError` from LoadErbFiles and still begins TITLE: lines
         // with load errors are marked `is_error` and only fail when executed. Only a failed load or
         // a broken ERH header stops start-up; other diagnostics stay in `diag` for the host to show.
-        if program.is_err() || erh_result.had_error {
+        if program.is_err() {
             warnings.extend(diag.drain());
             program?;
             return Err(EmueraError::exe("script loading reported errors"));

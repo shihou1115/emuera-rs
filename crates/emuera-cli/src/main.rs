@@ -825,6 +825,9 @@ struct RunReport {
     /// Set when start-up stopped because the ERB load had errors (C# `noError == false`).
     #[serde(skip_serializing_if = "Option::is_none")]
     erb_load_error: Option<emuera_script::ErbLoadError>,
+    /// Set when start-up stopped because the ERH header load failed (C# `LoadHeaderFiles`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    erh_load_error: Option<emuera_script::ErbLoadError>,
     await_ms: Option<i64>,
 }
 
@@ -904,6 +907,7 @@ fn run_game(options: &mut RunOptions, report: &mut RunReport) -> Result<(), Box<
     let result = drive_process(&mut process, options, report);
     if result.is_err() && process.total_steps() == 0 {
         report.erb_load_error = process.game().program.load_error.clone();
+        report.erh_load_error = process.game().program.header_load_error.clone();
     }
     report.steps = process.total_steps();
     report.pending_input = process.pending_input().cloned();
