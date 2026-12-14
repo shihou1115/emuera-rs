@@ -2256,8 +2256,8 @@ fn em_ee_phase6_compat_fixes_found_by_the_sample_game() {
         r#"@SYSTEM_TITLE
 SIF COLOR_FROMNAME("") != -1 || COLOR_FROMNAME("nosuchcolor") != -1 || COLOR_FROMNAME("red") != 0xFF0000
     THROW COLOR_FROMNAME unknown names return -1
-SIF STRFIND("abc", "b", -1) != -1 || STRFINDU("abc", "b", -5) != -1 || STRFIND("abc", "c", 1) != 2
-    THROW STRFIND negative start returns -1
+SIF STRFIND("abc", "b", -1) != 1 || STRFINDU("abc", "b", -5) != -1 || STRFIND("abc", "c", 1) != 2
+    THROW STRFIND negative start searches from 0 and STRFINDU negative start returns -1
 SIF MOVETEXTBOX(10, 20, 300) != 1 || RESUMETEXTBOX() != 1
     THROW MOVETEXTBOX / RESUMETEXTBOX
 QUIT
@@ -2970,6 +2970,22 @@ QUIT\n";
     process.run(1_000_000).unwrap();
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("F-1 -1 2 -1"), "{lines}");
+}
+
+#[test]
+fn strfind_negative_start_searches_from_the_beginning_and_strcount_reads_the_pattern_first() {
+    // C# StrfindMethod maps a negative start through GetUFTIndex (-> 0); STRFINDU keeps -1.
+    // C# StrCountMethod builds the Regex from argument 1 before reading argument 0
+    // (Survey SEARCH02, STRING_METHOD_NEXT STRCOUNT).
+    let script = "\n@SYSTEM_TITLE\n\
+PRINTFORML F{STRFIND(\"AxA\", \"A\", -1)} {STRFINDU(\"AxA\", \"A\", -1)}\n\
+B = 0\nA = STRCOUNT(S(1), S(2))\nPRINTFORML C{A} {B}\n\
+QUIT\n@S(X)\n#FUNCTIONS\nB = B * 10 + X\nRETURNF X == 1 ? \"aaaa\" # \"\"\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("F0 -1"), "{lines}");
+    assert!(lines.contains("C5 21"), "{lines}");
 }
 
 #[test]
