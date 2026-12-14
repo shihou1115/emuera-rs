@@ -416,13 +416,9 @@ fn analyze_sharp_define(
         use_macro: idents.use_macro(),
         has_rename_dic: false,
     };
+    // C# ReadSingleIdentifier never returns null, so "置換元の識別子がありません" is unreachable and
+    // a bare `#DEFINE` declares an empty macro with an empty name.
     let raw_id = LexicalAnalyzer::read_single_identifier(st, &lex_opts)?;
-    if raw_id.is_empty() {
-        return Err(EmueraError::code_at(
-            "置換元の識別子がありません",
-            pos.clone(),
-        ));
-    }
     let src_id = idents.norm_var(&raw_id);
     if let Err(e) = idents.check_user_macro_name(&src_id) {
         // C# CheckUserMacroName (level 2): warn, set `noError = false` and skip this line.

@@ -3387,3 +3387,11 @@ fn returnf_of_the_other_type_reads_as_zero_or_empty_without_load_reduction() {
     assert!(lines.contains("I=0 S=[]"), "{lines}");
     assert!(!lines.contains("警告"), "{lines}");
 }
+
+#[test]
+fn a_bare_define_line_loads_without_a_warning() {
+    // C# ReadSingleIdentifier returns "" rather than null (Survey DEFINE_MISSING_IDENTIFIER).
+    let script = "@SYSTEM_TITLE\nPRINTL AFTER\nQUIT\n";
+    let (_root, game) = parity_game("", &[("erb/test.erb", script), ("erb/a.erh", "#DEFINE\n")]);
+    assert!(game.program.header_load_error.is_none(), "{:?}", game.diag.warnings());
+}
