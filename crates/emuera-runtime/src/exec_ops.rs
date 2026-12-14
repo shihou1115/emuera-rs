@@ -686,7 +686,7 @@ fn print_extra<'p>(
             if width >= 100 {
                 return Err(EmueraError::code("BARが長すぎます"));
             }
-            let filled = (i128::from(val.clamp(0, max)) * i128::from(width) / i128::from(max)) as usize;
+            let filled = emuera_script::methods::string::bar_filled_count(val, max, width);
             let s = format!("[{}{}]", env.replace.bar_char1.to_string().repeat(filled),
                 env.replace.bar_char2.to_string().repeat(width as usize - filled));
             env.console.emit_print(&s);

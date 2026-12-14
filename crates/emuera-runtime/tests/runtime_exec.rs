@@ -3261,3 +3261,15 @@ fn addcopychara_copies_each_character_before_reading_the_next_argument() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("A12 3"), "{lines}");
 }
+
+#[test]
+fn bar_count_wraps_like_the_unchecked_csharp_product() {
+    // C# CreateBar computes (int)(var * length / max) unchecked (Survey BARCONFIG194).
+    let script = "\n@SYSTEM_TITLE\nBAR 9223372036854775807, 9223372036854775807, 3\nPRINTL |\nPRINTS BARSTR(9223372036854775807, 9223372036854775807, 3)\nPRINTL |\nBAR 5, 10, 4\nPRINTL |\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("[...]|"), "{lines}");
+    assert!(lines.contains("[**..]|"), "{lines}");
+    assert!(!lines.contains("[***]"), "{lines}");
+}

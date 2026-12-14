@@ -449,13 +449,7 @@ pub fn eval(
                 return Err(EmueraError::code("BARの長さが正の値ではありません"));
             }
             let len_u = len as usize;
-            let filled = if val <= 0 {
-                0
-            } else if val >= max {
-                len_u
-            } else {
-                ((val as i128 * len as i128) / max as i128) as usize
-            };
+            let filled = bar_filled_count(val, max, len);
             let empty = len_u.saturating_sub(filled);
             let mut bar = String::with_capacity(len_u + 2);
             bar.push('[');
@@ -1166,6 +1160,13 @@ fn to_int_emuera(s: &str, lang: emuera_core::UseLanguage) -> Result<i64, EmueraE
         }
     }
     Ok(value)
+}
+
+/// C# ExpressionMediator.CreateBar: `count = (int)(var * length / max)` in an unchecked
+/// context (the product wraps and the cast keeps the low 32 bits), then clamped to 0..=length.
+pub fn bar_filled_count(var: i64, max: i64, length: i64) -> usize {
+    let count = i64::from((var.wrapping_mul(length) / max) as i32);
+    count.clamp(0, length) as usize
 }
 
 #[cfg(test)]
