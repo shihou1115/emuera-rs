@@ -82,6 +82,32 @@ impl Process {
             self.console.print_single_line(&self.game.replace.load_label);
         }
         self.print_load_warnings();
+        // C# Process.BeginTitle (Process.SystemProc.cs:152): a load that set ErbLoader's
+        // `noError` to false stops here unless CompatiErrorLine is on.
+        if let Some(load_error) = self.game.program.load_error.clone()
+            && !self.game.config.compati_error_line
+        {
+            self.console.set_use_user_style(false);
+            for line in [
+                "ERBコードに解釈不可能な行があるためEmueraを終了します",
+                "※互換性オプション「解釈不可能な行があっても実行する」により強制的に動作させることができます",
+                "emuera.logにログを出力します",
+            ] {
+                self.console.print_single_line(line);
+            }
+            let log = self.game.game_dir.join("emuera.log");
+            if self.console.output_log(&log, false, &self.game.config)? {
+                self.console.print_single_line("※※※ログファイルをemuera.logに出力しました※※※");
+            }
+            self.console.print_single_line("エンターキーもしくはクリックで終了します");
+            return Err(EmueraError::Code {
+                message: "ERBコードに解釈不可能な行があるためEmueraを終了します".to_owned(),
+                position: Some(emuera_core::ScriptPosition::new(
+                    std::sync::Arc::<str>::from(load_error.file.as_str()),
+                    i32::try_from(load_error.line_no).unwrap_or(i32::MAX),
+                )),
+            });
+        }
         self.state.begin_forced(BeginType::Title);
         self.console.set_is_skip(self.state.skip_print());
         Ok(())

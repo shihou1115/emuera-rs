@@ -891,18 +891,14 @@ fn real_variant_reaches_shop_headlessly() {
 
 #[test]
 fn character_array_reference_declaration_is_rejected() {
-    let (_root, _saves, process) = fixture(
-        r#"
-@SYSTEM_TITLE
-#DIM CHARADATA REF ALIAS, 0
-REF ALIAS, CUSTOM
-REFBYNAME ALIAS, "CUSTOM"
-QUIT
-"#,
-        "#DIM CHARADATA CUSTOM, 3\n",
-        false,
-    );
-    assert!(process.game().diag.warnings().iter().any(|warning| {
+    // The failed private #DIM also stops start-up (C# ErbLoader noError = false).
+    let (_root, game) = parity_game("", &[
+        ("erb/test.erh", "#DIM CHARADATA CUSTOM, 3\n"),
+        ("erb/test.erb", "@SYSTEM_TITLE\n#DIM CHARADATA REF ALIAS, 0\nREF ALIAS, CUSTOM\nREFBYNAME ALIAS, \"CUSTOM\"\nQUIT\n"),
+    ]);
+    let load_error = game.program.load_error.clone().expect("load error recorded");
+    assert!(load_error.message.contains("CHARADATA") && load_error.message.contains("ローカル変数"), "{load_error:?}");
+    assert!(game.diag.warnings().iter().any(|warning| {
         warning.level >= WarningLevel::Error
             && warning.message.contains("CHARADATA")
             && warning.message.contains("ローカル変数")
@@ -3158,4 +3154,23 @@ fn goto_to_a_missing_label_uses_the_csharp_wording() {
     let err = process.run(1_000_000).expect_err("GOTO missing label");
     let all = format!("{err}\n{}", printed_lines(&process).join("\n"));
     assert!(all.contains("指定されたラベル名\"$NOWHERE\"は現在の関数内に存在しません"), "{all}");
+}
+
+#[test]
+fn erb_load_errors_stop_before_title_unless_compati_error_line() {
+    // C# ErbLoader sets noError = false for a failed `#` line, and Process.BeginTitle then
+    // refuses to start unless CompatiErrorLine is on (Survey SG_STATIC_DUPLICATE, PERSIST_LOCAL).
+    let script = "@SYSTEM_TITLE\nCALL PROBE\nPRINTL AFTER\nQUIT\n@PROBE\n#DIM STATIC STATIC BAD\nRETURN\n";
+    let (_root, game) = parity_game("", &[("erb/test.erb", script)]);
+    let load_error = game.program.load_error.clone().expect("load error recorded");
+    assert_eq!((load_error.line_no, load_error.message.as_str()), (6, "STATICキーワードが二重に指定されています"));
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    let error = process.begin_title().unwrap_err();
+    assert_eq!(error.to_string(), "ERBコードに解釈不可能な行があるためEmueraを終了します");
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("※互換性オプション「解釈不可能な行があっても実行する」により強制的に動作させることができます"), "{lines}");
+
+    let (_root, game) = parity_game("解釈不可能な行があっても実行する:YES\n", &[("erb/test.erb", script)]);
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
 }

@@ -226,13 +226,18 @@ QUIT"#);
     assert!(recorded["lines"].as_array().unwrap().contains(&json!("完了:DEMO_SCENE")));
 }
 #[test]
-fn auto_wait_timed_input_takes_a_queued_input_before_timing_out() {
+fn typed_ahead_timed_input_takes_a_queued_input_before_timing_out() {
     // A queued input is typed before the timer runs out, like the native survey replays
     // (Survey TINPUTCASE01); with an empty queue TINPUT still times out to its default.
     let fixture = Fixture::new("tinput", "", "TINPUT 30000, 42\nPRINTFORML A={RESULT}\nTINPUT 30000, 43\nPRINTFORML B={RESULT}\nQUIT");
-    let output = fixture.command("run").args(["--json", "--auto-wait", "--inputs", "7"]).output().unwrap();
+    let output = fixture.command("run").args(["--json", "--auto-wait", "--typed-ahead", "--inputs", "7"]).output().unwrap();
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let lines: Vec<String> = report["lines"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
     assert!(lines.iter().any(|l| l == "A=7"), "{report}");
     assert!(lines.iter().any(|l| l == "B=43"), "{report}");
+    // Without --typed-ahead the queued input waits for the next untimed input.
+    let output = fixture.command("run").args(["--json", "--auto-wait", "--inputs", "7"]).output().unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let lines: Vec<String> = report["lines"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
+    assert!(lines.iter().any(|l| l == "A=42") && lines.iter().any(|l| l == "B=43"), "{report}");
 }

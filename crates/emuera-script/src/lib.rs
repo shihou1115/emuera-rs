@@ -51,7 +51,7 @@ pub use parser::{
     parse_str_form_word, reduce_variable_argument,
 };
 pub use program::{
-    EventLabelBucket, FunctionLabel, GotoLabelData, InstructionExtra, InstructionNode,
+    ErbLoadError, EventLabelBucket, FunctionLabel, GotoLabelData, InstructionExtra, InstructionNode,
     InvalidLineData, LabelCold, LabelId, LazyArg, LineId, LineKind, LogicalLine, Program,
 };
 pub use value::{

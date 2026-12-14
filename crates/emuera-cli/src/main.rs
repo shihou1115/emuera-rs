@@ -737,6 +737,8 @@ struct RunOptions {
     game_dir: PathBuf,
     inputs: VecDeque<String>,
     auto_wait: bool,
+    /// `--typed-ahead`: a queued input answers a timed input (typed before the timer ran out).
+    typed_ahead: bool,
     save_dir: Option<PathBuf>,
     max_steps: u64,
     seed: u64,
@@ -751,6 +753,7 @@ impl RunOptions {
             game_dir: PathBuf::new(),
             inputs: VecDeque::new(),
             auto_wait: false,
+            typed_ahead: false,
             save_dir: None,
             max_steps: 1_000_000,
             seed: 1,
@@ -764,6 +767,7 @@ impl RunOptions {
             match arg {
                 "-h" | "--help" => return Ok(None),
                 "--auto-wait" => options.auto_wait = true,
+                "--typed-ahead" => options.typed_ahead = true,
                 "--debug" => options.debug = true,
                 "--all" | "--reduce-all" => options.reduce_all = true,
                 "--json" => options.json = true,
@@ -818,11 +822,14 @@ struct RunReport {
     pending_input: Option<InputRequest>,
     warnings: Vec<Warning>,
     error: Option<String>,
+    /// Set when start-up stopped because the ERB load had errors (C# `noError == false`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    erb_load_error: Option<emuera_script::ErbLoadError>,
     await_ms: Option<i64>,
 }
 
 fn print_run_usage() {
-    println!("  emuera-cli run <game_dir> [--input <str>] [--inputs <list|@file>] [--auto-wait] [--save-dir <path>] [--max-steps <n>] [--seed <u64>] [--debug] [--all|--reduce-all] [--json]");
+    println!("  emuera-cli run <game_dir> [--input <str>] [--inputs <list|@file>] [--auto-wait] [--typed-ahead] [--save-dir <path>] [--max-steps <n>] [--seed <u64>] [--debug] [--all|--reduce-all] [--json]");
 }
 
 fn run_cmd(args: &[String]) -> ExitCode {
@@ -895,6 +902,9 @@ fn run_game(options: &mut RunOptions, report: &mut RunReport) -> Result<(), Box<
     };
     let mut process = Process::new(game, Box::new(console));
     let result = drive_process(&mut process, options, report);
+    if result.is_err() && process.total_steps() == 0 {
+        report.erb_load_error = process.game().program.load_error.clone();
+    }
     report.steps = process.total_steps();
     report.pending_input = process.pending_input().cloned();
     report.warnings = process.game_mut().diag.drain();
@@ -932,10 +942,13 @@ fn drive_process(
                 report.await_ms = Some(ms);
             }
             RunOutcome::WaitInput(request) => {
-                // --auto-wait: timed inputs (TINPUT / timed INPUTMOUSEKEY ...) take a queued input
-                // when there is one (typed before the timer ran out) and otherwise expire
-                // immediately like the GUI timer.
-                if options.auto_wait && request.timelimit >= 0 && options.inputs.is_empty() {
+                // --auto-wait: timed inputs (TINPUT / timed INPUTMOUSEKEY ...) expire immediately
+                // like the GUI timer, without consuming a queued input. With --typed-ahead a
+                // queued input answers them instead (typed before the timer ran out).
+                if options.auto_wait
+                    && request.timelimit >= 0
+                    && !(options.typed_ahead && !options.inputs.is_empty())
+                {
                     process.submit_input(InputResponse::Timeout)?;
                     continue;
                 }

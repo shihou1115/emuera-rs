@@ -1,6 +1,6 @@
 use crate::erb_parser::{BorrowedParsedLine, ParsedLabel, SharpDirective, parse_line_borrowed, parse_sharp_line};
 use crate::instruction::FunctionCode;
-use crate::program::{FunctionLabel, GotoLabelData, InstructionNode, InvalidLineData, LabelId, LineKind, LogicalLine, Program};
+use crate::program::{ErbLoadError, FunctionLabel, GotoLabelData, InstructionNode, InvalidLineData, LabelId, LineKind, LogicalLine, Program};
 use crate::value::{EvalContext, HeadlessConsoleQuery, ValueType, VarsRef};
 use emuera_core::{Config, DiagnosticSink, EraStreamReader, LexOptions, PositionRef, RenameMap, ReplaceConfig, ScriptPosition, Sfmt19937, Warning, WarningLevel};
 use emuera_data::{ConstantData, VariableData};
@@ -8,6 +8,15 @@ use crate::ident::IdentifierDictionary;
 use std::borrow::Cow;
 use super::ErbLoadOptions;
 use super::preprocess::PPState;
+
+/// Records the first load error that sets C# `ErbLoader`'s `noError` to false.
+fn note_load_error(program: &mut Program, pos: &ScriptPosition, message: &str) {
+    program.load_error.get_or_insert_with(|| ErbLoadError {
+        file: pos.filename.to_string(),
+        line_no: i64::from(pos.line_no),
+        message: message.to_owned(),
+    });
+}
 
 #[derive(Default)]
 struct BodySize {
@@ -217,6 +226,11 @@ pub(super) fn apply_parsed_source(
         let pos = PositionRef::new(&pre.file_name, line_no);
         match parsed {
             PreParsedLine::Label(lbl) => {
+                if lbl.is_error {
+                    // C# ErbLoader: an InvalidLabelLine (or an invalid `$` line) sets noError.
+                    let message = lbl.warn_msg.as_deref().unwrap_or_default();
+                    note_load_error(program, &pos.to_owned(), message);
+                }
                 if let Some(warn) = lbl.warn_msg {
                     diag.warn(
                         warn,
@@ -316,17 +330,24 @@ pub(super) fn apply_parsed_source(
                     };
                     parse_sharp_line(after_sharp, &mut eval_ctx, opts.debug_mode)
                 };
+                // C# LogicalLineParser.ParseSharpLine returning false sets ErbLoader's noError.
                 match parsed_sharp {
-                    Ok(dir) => apply_sharp_directive(
-                        program.get_label_mut(label_id),
-                        dir,
-                        diag,
-                        &pos.to_owned(),
-                        idents,
-                        config.check_duplicate_identifier.then_some(constant),
-                    ),
+                    Ok(dir) => {
+                        if let Err(message) = apply_sharp_directive(
+                            program.get_label_mut(label_id),
+                            dir,
+                            diag,
+                            &pos.to_owned(),
+                            idents,
+                            config.check_duplicate_identifier.then_some(constant),
+                        ) {
+                            note_load_error(program, &pos.to_owned(), &message);
+                        }
+                    }
                     Err(e) => {
-                        diag.warn(e.to_string(), Some(pos.to_owned()), WarningLevel::Error);
+                        let message = e.to_string();
+                        note_load_error(program, &pos.to_owned(), &message);
+                        diag.warn(message, Some(pos.to_owned()), WarningLevel::Error);
                     }
                 }
             }
@@ -417,6 +438,7 @@ pub(super) fn apply_parsed_source(
                 });
             }
             PreParsedLine::Invalid(invalid) => {
+                note_load_error(program, &pos.to_owned(), &invalid.message);
                 diag.warn(&*invalid.message, Some(pos.to_owned()), WarningLevel::Error);
                 if cur_label.is_some() {
                     cur_lines.push(LogicalLine {
@@ -439,7 +461,7 @@ fn apply_sharp_directive(
     pos: &ScriptPosition,
     idents: &mut IdentifierDictionary,
     check_erd_duplicates: Option<&ConstantData>,
-) {
+) -> Result<(), String> {
     // C# LogicalLineParser.ParseSharpLine (1824+v24 L33-187): attributes that do not apply
     // are level-1 warnings and are ignored; they never mark the function as an error.
     let warn1 = |diag: &mut DiagnosticSink, msg: String| diag.warn(msg, Some(pos.clone()), WarningLevel::Warn);
@@ -457,19 +479,19 @@ fn apply_sharp_directive(
             };
             if fl.method_return_type.is_some() {
                 warn1(diag, format!("式中関数では#{tag}は機能しません"));
-                return;
+                return Ok(());
             }
             if !fl.is_event {
                 warn1(diag, format!("イベント関数以外では#{tag}は機能しません"));
-                return;
+                return Ok(());
             }
             if already {
                 warn1(diag, format!("#{tag}が重複して使われています"));
-                return;
+                return Ok(());
             }
             if fl.is_only {
                 warn1(diag, format!("#ONLYが指定されたイベント関数では#{tag}は機能しません"));
-                return;
+                return Ok(());
             }
             match dir {
                 SharpDirective::Pri => {
@@ -490,15 +512,15 @@ fn apply_sharp_directive(
         SharpDirective::Only => {
             if fl.method_return_type.is_some() {
                 warn1(diag, "式中関数では#ONLYは機能しません".into());
-                return;
+                return Ok(());
             }
             if !fl.is_event {
                 warn1(diag, "イベント関数以外では#ONLYは機能しません".into());
-                return;
+                return Ok(());
             }
             if fl.is_only {
                 warn1(diag, "#ONLYが重複して使われています".into());
-                return;
+                return Ok(());
             }
             fl.is_only = true;
             for (set, tag) in [(&mut fl.is_pri, "PRI"), (&mut fl.is_later, "LATER"), (&mut fl.is_single, "SINGLE")] {
@@ -514,21 +536,22 @@ fn apply_sharp_directive(
                 ("FUNCTIONS", ValueType::Str)
             };
             if let Some(existing) = fl.method_return_type {
-                if existing == ty {
-                    warn1(diag, format!("関数{}にはすでに#{tag}が宣言されています(この行は無視されます)", fl.name));
+                let message = if existing == ty {
+                    let message = format!("関数{}にはすでに#{tag}が宣言されています(この行は無視されます)", fl.name);
+                    warn1(diag, message.clone());
+                    message
                 } else {
                     let other = if existing == ValueType::Int { "FUNCTION" } else { "FUNCTIONS" };
-                    diag.warn(
-                        format!("関数{}にはすでに#{other}が宣言されています", fl.name),
-                        Some(pos.clone()),
-                        WarningLevel::Error,
-                    );
-                }
-                return;
+                    let message = format!("関数{}にはすでに#{other}が宣言されています", fl.name);
+                    diag.warn(&message, Some(pos.clone()), WarningLevel::Error);
+                    message
+                };
+                return Err(message);
             }
             if fl.is_event || fl.is_system {
-                diag.warn(format!("システム関数に#{tag}が指定されています"), Some(pos.clone()), WarningLevel::Error);
-                return;
+                let message = format!("システム関数に#{tag}が指定されています");
+                diag.warn(&message, Some(pos.clone()), WarningLevel::Error);
+                return Err(message);
             }
             fl.method_return_type = Some(ty);
             for (set, tag) in [
@@ -562,17 +585,15 @@ fn apply_sharp_directive(
         }
         SharpDirective::Dim(def) | SharpDirective::DimS(def) => {
             if let Err(e) = idents.check_user_private_var_name(&def.name) {
-                diag.warn(e.to_string(), Some(pos.clone()), WarningLevel::Error);
-                return;
+                let message = e.to_string();
+                diag.warn(&message, Some(pos.clone()), WarningLevel::Error);
+                return Err(message);
             }
             let key = idents.norm_var(&def.name);
             if fl.private_vars().contains_key(&key) {
-                diag.warn(
-                    format!("プライベート変数{}は既に定義されています", def.name),
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
+                let message = format!("プライベート変数{}は既に定義されています", def.name);
+                diag.warn(&message, Some(pos.clone()), WarningLevel::Error);
+                return Err(message);
             }
             if let Some(constant) = check_erd_duplicates {
                 warn_erd_identifier_duplicate(&def.name, constant, diag, pos);
@@ -580,6 +601,7 @@ fn apply_sharp_directive(
             fl.private_vars_mut().insert(key, def);
         }
     }
+    Ok(())
 }
 
 /// `VARI` / `VARS` の宣言 (Emuera.NET `LogicalLineParser` の VARI/VARS 分岐に合わせた解釈)。

@@ -877,6 +877,18 @@ pub struct Program {
     pub function_lookup_cache: FunctionLookupCache,
     #[serde(skip)]
     pub method_call_cache: MethodCallCache,
+    /// The first load error that makes C# `ErbLoader.LoadErbFiles` return `noError = false`
+    /// (a failed `#` line, an invalid label, or a line that could not be parsed). Unless
+    /// CompatiErrorLine is on, C# refuses to begin TITLE after such a load.
+    pub load_error: Option<ErbLoadError>,
+}
+
+/// See [`Program::load_error`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErbLoadError {
+    pub file: String,
+    pub line_no: i64,
+    pub message: String,
 }
 
 #[derive(Deserialize)]
@@ -885,6 +897,8 @@ struct SavedProgram {
     event_labels: BTreeMap<String, EventLabelBucket>,
     non_event_labels: HashMap<String, LabelId>,
     overloads: HashMap<String, Vec<LabelId>>,
+    #[serde(default)]
+    load_error: Option<ErbLoadError>,
 }
 
 impl From<SavedProgram> for Program {
@@ -902,6 +916,7 @@ impl From<SavedProgram> for Program {
         Self {
             labels, files, event_labels: saved.event_labels,
             non_event_labels: saved.non_event_labels, overloads: saved.overloads,
+            load_error: saved.load_error,
             ..Default::default()
         }
     }

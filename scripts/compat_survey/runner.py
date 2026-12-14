@@ -42,7 +42,7 @@ def main():
     if tape is None:
         tape = read_lines(sys.stdin.buffer.read())
 
-    command = [engine, "run", str(game), "--json", "--auto-wait", "--max-steps", "50000000"]
+    command = [engine, "run", str(game), "--json", "--auto-wait", "--typed-ahead", "--max-steps", "50000000"]
     if debug:
         command.append("--debug")
     for value in tape:
@@ -60,7 +60,14 @@ def main():
 
     stop = None
     error = data.get("error")
-    if error:
+    load_error = data.get("erb_load_error")
+    if error and load_error:
+        # Start-up refused because the ERB load had errors (C# ErbLoader noError == false).
+        name = Path(load_error["file"].replace("\\", "/")).name
+        stop = {"kind": "erb_load", "file": name, "line": int(load_error["line_no"]), "message": load_error["message"]}
+        DIAGNOSTIC.write_text(json.dumps({"stop": stop}, ensure_ascii=False), encoding="utf-8")
+        sys.stderr.write(error + "\n")
+    elif error:
         match = POSITION.match(error.strip())
         if match:
             name = Path(match["file"].replace("\\", "/")).name
