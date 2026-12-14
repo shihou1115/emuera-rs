@@ -408,7 +408,12 @@ pub(crate) fn exec_non_flow_instruction_at<'p>(
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            env.console.emit_output_log(&path, hide_info, env.config)?;
+            if env.console.emit_output_log(&path, hide_info, env.config)? {
+                // C# EmueraConsole.OutputLog: PrintSystemLine after a successful write.
+                let shown = if name.is_empty() { "emuera.log" } else { name.as_str() };
+                env.console.emit_set_use_user_style(false);
+                env.console.emit_print_single_line(&format!("※※※ログファイルを{shown}に出力しました※※※"));
+            }
         }
         RANDOMIZE => {
             let seed = ints_at(env, arg, pos)?.first().copied().unwrap_or(0);

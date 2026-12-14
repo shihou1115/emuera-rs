@@ -440,142 +440,105 @@ fn apply_sharp_directive(
     idents: &mut IdentifierDictionary,
     check_erd_duplicates: Option<&ConstantData>,
 ) {
+    // C# LogicalLineParser.ParseSharpLine (1824+v24 L33-187): attributes that do not apply
+    // are level-1 warnings and are ignored; they never mark the function as an error.
+    let warn1 = |diag: &mut DiagnosticSink, msg: String| diag.warn(msg, Some(pos.clone()), WarningLevel::Warn);
     match dir {
-        SharpDirective::Pri => {
-            if !fl.is_event {
-                diag.warn(
-                    format!("イベント関数以外の関数@{}に#PRIは指定できません", fl.name),
-                    Some(pos.clone()),
-                    WarningLevel::Warn,
-                );
-            }
+        SharpDirective::Pri | SharpDirective::Later | SharpDirective::Single => {
+            let tag = match dir {
+                SharpDirective::Pri => "PRI",
+                SharpDirective::Later => "LATER",
+                _ => "SINGLE",
+            };
+            let already = match dir {
+                SharpDirective::Pri => fl.is_pri,
+                SharpDirective::Later => fl.is_later,
+                _ => fl.is_single,
+            };
             if fl.method_return_type.is_some() {
-                diag.warn(
-                    "#FUNCTIONと#PRIは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
+                warn1(diag, format!("式中関数では#{tag}は機能しません"));
+                return;
+            }
+            if !fl.is_event {
+                warn1(diag, format!("イベント関数以外では#{tag}は機能しません"));
+                return;
+            }
+            if already {
+                warn1(diag, format!("#{tag}が重複して使われています"));
                 return;
             }
             if fl.is_only {
-                diag.warn(
-                    "#ONLYと#PRIは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
+                warn1(diag, format!("#ONLYが指定されたイベント関数では#{tag}は機能しません"));
                 return;
             }
-            fl.is_pri = true;
-        }
-        SharpDirective::Later => {
-            if !fl.is_event {
-                diag.warn(
-                    format!("イベント関数以外の関数@{}に#LATERは指定できません", fl.name),
-                    Some(pos.clone()),
-                    WarningLevel::Warn,
-                );
+            match dir {
+                SharpDirective::Pri => {
+                    if fl.is_later {
+                        warn1(diag, "#PRIと#LATERが重複して使われています(この関数は2度呼ばれます)".into());
+                    }
+                    fl.is_pri = true;
+                }
+                SharpDirective::Later => {
+                    if fl.is_pri {
+                        warn1(diag, "#PRIと#LATERが重複して使われています(この関数は2度呼ばれます)".into());
+                    }
+                    fl.is_later = true;
+                }
+                _ => fl.is_single = true,
             }
-            if fl.method_return_type.is_some() {
-                diag.warn(
-                    "#FUNCTIONと#LATERは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
-            }
-            if fl.is_only {
-                diag.warn(
-                    "#ONLYと#LATERは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
-            }
-            fl.is_later = true;
         }
         SharpDirective::Only => {
-            if !fl.is_event {
-                diag.warn(
-                    format!("イベント関数以外の関数@{}に#ONLYは指定できません", fl.name),
-                    Some(pos.clone()),
-                    WarningLevel::Warn,
-                );
-            }
             if fl.method_return_type.is_some() {
-                diag.warn(
-                    "#FUNCTIONと#ONLYは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
+                warn1(diag, "式中関数では#ONLYは機能しません".into());
                 return;
             }
-            if fl.is_pri || fl.is_later || fl.is_single {
-                diag.warn(
-                    "#ONLYと#PRI/#LATER/#SINGLEは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
+            if !fl.is_event {
+                warn1(diag, "イベント関数以外では#ONLYは機能しません".into());
+                return;
+            }
+            if fl.is_only {
+                warn1(diag, "#ONLYが重複して使われています".into());
                 return;
             }
             fl.is_only = true;
-        }
-        SharpDirective::Single => {
-            if !fl.is_event {
-                diag.warn(
-                    format!("イベント関数以外の関数@{}に#SINGLEは指定できません", fl.name),
-                    Some(pos.clone()),
-                    WarningLevel::Warn,
-                );
+            for (set, tag) in [(&mut fl.is_pri, "PRI"), (&mut fl.is_later, "LATER"), (&mut fl.is_single, "SINGLE")] {
+                if std::mem::take(set) {
+                    warn1(diag, format!("このイベント関数には#{tag}が宣言されていますが無視されます"));
+                }
             }
-            if fl.method_return_type.is_some() {
-                diag.warn(
-                    "#FUNCTIONと#SINGLEは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
-            }
-            if fl.is_only {
-                diag.warn(
-                    "#ONLYと#SINGLEは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
-            }
-            fl.is_single = true;
         }
         SharpDirective::Function | SharpDirective::Functions => {
-            if fl.is_event {
-                diag.warn(
-                    format!("イベント関数@{}に#FUNCTIONは指定できません", fl.name),
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                fl.mark_error("イベント関数に#FUNCTIONが指定されました");
-                return;
-            }
-            if fl.is_pri || fl.is_later || fl.is_only || fl.is_single {
-                diag.warn(
-                    "#PRI/#LATER/#ONLY/#SINGLEと#FUNCTION/#FUNCTIONSは同時に指定できません",
-                    Some(pos.clone()),
-                    WarningLevel::Error,
-                );
-                return;
-            }
-            if fl.method_return_type.is_some() {
-                diag.warn(
-                    "#FUNCTION/#FUNCTIONSが重複しています",
-                    Some(pos.clone()),
-                    WarningLevel::Warn,
-                );
-                return;
-            }
-            fl.method_return_type = Some(if matches!(dir, SharpDirective::Function) {
-                ValueType::Int
+            let (tag, ty) = if matches!(dir, SharpDirective::Function) {
+                ("FUNCTION", ValueType::Int)
             } else {
-                ValueType::Str
-            });
+                ("FUNCTIONS", ValueType::Str)
+            };
+            if let Some(existing) = fl.method_return_type {
+                if existing == ty {
+                    warn1(diag, format!("関数{}にはすでに#{tag}が宣言されています(この行は無視されます)", fl.name));
+                } else {
+                    let other = if existing == ValueType::Int { "FUNCTION" } else { "FUNCTIONS" };
+                    diag.warn(
+                        format!("関数{}にはすでに#{other}が宣言されています", fl.name),
+                        Some(pos.clone()),
+                        WarningLevel::Error,
+                    );
+                }
+                return;
+            }
+            if fl.is_event || fl.is_system {
+                diag.warn(format!("システム関数に#{tag}が指定されています"), Some(pos.clone()), WarningLevel::Error);
+                return;
+            }
+            fl.method_return_type = Some(ty);
+            for (set, tag) in [
+                (&mut fl.is_pri, "PRI"), (&mut fl.is_later, "LATER"),
+                (&mut fl.is_single, "SINGLE"), (&mut fl.is_only, "ONLY"),
+            ] {
+                if std::mem::take(set) {
+                    warn1(diag, format!("式中関数では#{tag}は機能しません"));
+                }
+            }
         }
         SharpDirective::LocalSize(n) => {
             if fl.local_length().is_some() {

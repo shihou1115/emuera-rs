@@ -1399,7 +1399,11 @@ QUIT
     process.console_mut().configure(&config, &replace);
     quit(&mut process);
     assert_eq!(phase5_display_line(&process, 0).to_plain_text(), "keep");
-    assert_eq!(process.console().html_get_printed_str(1).unwrap(), "");
+    // The line before "keep" is the "Now Loading..." load label.
+    assert_eq!(
+        process.console().html_get_printed_str(1).unwrap(),
+        "<p align='left'><nobr>Now Loading...</nobr></p>"
+    );
 }
 
 #[test]
@@ -1633,7 +1637,8 @@ QUIT
 
     let console = out.take().expect("captured console");
     assert_eq!(console.tooltip().duration_ms, 32767);
-    let display = console.display_lines();
+    // Skip the "Now Loading..." load label line.
+    let display = &console.display_lines()[1..];
     // Line 0: "[0]" + "Name" joined into a single button (H2) with generation 0 (H1).
     assert_eq!(display[0].buttons.len(), 1);
     assert!(display[0].buttons[0].is_button && display[0].buttons[0].input_int == 0);
@@ -2709,4 +2714,30 @@ fn variant_compat_use_rename_in_chara_csv() {
     process.begin_title().unwrap();
     quit(&mut process);
     assert_eq!(flags(&process, 1), [401]);
+}
+
+#[test]
+fn console_history_matches_native_load_label_warnings_and_outputlog_notice() {
+    // Emuera Compatibility Survey 1.3.0 (Native 1824+v24): the console starts with the
+    // LoadLabel line, load warnings print as `警告Lv{n}:{file}:{line}行目:{message}` plus the raw
+    // source line, and OUTPUTLOG prints a notice after writing (EVENT_PRI_DUPLICATE_20261115,
+    // ARRAYCOPY274_SELF).
+    let (_root, _saves, mut process) = fixture(
+        "\n@SYSTEM_TITLE\nPRINTL before\nOUTPUTLOG\nPRINTL after\nQUIT\n@EVENTFIRST\n#PRI\n#PRI\nRETURN\n",
+        "",
+        true,
+    );
+    quit(&mut process);
+    let lines: Vec<String> = process.console().plain_log_text().lines().map(str::to_owned).collect();
+    assert_eq!(
+        lines,
+        [
+            "Now Loading...",
+            "警告Lv1:test.erb:9行目:#PRIが重複して使われています",
+            "#PRI",
+            "before",
+            "※※※ログファイルをemuera.logに出力しました※※※",
+            "after",
+        ]
+    );
 }

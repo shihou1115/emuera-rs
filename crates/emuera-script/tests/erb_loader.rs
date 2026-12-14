@@ -945,3 +945,36 @@ fn varset_multidim_no_arg_accepts_mismatched_value_like_csharp() {
         "expected type mismatch error for 1D VARSET, got {diags_err:?}"
     );
 }
+
+#[test]
+fn event_attribute_lines_follow_csharp_parse_sharp_line() {
+    // C# LogicalLineParser.ParseSharpLine: inapplicable attributes are level-1 warnings and are
+    // ignored; #ONLY drops earlier #PRI/#LATER/#SINGLE (Survey EVENTDECL_BOUNDARY_20261115_*).
+    let mut h = Harness::new();
+    let prog = h.load_sources(&[("EV.ERB", "
+@EVENTFIRST
+#PRI
+#PRI
+#ONLY
+#LATER
+RETURN
+@HELPER
+#PRI
+#FUNCTION
+#FUNCTION
+#SINGLE
+RETURNF 1
+")], reduce_all());
+    let messages: Vec<_> = h.diag.drain().into_iter().map(|w| (w.message, w.level)).collect();
+    assert_eq!(messages, [
+        ("#PRIが重複して使われています".to_owned(), WarningLevel::Warn),
+        ("このイベント関数には#PRIが宣言されていますが無視されます".to_owned(), WarningLevel::Warn),
+        ("#ONLYが指定されたイベント関数では#LATERは機能しません".to_owned(), WarningLevel::Warn),
+        ("イベント関数以外では#PRIは機能しません".to_owned(), WarningLevel::Warn),
+        ("関数HELPERにはすでに#FUNCTIONが宣言されています(この行は無視されます)".to_owned(), WarningLevel::Warn),
+        ("式中関数では#SINGLEは機能しません".to_owned(), WarningLevel::Warn),
+    ]);
+    let bucket = prog.event_bucket("EVENTFIRST").unwrap();
+    let only = prog.get_label(bucket.only_label.unwrap());
+    assert!(only.is_only && !only.is_pri && !only.is_later);
+}

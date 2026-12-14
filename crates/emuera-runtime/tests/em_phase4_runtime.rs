@@ -208,10 +208,10 @@ fn print_n_variants_leave_a_pending_line_until_printl() {
         let (_root, mut process) = fixture(&format!("{instruction}\nPRINTL tail\nQUIT"));
         assert!(!wait(&mut process).flush_before_wait, "{instruction}");
         assert!(process.console_mut().take_frontend_events().iter().any(|event| matches!(event, FrontendEvent::PendingLine(Some(_)))));
-        assert_eq!(process.console().line_count(), 0);
+        assert_eq!(process.console().line_count(), 1, "only the load label line");
         submit(&mut process, InputResponse::Enter);
         finish(&mut process);
-        assert_eq!(process.console().line_count(), 1);
+        assert_eq!(process.console().line_count(), 2);
         assert!(process.console().html_get_printed_str(0).unwrap().contains("3tail"));
         assert!(process.console_mut().take_frontend_events().iter().any(|event| matches!(event, FrontendEvent::PendingLine(None))));
     }

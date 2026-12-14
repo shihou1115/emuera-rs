@@ -267,7 +267,8 @@ pub fn eval(
             let v = eval_arg_int(args, 0, ctx)?;
             let min = eval_arg_int(args, 1, ctx)?;
             let max = eval_arg_int(args, 2, ctx)?;
-            v.clamp(min.min(max), max.max(min))
+            // C# GetLimitMethod checks `< min` first, so min wins when min > max.
+            if v < min { min } else if v > max { max } else { v }
         }
         BuiltinMethodId::InRange => {
             let v = eval_arg_int(args, 0, ctx)?;

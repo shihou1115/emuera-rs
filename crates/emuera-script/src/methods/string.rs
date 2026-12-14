@@ -538,9 +538,20 @@ fn adapt_dotnet_replacement(rep: &str) -> Cow<'_, str> {
                 }
                 Some('&') => {
                     chars.next();
-                    out.push_str("$0");
+                    out.push_str("${0}");
                 }
-                _ => out.push('$'),
+                // .NET `$1X` is group 1 then "X"; the regex crate would read a group named "1X".
+                Some(d) if d.is_ascii_digit() => {
+                    out.push_str("${");
+                    while let Some(d) = chars.peek().copied().filter(char::is_ascii_digit) {
+                        out.push(d);
+                        chars.next();
+                    }
+                    out.push('}');
+                }
+                Some('{') => out.push('$'),
+                // Any other `$` is literal in .NET.
+                _ => out.push_str("$$"),
             }
         } else {
             out.push(c);

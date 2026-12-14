@@ -125,7 +125,7 @@ QUIT"#, "#LLM_ENABLE\n");
     assert!(process.submit_async_llm_result(AsyncLlmResponse::ok(request.request_id, "回答")));
     assert_eq!(run(&mut process), RunOutcome::Quit);
     let log = process.console().plain_log_text();
-    assert_eq!(log.lines().collect::<Vec<_>>(), ["before", "こんにちは", "status=0", "回答"]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), ["Now Loading...", "before", "こんにちは", "status=0", "回答"]);
 }
 
 #[test]

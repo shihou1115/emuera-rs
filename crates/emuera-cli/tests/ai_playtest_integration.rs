@@ -75,7 +75,7 @@ RETURN
     assert_success(fixture.command("check").arg("--json").output().unwrap());
     let output = fixture.command("run").arg("--json").output().unwrap();
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["lines"], json!(["scope-ok"]), "{report}");
+    assert_eq!(report["lines"], json!(["Now Loading...", "scope-ok"]), "{report}");
     assert_eq!(report["warnings"], json!([]));
     fs::write(setting, r#"{"UseScopedVariableInstruction":false}"#).unwrap();
     let output = fixture.command("check").arg("--json").output().unwrap();

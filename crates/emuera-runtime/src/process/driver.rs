@@ -76,9 +76,68 @@ impl Process {
 
     /// Forces `BEGIN TITLE` (system start).
     pub fn begin_title(&mut self) -> Result<(), EmueraError> {
+        // C# Process.Initialize (Process.cs:124-128): without DisplayReport the console starts
+        // with the LoadLabel line ("Now Loading..."), which stays in the display history.
+        if !self.game.config.display_report {
+            self.console.print_single_line(&self.game.replace.load_label);
+        }
+        self.print_load_warnings();
         self.state.begin_forced(BeginType::Title);
         self.console.set_is_skip(self.state.skip_print());
         Ok(())
+    }
+
+    /// C# ParserMediator.FlushWarningList -> EmueraConsole.PrintWarning: load warnings at or
+    /// above DisplayWarningLevel go to the console as `警告Lv{n}:{file}:{line}行目:{message}`,
+    /// followed by the raw source line (Process.printRawLine).
+    fn print_load_warnings(&mut self) {
+        let min = self.game.config.display_warning_level;
+        let lang = self.game.config.use_language;
+        let mut cache: rustc_hash::FxHashMap<String, Vec<String>> = Default::default();
+        let warnings: Vec<_> = self.game.diag.warnings().iter()
+            .filter(|w| w.level.as_i32() >= min)
+            .cloned()
+            .collect();
+        for w in warnings {
+            let level = w.level.as_i32();
+            self.console.set_use_user_style(false);
+            let Some(pos) = w.position.as_ref() else {
+                self.console.print_single_line(&format!("警告Lv{level}:{}", w.message));
+                continue;
+            };
+            if pos.line_no < 0 {
+                self.console.print_single_line(&format!("警告Lv{level}:{}:{}", pos.filename, w.message));
+                continue;
+            }
+            self.console.print_single_line(&format!(
+                "警告Lv{level}:{}:{}行目:{}", pos.filename, pos.line_no, w.message
+            ));
+            let file = pos.filename.to_string();
+            let lines = cache.entry(file.clone()).or_insert_with(|| {
+                let lower = file.to_ascii_lowercase();
+                let dir = if lower.ends_with(".erb") || lower.ends_with(".erh") {
+                    "erb"
+                } else if lower.ends_with(".csv") {
+                    "csv"
+                } else {
+                    return Vec::new();
+                };
+                let base = emuera_core::ci_join(&self.game.game_dir, dir);
+                let path = emuera_core::ci_join(&base, &file.replace('\\', "/"));
+                std::fs::read(path)
+                    .map(|bytes| emuera_core::decode_era_bytes(&bytes, lang)
+                        .lines().map(str::to_owned).collect())
+                    .unwrap_or_default()
+            });
+            if pos.line_no > 0
+                && let Some(raw) = lines.get(pos.line_no as usize - 1)
+                && !raw.is_empty()
+            {
+                let raw = raw.clone();
+                self.console.set_use_user_style(false);
+                self.console.print_single_line(&raw);
+            }
+        }
     }
 
     pub fn set_llm_ready(&mut self, ready: bool) {

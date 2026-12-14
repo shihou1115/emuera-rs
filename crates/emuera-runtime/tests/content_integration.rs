@@ -605,7 +605,8 @@ RETURNF 1
             _ => None,
         })
         .flatten()
-        .collect();
+        .skip(1) // the "Now Loading..." load label line
+        .collect::<Vec<_>>();
     let DisplayPart::Image(img1) = &lines[0].buttons[0].parts[0] else {
         panic!("expected resolved image from PRINT_IMG in #FUNCTION");
     };

@@ -271,3 +271,24 @@ fn column_options_keyword_and_values() {
         }
     });
 }
+
+#[test]
+fn survey_native_limit_replace_and_maxarray_edges() {
+    // Emuera Compatibility Survey 1.3.0 (Native 1824+v24): AUTO_V2_EXPR_010_LIMIT,
+    // AUTO_V2_EXPR_027_REPLACE, CMDMAXARREMPTY / CMDMAXARRREVERSE.
+    run(|ctx| {
+        let flag = ctx.vars.as_mut().unwrap().int_1d_mut(emuera_data::VariableCode::FLAG);
+        flag[..3].copy_from_slice(&[5, 2, 8]);
+        ints(ctx, &[
+            ("LIMIT(6, 8, 4)", 8),
+            ("LIMIT(9, 8, 4)", 4),
+            ("LIMIT(3, 4, 8)", 4),
+            ("MAXARRAY(FLAG, 1, 1)", 2),
+            ("MAXARRAY(FLAG, 2, 1)", 8),
+            ("MINARRAY(FLAG, 1, 1)", 2),
+        ]);
+        string(ctx, r#"REPLACE("aba", "(a)", "$1X")"#, "aXbaX");
+        string(ctx, r#"REPLACE("aba", "(a)", "[$&]")"#, "[a]b[a]");
+        string(ctx, r#"REPLACE("aba", "a", "$$x$z")"#, "$x$zb$x$z");
+    });
+}

@@ -1673,9 +1673,8 @@ pub fn max_min_array(
     is_max: bool,
     ctx: &mut EvalContext<'_>,
 ) -> Result<i64, EmueraError> {
-    if start >= end {
-        return Ok(0);
-    }
+    // C# VariableEvaluator.GetMaxArray(Chara) seeds with element `start` even when the range
+    // is empty or reversed.
     let mut first_idx = fixed_prefix.to_vec();
     first_idx.push(start);
     let mut best = get_var_int_at(var, &first_idx, ctx)?;
@@ -1698,9 +1697,8 @@ pub fn max_min_carray(
     is_max: bool,
     ctx: &mut EvalContext<'_>,
 ) -> Result<i64, EmueraError> {
-    if start >= end {
-        return Ok(0);
-    }
+    // C# VariableEvaluator.GetMaxArray(Chara) seeds with element `start` even when the range
+    // is empty or reversed.
     let mut first_idx = vec![start];
     first_idx.extend_from_slice(elem_indices);
     let mut best = get_var_int_at(var, &first_idx, ctx)?;
