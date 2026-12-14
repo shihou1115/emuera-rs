@@ -189,6 +189,16 @@ impl Operand {
 
     pub(crate) fn write_consecutive(&self, env: &mut ExecEnv<'_>, values: Vec<Value>) -> Result<(), EmueraError> {
         let start = self.indices.last().copied().unwrap_or(0);
+        // C# VariableTerm.SetValue(array): the start element is checked first (normal
+        // out-of-range error), then an overflowing tail is rejected as a whole.
+        let len = self.row_len(env)?;
+        let Some(first) = usize::try_from(start).ok().filter(|s| *s < len) else {
+            self.read(env)?;
+            return self.write_row(env, start, values);
+        };
+        if first + values.len() > len {
+            return Err(EmueraError::code(format!("配列変数{}の要素数を超えて代入しようとしました", self.var.name())));
+        }
         self.write_row(env, start, values)
     }
 

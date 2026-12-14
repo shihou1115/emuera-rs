@@ -1128,3 +1128,53 @@ RETURN
         "CSVBASE関数の2番目の変数が数値ではありません",
     ]);
 }
+
+#[test]
+fn operator_and_assignment_errors_use_csharp_wording() {
+    // C# OperatorMethod.Reduce*Term and SP_SET_ArgumentBuilder (Survey OPISOLATED263/264/265,
+    // OPDEC_20261115, ASSIGN_ALIAS281_WARNING).
+    let mut h = Harness::new();
+    h.load_sources(&[("P.ERB", "
+@OPA
+#DIM CONST ZZK = 1
+#DIM ZZV, 2
+A = 1 + \"a\"
+A = \"a\" * \"b\"
+A = !\"a\"
+A = \"a\" ? 1 # 2
+A = ++1
+A = ++ZZK
+A = LOCALS++
+--A,1
+++ZZK
+ZZK = 1
+A =
+A = 1, , 2
+A = \"a\"
+LOCALS '= 1
+A += 1, 2
+LOCALS -= \"a\"
+ZZV:0 == 7
+RETURN
+")], reduce_all());
+    let messages: Vec<_> = h.diag.drain().into_iter().map(|w| w.message).collect();
+    assert_eq!(messages, [
+        "数値型と文字列型の演算に二項演算子'+'は適用できません",
+        "文字列型と文字列型の演算に二項演算子'*'は適用できません",
+        "文字列型に単項演算子'!'は適用できません",
+        "三項演算子の使用法が不正です",
+        "変数以外をインクリメントすることはできません",
+        "変更できない変数をインクリメントすることはできません",
+        "文字列型に後置単項演算子'++'は適用できません",
+        "代入文の左辺に余分な','があります",
+        "代入文の左辺に変更できない変数を指定することはできません",
+        "代入文の左辺に変更できない変数を指定することはできません",
+        "代入文の右辺の読み取りに失敗しました",
+        "代入式の右辺の値は省略できません",
+        "数値型変数に文字列は代入できません",
+        "文字列変数に数値型は代入できません",
+        "複合代入演算では右辺に複数の値を含めることはできません",
+        "代入式に使用できない演算子が使われました",
+        "代入演算子に\"==\"が使われています",
+    ]);
+}

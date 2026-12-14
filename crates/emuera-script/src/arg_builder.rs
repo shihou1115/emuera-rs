@@ -75,8 +75,35 @@ fn fold_var_indices(var: &mut VariableRef, ctx: &mut EvalContext<'_>) -> Result<
 fn expect_var(expr: Expr, what: &str) -> Result<VariableRef, EmueraError> {
     match expr {
         Expr::Var(v) => Ok(*v),
+        _ if what == ASSIGN_DEST => Err(EmueraError::code("代入文の左辺に変数以外を指定することはできません")),
         _ => Err(EmueraError::code(format!("{what}は変数でなければなりません"))),
     }
+}
+
+const ASSIGN_DEST: &str = "代入文の左辺";
+
+/// C# SP_SET_ArgumentBuilder right-hand side: an argument list whose first value must exist and
+/// whose later values cannot be omitted.
+fn parse_assignment_src(wc: &mut WordCollection, ctx: &mut EvalContext<'_>) -> Result<Vec<Expr>, EmueraError> {
+    let src = parse_and_fold_args(wc, ArgsEndWith::EoL, true, ctx)?;
+    if src.first().is_none_or(Option::is_none) {
+        return Err(EmueraError::code("代入文の右辺の読み取りに失敗しました"));
+    }
+    src.into_iter()
+        .map(|e| e.ok_or_else(|| EmueraError::code("代入式の右辺の値は省略できません")))
+        .collect()
+}
+
+/// C# SP_SET_ArgumentBuilder: the destination is read as an argument list.
+fn parse_assignment_dest(wc: &mut WordCollection, pctx: &mut ParseContext<'_>) -> Result<Expr, EmueraError> {
+    let mut dest = parse_arguments(wc, ArgsEndWith::EoL, false, pctx)?;
+    if dest.first().is_none_or(Option::is_none) {
+        return Err(EmueraError::code("代入文の左辺の読み取りに失敗しました"));
+    }
+    if dest.len() != 1 {
+        return Err(EmueraError::code("代入文の左辺に余分な','があります"));
+    }
+    Ok(dest.pop().flatten().expect("checked above"))
 }
 
 fn expect_writable_var(
@@ -89,6 +116,11 @@ fn expect_writable_var(
     let mut var = expect_var(expr, what)?;
     // C# getChangeableVariable は IsConst (__UNCHANGEABLE__) しか見ない。
     // __CALC__ だが __UNCHANGEABLE__ でない WINDOW_TITLE は代入可能 (VariableCode.cs: 「変更可能」)。
+    if what == ASSIGN_DEST
+        && (var.is_const || (var.is_calc && var.var_code() != Some(emuera_data::VariableCode::WINDOW_TITLE)))
+    {
+        return Err(EmueraError::code("代入文の左辺に変更できない変数を指定することはできません"));
+    }
     if var.is_calc && var.var_code() != Some(emuera_data::VariableCode::WINDOW_TITLE) {
         return Err(EmueraError::code(format!(
             "疑似変数{}は変更できません",
@@ -2059,19 +2091,9 @@ fn build_set_arg(
                 allow_private_vars: ctx.private_var_defs,
                 position: pos,
             };
-            parse_expression(&mut wc, TermEndWith::EOL, &mut pctx)?
-                .ok_or_else(|| EmueraError::code("インクリメント・デクリメント対象の変数がありません"))?
+            parse_assignment_dest(&mut wc, &mut pctx)?
         };
-        if !wc.eol() {
-            return Err(EmueraError::code("式が異常です"));
-        }
-        let lhs = expect_writable_var(
-            lhs_expr,
-            false,
-            Some(ValueType::Int),
-            "インクリメント・デクリメント対象変数",
-            ctx,
-        )?;
+        let lhs = expect_writable_var(lhs_expr, false, Some(ValueType::Int), "代入文の左辺", ctx)?;
         return Ok(InstructionArg::Set(Box::new(SetArg {
             lhs,
             op,
@@ -2110,7 +2132,7 @@ fn build_set_arg(
     let mut op = LexicalAnalyzer::read_assignment_operator(&mut st)?;
     if op == OperatorCode::Equal {
         ctx.diag.warn(
-            "代入文で比較演算子\"==\"が使われています(\"=\"として扱います)",
+            "代入演算子に\"==\"が使われています",
             pos.clone(),
             WarningLevel::Info,
         );
@@ -2126,12 +2148,8 @@ fn build_set_arg(
             allow_private_vars: ctx.private_var_defs,
             position: pos.clone(),
         };
-        parse_expression(&mut lhs_wc, TermEndWith::EOL, &mut pctx)?
-            .ok_or_else(|| EmueraError::code("左辺の式が不正です"))?
+        parse_assignment_dest(&mut lhs_wc, &mut pctx)?
     };
-    if !lhs_wc.eol() {
-        return Err(EmueraError::code("左辺が単一の変数ではありません"));
-    }
     let lhs = expect_writable_var(lhs_expr, true, None, "代入文の左辺", ctx)?;
 
     if op == OperatorCode::Assignment && lhs.value_type == ValueType::Str && !ctx.config.system_ignore_string_set {
@@ -2172,10 +2190,7 @@ fn build_set_arg(
 
     if op == OperatorCode::AssignmentStr {
         if lhs.value_type != ValueType::Str {
-            return Err(EmueraError::code(format!(
-                "整数型変数{}に'=演算子は使用できません",
-                lhs.name()
-            )));
+            return Err(EmueraError::code("整数型の代入に演算子'=は使用できません"));
         }
         let mut rhs_wc = LexicalAnalyzer::analyse(
             &mut st,
@@ -2185,19 +2200,11 @@ fn build_set_arg(
             ctx.idents,
             Some((ctx.diag, pos.as_ref())),
         )?;
-        let raw_rhs = parse_and_fold_args(&mut rhs_wc, ArgsEndWith::EoL, false, ctx)?;
-        if raw_rhs.is_empty() {
-            return Err(EmueraError::code("代入文の右辺がありません"));
-        }
+        let raw_rhs = parse_assignment_src(&mut rhs_wc, ctx)?;
         let mut rhs = Vec::with_capacity(raw_rhs.len());
-        for (i, opt) in raw_rhs.into_iter().enumerate() {
-            let e = opt.unwrap();
+        for e in raw_rhs {
             if e.value_type() != ValueType::Str {
-                return Err(EmueraError::code(format!(
-                    "文字列変数{}への代入の第{}値が文字列式ではありません",
-                    lhs.name(),
-                    i + 1
-                )));
+                return Err(EmueraError::code("文字列変数に数値型は代入できません"));
             }
             rhs.push(e);
         }
@@ -2250,19 +2257,15 @@ fn build_set_arg(
             ctx.idents,
             Some((ctx.diag, pos.as_ref())),
         )?;
-        let raw_rhs = parse_and_fold_args(&mut rhs_wc, ArgsEndWith::EoL, false, ctx)?;
-        if raw_rhs.is_empty() {
-            return Err(EmueraError::code("代入文の右辺がありません"));
-        }
+        let raw_rhs = parse_assignment_src(&mut rhs_wc, ctx)?;
         let mut rhs = Vec::with_capacity(raw_rhs.len());
-        for (i, opt) in raw_rhs.into_iter().enumerate() {
-            let e = opt.unwrap();
+        for e in raw_rhs {
             if e.value_type() != lhs.value_type {
-                return Err(EmueraError::code(format!(
-                    "変数{}への代入の第{}値の型が一致しません",
-                    lhs.name(),
-                    i + 1
-                )));
+                return Err(EmueraError::code(if lhs.value_type == ValueType::Int {
+                    "数値型変数に文字列は代入できません"
+                } else {
+                    "文字列変数に数値型は代入できません"
+                }));
             }
             rhs.push(e);
         }
@@ -2290,11 +2293,7 @@ fn build_set_arg(
 
     // Compound assignment (`+=`, `-=`, etc.)
     if lhs.value_type == ValueType::Str && !matches!(op, OperatorCode::Plus | OperatorCode::Mult) {
-        return Err(EmueraError::code(format!(
-            "文字列変数{}に演算子\"{}\"は使用できません",
-            lhs.name(),
-            op.as_str()
-        )));
+        return Err(EmueraError::code("代入式に使用できない演算子が使われました"));
     }
     if lhs.is_no_arg && (lhs.dimensions > 1 || lhs.is_chara) {
         return Err(EmueraError::code(format!(
@@ -2310,31 +2309,25 @@ fn build_set_arg(
         ctx.idents,
         Some((ctx.diag, pos.as_ref())),
     )?;
-    let expr = {
-        let mut pctx = ParseContext {
-            config: ctx.config,
-            constant: ctx.constant,
-            idents: ctx.idents,
-            diag: ctx.diag,
-            allow_private_vars: ctx.private_var_defs,
-            position: pos,
-        };
-        parse_expression(&mut rhs_wc, TermEndWith::EOL, &mut pctx)?
-            .ok_or_else(|| EmueraError::code("代入文の右辺がありません"))?
-    };
-    if !rhs_wc.eol() {
-        return Err(EmueraError::code("代入文の右辺に余分な引数があります"));
+    let mut srcs = parse_assignment_src(&mut rhs_wc, ctx)?;
+    if srcs.len() != 1 {
+        return Err(EmueraError::code(if lhs.value_type == ValueType::Int {
+            "複合代入演算では右辺に複数の値を含めることはできません"
+        } else {
+            "代入文の右辺に余分な','があります"
+        }));
     }
-    let expected_rhs_type = if lhs.value_type == ValueType::Str && op == OperatorCode::Mult {
-        ValueType::Int
-    } else {
-        lhs.value_type
+    let expr = srcs.pop().expect("one source");
+    if lhs.value_type == ValueType::Int && expr.value_type() != ValueType::Int {
+        return Err(EmueraError::code("数値型変数に文字列は代入できません"));
+    }
+    let valid = match (lhs.value_type, op) {
+        (ValueType::Str, OperatorCode::Mult) => expr.value_type() == ValueType::Int,
+        (ValueType::Str, _) => expr.value_type() == ValueType::Str,
+        _ => true,
     };
-    if expr.value_type() != expected_rhs_type {
-        return Err(EmueraError::code(format!(
-            "変数{}への複合代入の型が一致しません",
-            lhs.name()
-        )));
+    if !valid {
+        return Err(crate::parser::binary_type_error(op, lhs.value_type, expr.value_type()));
     }
     let rhs_folded = restructure(expr, ctx)?;
     Ok(InstructionArg::Set(Box::new(SetArg {

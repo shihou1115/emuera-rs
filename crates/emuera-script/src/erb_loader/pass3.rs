@@ -206,8 +206,11 @@ fn check_label_args(
                 WarningLevel::Warn,
             );
         }
+        // C# LogicalLineParser warns (Lv0) about `X == v` assignment lines while parsing, so
+        // such lines are built at load even when arguments are not reduced.
+        let eq_assign = node.code == FunctionCode::Set && node.raw_arg(raw_arg_buf).contains("==");
         let wanted = !(node.code.is_debug() && !opts.debug_mode)
-            && (env.need_reduce || node.code.is_flow_control() || node.code.is_force_set_arg());
+            && (env.need_reduce || eq_assign || node.code.is_flow_control() || node.code.is_force_set_arg());
         if !wanted {
             continue;
         }
