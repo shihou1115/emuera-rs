@@ -66,29 +66,36 @@ fn require_file_arg(name: &str, args: &[Option<Expr>], idx: usize) -> Result<(),
 /// Resolves the SAVETEXT/LOADTEXT target: `textXX.txt` for a number, or a path relative to the game
 /// folder for a string (EM+EE). Paths with `..`, absolute paths and extensions outside
 /// `ValidExtension` (default `txt`) are refused (`None`).
-fn text_file_target(
-    args: &[Option<Expr>],
-    idx: usize,
-    force_savdir: bool,
-    ctx: &mut EvalContext<'_>,
-) -> Result<Option<PathBuf>, EmueraError> {
+enum TextFileKey {
+    Path(String),
+    Index(i64),
+}
+
+/// Evaluates the file argument first, like C# SAVETEXT/LOADTEXT; `None` means an index outside
+/// 0..=int.MaxValue, for which C# returns before reading the flag arguments.
+fn text_file_key(args: &[Option<Expr>], idx: usize, ctx: &mut EvalContext<'_>) -> Result<Option<TextFileKey>, EmueraError> {
     let expr = args[idx].as_ref().unwrap();
     if expr.value_type() == ValueType::Str {
-        let rel = eval_str(expr, ctx)?;
-        let ext = std::path::Path::new(&rel)
-            .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        if !ctx.config.valid_extensions().contains(&ext) {
-            return Ok(None);
-        }
-        return Ok(crate::methods::reflect::game_relative_path(ctx, &rel));
+        return Ok(Some(TextFileKey::Path(eval_str(expr, ctx)?)));
     }
     let no = eval_int(expr, ctx)?;
-    if !(0..=i64::from(i32::MAX)).contains(&no) {
-        return Ok(None);
+    Ok((0..=i64::from(i32::MAX)).contains(&no).then_some(TextFileKey::Index(no)))
+}
+
+fn text_file_target(key: TextFileKey, force_savdir: bool, ctx: &mut EvalContext<'_>) -> Result<Option<PathBuf>, EmueraError> {
+    match key {
+        TextFileKey::Path(rel) => {
+            let ext = std::path::Path::new(&rel)
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if !ctx.config.valid_extensions().contains(&ext) {
+                return Ok(None);
+            }
+            Ok(crate::methods::reflect::game_relative_path(ctx, &rel))
+        }
+        TextFileKey::Index(no) => resolve_text_file_path(no, force_savdir, ctx).map(Some),
     }
-    resolve_text_file_path(no, force_savdir, ctx).map(Some)
 }
 
 pub fn eval(
@@ -161,9 +168,12 @@ pub fn eval(
         }
         BuiltinMethodId::SaveText => {
             let text = eval_str(args[0].as_ref().unwrap(), ctx)?;
+            let Some(key) = text_file_key(args, 1, ctx)? else {
+                return Ok(Value::Int(0));
+            };
             let force_savdir = opt_int(args, 2, ctx)?.unwrap_or(0) != 0;
             let force_utf8 = opt_int(args, 3, ctx)?.unwrap_or(0) != 0;
-            let Some(path) = text_file_target(args, 1, force_savdir, ctx)? else {
+            let Some(path) = text_file_target(key, force_savdir, ctx)? else {
                 return Ok(Value::Int(0));
             };
             if let Some(parent) = path.parent() {
@@ -182,9 +192,12 @@ pub fn eval(
             }
         }
         BuiltinMethodId::LoadText => {
+            let Some(key) = text_file_key(args, 0, ctx)? else {
+                return Ok(Value::Str(String::new()));
+            };
             let force_savdir = opt_int(args, 1, ctx)?.unwrap_or(0) != 0;
             let force_utf8 = opt_int(args, 2, ctx)?.unwrap_or(0) != 0;
-            let Some(path) = text_file_target(args, 0, force_savdir, ctx)? else {
+            let Some(path) = text_file_target(key, force_savdir, ctx)? else {
                 return Ok(Value::Str(String::new()));
             };
             if !path.is_file() {

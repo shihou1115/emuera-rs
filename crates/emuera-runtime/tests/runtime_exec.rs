@@ -2945,3 +2945,17 @@ fn getbit_negative_literal_is_checked_after_the_first_argument() {
     let err = process.run(1_000_000).expect_err("GETBIT -1");
     assert!(err.to_string().contains("GETBIT関数の第２引数(-1)が範囲(０～６３)を超えています"), "{err}");
 }
+
+#[test]
+fn savetext_and_loadtext_read_the_file_index_before_flags() {
+    // C# SAVETEXT/LOADTEXT evaluate the index first and return before reading the flags when it
+    // is out of range (Survey TEXTFILEINVOKE).
+    let script = "\n@SYSTEM_TITLE\n\
+A = 0\nB = SAVETEXT(\"x\", -1, 1 / A)\nPRINTFORML S{B}\n\
+RESULTS '= LOADTEXT(-1, 1 / A)\nPRINTFORML L[%RESULTS%]\n\
+QUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("S0") && lines.contains("L[]"), "{lines}");
+}
