@@ -298,6 +298,22 @@ pub(super) fn catch_target(program: &Program, label: LabelId, open: usize, node:
 }
 
 /// A missing call/goto target under `TRY*`: skip (or enter the `CATCH` block for `TRYC*`).
+/// Whether a GOTO label argument is constant (C# `Argument.IsConst` after restructuring).
+fn is_constant_label(expr: &emuera_script::Expr) -> bool {
+    use emuera_script::{Expr, StrFormPart};
+    let literal = |e: &Expr| matches!(e, Expr::Int(_) | Expr::Str(_));
+    match expr {
+        Expr::Str(_) => true,
+        Expr::StrForm(sf) => sf.parts.iter().all(|part| match part {
+            StrFormPart::IntExpr { expr, width, .. } | StrFormPart::StrExpr { expr, width, .. } => {
+                literal(expr) && width.as_deref().is_none_or(literal)
+            }
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
 pub(super) fn try_failed(
     env: &mut ExecEnv<'_>,
     line_id: LineId,
@@ -542,6 +558,12 @@ pub(super) fn exec_goto(
             return Err(EmueraError::code(format!(
                 "指定されたラベル名\"${lname}\"は現在の関数内に存在しません"
             )));
+        }
+        // C# GOTO_Instruction: a constant label (folded at load) with no target just returns,
+        // so the next line runs; only a computed label falls back to JumpToEndCatch.
+        let folded = env.with_eval_ctx(Some(pos), |ctx| emuera_script::restructure(name_expr.clone(), ctx))?;
+        if is_constant_label(&folded) {
+            return shift(env);
         }
         return try_failed(env, line_id, node);
     };

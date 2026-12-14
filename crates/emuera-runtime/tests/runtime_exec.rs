@@ -2458,6 +2458,8 @@ fn string_assignment_keeps_leading_fullwidth_space() {
 
 #[test]
 fn tryc_goto_form_and_tryc_call_reach_catch_when_missing() {
+    // C# GOTO_Instruction: a constant missing label (folded at load, also through TOSTR)
+    // falls through to the next line; TRYCCALL still reaches CATCH.
     let (_root, _saves, mut process) = fixture(
         r#"
 @SYSTEM_TITLE
@@ -2473,9 +2475,9 @@ $TARGET_OK
 FLAG:0 = 1
 
 TRYCGOTO NO_SUCH_LBL
-    THROW unexpected fallthrough 1
+FLAG:1 = 1
 CATCH
-    FLAG:1 = 1
+    THROW unexpected catch 1
 ENDCATCH
 
 TRYCGOTOFORM %"FORM_OK"%
@@ -2486,9 +2488,9 @@ $FORM_OK
 FLAG:2 = 1
 
 TRYCGOTOFORM %"NO_SUCH_" + TOSTR(1)%
-    THROW unexpected fallthrough 3
+FLAG:3 = 1
 CATCH
-    FLAG:3 = 1
+    THROW unexpected catch 3
 ENDCATCH
 
 TRYCCALL MISSING_SUB
@@ -3272,4 +3274,16 @@ fn bar_count_wraps_like_the_unchecked_csharp_product() {
     assert!(lines.contains("[...]|"), "{lines}");
     assert!(lines.contains("[**..]|"), "{lines}");
     assert!(!lines.contains("[***]"), "{lines}");
+}
+
+#[test]
+fn trycgoto_to_a_missing_constant_label_runs_the_next_line() {
+    // C# GOTO_Instruction returns when a constant label was not found at load, and only a
+    // computed label jumps to CATCH (Survey TRYCGOTOFORM01/02).
+    let script = "\n@SYSTEM_TITLE\nLOCALS = MISS\nTRYCGOTOFORM MISSING{1}\nPRINTL NEXT1\nCATCH\nPRINTL CATCH1\nENDCATCH\nTRYCGOTOFORM %LOCALS%\nPRINTL NEXT2\nCATCH\nPRINTL CATCH2\nENDCATCH\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("NEXT1") && !lines.contains("CATCH1"), "{lines}");
+    assert!(lines.contains("CATCH2") && !lines.contains("NEXT2"), "{lines}");
 }
