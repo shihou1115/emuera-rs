@@ -552,6 +552,13 @@ fn string_html_and_private_mod_string_methods() {
     let err = env.eval("(-9223372036854775807 - 1) / -1").unwrap_err();
     assert!(err.to_string().contains("オーバーフロー"), "{err}");
     assert!(env.eval("(-9223372036854775807 - 1) % -1").is_err());
+    // C# wording: StrCount/Replace append the .NET detail (Replace uses a fullwidth digit),
+    // and CheckElement names the token kind with a fullwidth argument number.
+    let mut msg = |src: &str| env.eval(src).unwrap_err().to_string();
+    assert!(msg("STRCOUNT(\"a\", \"[\")").contains("第2引数が正規表現として不正です：解析中 \"[\" - 未終了の [] セットです。"));
+    assert!(msg("REPLACE(\"a\", \"[\", \"b\")").contains("第２引数が正規表現として不正です："));
+    assert!(msg("FLAG:(-1)").contains("配列変数FLAGの第１引数(-1)は配列の範囲外です"));
+    assert!(msg("GETCONFIG(\"\")").contains("GETCONFIG関数に空文字列が渡されました"));
 
     assert_eq!(env.eval_str("ESCAPE(\"a+b?\")"), "a\\+b\\?");
     assert_eq!(env.eval_int("ENCODETOUNI(\"あいう\", 1)"), 0x3044);

@@ -257,8 +257,11 @@ pub(super) fn resolve_ref_core(
 
 pub(super) fn chk(v: i64, len: usize, name: &str, arg_no: usize) -> Result<usize, EmueraError> {
     if v < 0 || (v as usize) >= len {
-        return Err(EmueraError::code(format!(
-            "配列変数{name}の第{arg_no}引数({v})は配列の範囲外です"
+        return Err(EmueraError::code(emuera_script::var_eval::out_of_range_message(
+            emuera_script::var_eval::ArrayKind::Plain,
+            name,
+            arg_no,
+            v,
         )));
     }
     Ok(v as usize)

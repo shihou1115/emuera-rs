@@ -304,7 +304,10 @@ pub fn eval(
                 }
                 ValueType::Str => {
                     let pattern = eval_str_arg(args, 1, ctx)?;
-                    let re = regex_util::compile(&pattern, "")?;
+                    // C# FindElementMethod drops the .NET detail.
+                    let re = regex_util::compile_with(&pattern, |_, _| {
+                        "第2引数が正規表現として不正です".to_owned()
+                    })?;
                     var_eval::find_element_regex(
                         v, &prefix, &re, start, end, is_exact, is_last, ctx,
                     )?

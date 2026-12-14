@@ -178,7 +178,9 @@ pub fn eval(
         BuiltinMethodId::StrCount => {
             let target = eval_str_arg(args, 0, ctx)?;
             let pattern = eval_str_arg(args, 1, ctx)?;
-            let re = regex_util::compile(&pattern, "")?;
+            let re = regex_util::compile_with(&pattern, |detail, _| {
+                format!("第2引数が正規表現として不正です：{detail}")
+            })?;
             let mut count = 0i64;
             for m in re.find_iter(&target) {
                 m.map_err(|e| regex_util::runtime_err("", e))?;
@@ -225,7 +227,10 @@ pub fn eval(
                 let replacement = eval_str_arg(args, 2, ctx)?;
                 return Ok(Value::Str(if pattern.is_empty() { target } else { target.replace(&pattern, &replacement) }));
             }
-            let re = regex_util::compile(&pattern, "")?;
+            // C# ReplaceMethod uses a fullwidth "２".
+            let re = regex_util::compile_with(&pattern, |detail, _| {
+                format!("第２引数が正規表現として不正です：{detail}")
+            })?;
             if mode == 1 {
                 let not_array = || EmueraError::code("REPLACE関数: 第3引数は文字列型1次元配列変数ではありません".to_owned());
                 let Some(Some(Expr::Var(v))) = args.get(2) else { return Err(not_array()) };

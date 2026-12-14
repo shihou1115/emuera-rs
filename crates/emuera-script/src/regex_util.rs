@@ -23,13 +23,33 @@ thread_local! {
 
 /// パターンをコンパイルする (キャッシュ付き)。失敗時は `{prefix}正規表現が不正です: …` のコードエラー。
 pub fn compile(pattern: &str, prefix: &str) -> Result<Rc<Regex>, EmueraError> {
+    compile_with(pattern, |_, e| format!("{prefix}正規表現が不正です: {e}"))
+}
+
+/// .NET `ArgumentException.Message` for a bad pattern, as Native Emuera shows it after
+/// `第2引数が正規表現として不正です：`. Only the unterminated-set wording is confirmed by the
+/// Compatibility Survey; other errors fall back to the fancy-regex text.
+pub fn dotnet_parse_message(pattern: &str, e: &fancy_regex::Error) -> String {
+    use fancy_regex::{Error, ParseError};
+    match e {
+        Error::ParseError(_, ParseError::InvalidClass) => {
+            format!("解析中 \"{pattern}\" - 未終了の [] セットです。")
+        }
+        _ => e.to_string(),
+    }
+}
+
+/// [`compile`] with a caller-built message: `message(dotnet_detail, error)`.
+pub fn compile_with(
+    pattern: &str,
+    message: impl FnOnce(String, &fancy_regex::Error) -> String,
+) -> Result<Rc<Regex>, EmueraError> {
     if let Some(re) = CACHE.with(|c| c.borrow().get(pattern).cloned()) {
         return Ok(re);
     }
-    let re = Rc::new(
-        Regex::new(pattern)
-            .map_err(|e| EmueraError::code(format!("{prefix}正規表現が不正です: {e}")))?,
-    );
+    let re = Rc::new(Regex::new(pattern).map_err(|e| {
+        EmueraError::code(message(dotnet_parse_message(pattern, &e), &e))
+    })?);
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() >= CACHE_CAPACITY {
