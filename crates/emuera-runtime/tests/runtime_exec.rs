@@ -2741,3 +2741,31 @@ fn console_history_matches_native_load_label_warnings_and_outputlog_notice() {
         ]
     );
 }
+
+#[test]
+fn array_shift_remove_sort_follow_csharp_order_and_bounds() {
+    // C# Process.ScriptProc / VariableEvaluator (Survey ARRAYSHIFTEFFECT181_*, ARRAYREMOVE278_*,
+    // ARRAYSORT_BOUNDARY_20261114_*): ARRAYSHIFT evaluates the fill value last and skips it
+    // when shift or count is 0; start >= length is an error.
+    let (_root, _saves, mut process) = fixture(
+        "\n@SYSTEM_TITLE\nZZ:0 = 1\nZZ:1 = 2\nZZ:2 = 3\nARRAYSHIFT ZZ, 0, FILL()\nARRAYSHIFT ZZ, 1, FILL(), 0, 0\nFLAG:0 = TRACE\nARRAYSHIFT ZZ, 1, FILL(), 1\nFLAG:1 = TRACE\nFLAG:2 = ZZ:1\nFLAG:3 = ZZ:2\nQUIT\n@FILL\n#FUNCTION\nTRACE += 1\nRETURNF 9\n",
+        "#DIM ZZ, 3\n#DIM TRACE\n",
+        true,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 4), [0, 1, 9, 2]);
+
+    for (body, message) in [
+        ("ARRAYREMOVE ZZ, 3, 1", "命令ARRAYREMOVEの第２引数(3)が配列ZZの範囲を超えています"),
+        ("ARRAYREMOVE ZZ, -1, 1", "ARRAYREMOVEの第２引数が負の値(-1)です"),
+        ("ARRAYREMOVE ZZ, 1, -1", "ARRAYREMOVEの第３引数が負の値(1)です"),
+        ("ARRAYSORT ZZ, FORWARD, 3", "命令ARRAYSORTの第３引数(3)が配列ZZの範囲を超えています"),
+        ("ARRAYSORT ZZ, FORWARD, 1, 3", "命令ARRAYSORTの第３引数(1)と第4変数(3)の和が配列ZZの範囲を超えています"),
+        ("ARRAYSHIFT ZZ, 1, 0, 3", "命令ARRAYSHIFTの第４引数(3)が配列ZZの範囲を超えています"),
+    ] {
+        let (_root, _saves, mut process) =
+            fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n"), "#DIM ZZ, 3\n", true);
+        let err = process.run(1_000_000).unwrap_err();
+        assert!(err.to_string().contains(message), "{body}: {err}");
+    }
+}

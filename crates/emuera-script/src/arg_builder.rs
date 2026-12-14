@@ -440,6 +440,27 @@ fn opt_str_at(
     }
 }
 
+/// C# `checkArgumentType` arity rule for builders without `argAny`: extra arguments are a
+/// level-1 warning and are ignored (never evaluated); too few is an error.
+fn check_arg_count(
+    args: &mut Vec<Option<Expr>>,
+    min: usize,
+    max: usize,
+    name: &str,
+    ctx: &mut EvalContext<'_>,
+) -> Result<(), EmueraError> {
+    check_len_range(args, min, usize::MAX, name)?;
+    if args.len() > max {
+        ctx.diag.warn(
+            format!("{name}命令:引数が多すぎます"),
+            ctx.position.map(PositionRef::to_owned),
+            WarningLevel::Warn,
+        );
+        args.truncate(max);
+    }
+    Ok(())
+}
+
 fn check_len_range(args: &[Option<Expr>], min: usize, max: usize, name: &str) -> Result<(), EmueraError> {
     if args.len() < min {
         return Err(EmueraError::code(format!("{name}の引数が不足しています")));
@@ -605,8 +626,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpForNext => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
-            check_len_range(&args, 3, 4, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            check_arg_count(&mut args, 3, 4, fn_name, ctx)?;
             let raw_var = {
                 // Re-parse without folding Var itself out; parse_arguments folded ints inside Var indices already if we avoided folding Expr::Var.
                 // Note: parse_and_fold_args intentionally preserves `Expr::Var` unless we didn't want folding; look above: `Some(Expr::Var(mut v))` kept `Expr::Var`!
@@ -641,8 +662,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpPrintButton => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 2, 2, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 2, 2, fn_name, ctx)?;
             let text = require_str_at(&args, 0, fn_name)?;
             let val = require_arg_at(&args, 1, fn_name)?;
             Ok(InstructionArg::PrintButton(Box::new(PrintButtonArg { text, val })))
@@ -741,8 +762,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpBar => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 3, 3, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 3, 3, fn_name, ctx)?;
             Ok(InstructionArg::Bar(Box::new(BarArg {
                 val: require_int_at(&args, 0, fn_name)?,
                 max: require_int_at(&args, 1, fn_name)?,
@@ -751,8 +772,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpSwap => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 2, 2, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 2, 2, fn_name, ctx)?;
             let lhs = expect_writable_var(require_arg_at(&args, 0, fn_name)?, false, None, "SWAPの第1引数", ctx)?;
             let rhs = expect_writable_var(
                 require_arg_at(&args, 1, fn_name)?,
@@ -768,11 +789,11 @@ pub fn build_instruction_arg(
                 return Ok(InstructionArg::OptionalVar(None));
             }
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
             if args.is_empty() {
                 return Ok(InstructionArg::OptionalVar(None));
             }
-            check_len_range(&args, 0, 1, fn_name)?;
+            check_arg_count(&mut args, 0, 1, fn_name, ctx)?;
             let var = expect_writable_var(
                 require_arg_at(&args, 0, fn_name)?,
                 false,
@@ -798,8 +819,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpVarSet => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
-            check_len_range(&args, 1, 4, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            check_arg_count(&mut args, 1, 4, fn_name, ctx)?;
             let var = expect_writable_var(require_arg_at(&args, 0, fn_name)?, true, None, fn_name, ctx)?;
             let is_no_arg_term = var.is_no_arg && (var.dimensions > 1 || var.is_chara);
             let val = match args.get(1).and_then(|a| a.as_ref()) {
@@ -821,8 +842,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpCVarSet => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
-            check_len_range(&args, 1, 5, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            check_arg_count(&mut args, 1, 5, fn_name, ctx)?;
             let var = expect_writable_var(require_arg_at(&args, 0, fn_name)?, true, None, fn_name, ctx)?;
             if !var.is_chara {
                 return Err(EmueraError::code(format!(
@@ -879,11 +900,14 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpArrayShift => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
-            check_len_range(&args, 3, 5, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            check_arg_count(&mut args, 3, 5, fn_name, ctx)?;
             let var = expect_writable_var(require_arg_at(&args, 0, fn_name)?, true, None, fn_name, ctx)?;
-            if var.dimensions == 0 {
-                return Err(EmueraError::code("ARRAYSHIFTの第1引数が配列ではありません"));
+            // C# SP_SHIFT_ARRAY_ArgumentBuilder: IsArray1D (array-type chara vars included).
+            if var.dimensions != 1 {
+                return Err(EmueraError::code(format!(
+                    "{fn_name}命令:第１引数に１次元配列もしくは配列型キャラクタ変数以外を指定することはできません"
+                )));
             }
             let shift = require_int_at(&args, 1, fn_name)?;
             let fill = require_arg_at(&args, 2, fn_name)?;
@@ -902,12 +926,11 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpArrayRemove => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 3, 3, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 3, 3, fn_name, ctx)?;
+            // C# SP_CONTROL_ARRAY_ArgumentBuilder has no rank check; ARRAYREMOVE rejects
+            // non-1D arrays when executed.
             let var = expect_writable_var(require_arg_at(&args, 0, fn_name)?, true, None, fn_name, ctx)?;
-            if var.dimensions == 0 {
-                return Err(EmueraError::code("ARRAYREMOVEの第1引数が配列ではありません"));
-            }
             let start = require_int_at(&args, 1, fn_name)?;
             let count = require_int_at(&args, 2, fn_name)?;
             Ok(InstructionArg::ArrayRemove(Box::new(ArrayRemoveArg { var, start, count })))
@@ -937,9 +960,17 @@ pub fn build_instruction_arg(
                 parse_expression(&mut wc, TermEndWith::COMMA, &mut pctx)?
                     .ok_or_else(|| EmueraError::code("ARRAYSORTの第1引数がありません"))?
             };
+            // C# SP_SORT_ARRAY_ArgumentBuilder wording.
+            if !matches!(first, Expr::Var(_)) {
+                return Err(EmueraError::code(format!(
+                    "{fn_name}命令:第１引数に変数以外を指定することはできません"
+                )));
+            }
             let var = expect_writable_var(first, true, None, fn_name, ctx)?;
-            if var.dimensions == 0 {
-                return Err(EmueraError::code("ARRAYSORTの第1引数が配列ではありません"));
+            if var.dimensions != 1 {
+                return Err(EmueraError::code(format!(
+                    "{fn_name}命令:第１引数に１次元配列もしくは配列型キャラクタ変数以外を指定することはできません"
+                )));
             }
             let mut order = SortOrder::Ascending;
             let mut start = None;
@@ -1043,8 +1074,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpArrayCopy => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 2, 2, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 2, 2, fn_name, ctx)?;
             Ok(InstructionArg::ArrayCopy(Box::new(ArrayCopyArg {
                 src: require_str_at(&args, 0, fn_name)?,
                 dst: require_str_at(&args, 1, fn_name)?,
@@ -1052,8 +1083,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpSplit => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
-            check_len_range(&args, 3, 4, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            check_arg_count(&mut args, 3, 4, fn_name, ctx)?;
             let src = require_str_at(&args, 0, fn_name)?;
             let sep = require_str_at(&args, 1, fn_name)?;
             let dst = expect_writable_var(
@@ -1082,10 +1113,10 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpHtmlTagSplit => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, true, ctx)?;
             // Emuera's SP_HTMLSPLIT: only the text is required; the pieces go to RESULTS and
             // the count to RESULT when the variables are omitted.
-            check_len_range(&args, 1, 3, fn_name)?;
+            check_arg_count(&mut args, 1, 3, fn_name, ctx)?;
             let src = require_str_at(&args, 0, fn_name)?;
             let dst = match args.get(1).and_then(|a| a.as_ref()) {
                 Some(e) => Some(expect_writable_var(e.clone(), true, Some(ValueType::Str), "HTML_TAGSPLITの出力先変数", ctx)?),
@@ -1471,8 +1502,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpSaveData => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 2, 2, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 2, 2, fn_name, ctx)?;
             Ok(InstructionArg::SaveData(Box::new(SaveDataArg {
                 slot: require_int_at(&args, 0, fn_name)?,
                 desc: require_str_at(&args, 1, fn_name)?,
@@ -1626,8 +1657,8 @@ pub fn build_instruction_arg(
         }
         ArgKind::SpPower => {
             let mut wc = analyse_eol(raw_arg, LexAnalyzeFlag::NONE, ctx, debug_mode)?;
-            let args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
-            check_len_range(&args, 3, 3, fn_name)?;
+            let mut args = parse_and_fold_args(&mut wc, ArgsEndWith::EoL, false, ctx)?;
+            check_arg_count(&mut args, 3, 3, fn_name, ctx)?;
             let dst = expect_writable_var(
                 require_arg_at(&args, 0, fn_name)?,
                 false,

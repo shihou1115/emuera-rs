@@ -579,7 +579,18 @@ fn savenos_and_printcperline_optional_var_argument() {
         assert!(matches!(arg(1), InstructionArg::OptionalVar(Some(_))), "{name}");
         assert!(matches!(arg(2), InstructionArg::OptionalVar(Some(_))), "{name}");
 
-        for bad in ["LOCALS", "1", "LOCAL + 1", "LOCAL, 1", "\"x\""] {
+        // C# SP_GETINT_ArgumentBuilder: an extra argument is only a level-1 warning.
+        let mut h = Harness::new();
+        let src = format!("@SYSTEM_TITLE\n    {name} LOCAL, 1\n    RETURN\n");
+        h.load_sources(&[("EXTRA.ERB", &src)], reduce_all());
+        let diags = h.diag.drain();
+        assert!(
+            diags.iter().any(|w| w.level == WarningLevel::Warn && w.message == format!("{name}命令:引数が多すぎます")),
+            "{name}: {diags:?}"
+        );
+        assert!(diags.iter().all(|w| w.level < WarningLevel::Error), "{name}: {diags:?}");
+
+        for bad in ["LOCALS", "1", "LOCAL + 1", "\"x\""] {
             let mut h = Harness::new();
             let src = format!("@SYSTEM_TITLE\n    {name} {bad}\n    RETURN\n");
             let sources = [ErbSourceFile {

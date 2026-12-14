@@ -308,6 +308,15 @@ pub(crate) fn named_var(env: &mut ExecEnv<'_>, name: &str) -> Result<VariableRef
     })
 }
 
+/// C# `IsArray1D` guard shared by ARRAYSHIFT / ARRAYREMOVE / ARRAYSORT.
+fn require_array_1d(var: &VariableRef, name: &str) -> Result<(), EmueraError> {
+    if var.dimensions == 1 {
+        Ok(())
+    } else {
+        Err(EmueraError::code(format!("{name}は1次元配列および配列型キャラクタ変数のみに対応しています")))
+    }
+}
+
 fn range(start: i64, count: Option<i64>, len: usize) -> Result<std::ops::Range<usize>, EmueraError> {
     let start = usize::try_from(start).ok().filter(|x| *x <= len).ok_or_else(|| EmueraError::code("Array start out of range"))?;
     let count = count.unwrap_or((len - start) as i64);
@@ -549,20 +558,46 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
             })?;
         }
         ArrayShift(ash) => {
+            // C# Process.ScriptProc ARRAYSHIFT: shift, start, count, then the fill value;
+            // shift == 0 or count == 0 return before the remaining arguments are evaluated.
+            require_array_1d(&ash.var, "ARRAYSHIFT")?;
             let dst = Operand::resolve(env, &ash.var)?;
-            let (shift, fill, start, count) = env.with_eval_ctx(pos, |ctx| {
-                Ok::<_, EmueraError>((
-                    eval_int(&ash.shift, ctx)?, eval_expr(&ash.fill, ctx)?,
-                    ash.start.as_ref().map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(0),
-                    ash.count.as_ref().map(|e| eval_int(e, ctx)).transpose()?,
-                ))
-            })?;
-            if shift == 0 || count == Some(0) {
+            let shift = env.with_eval_ctx(pos, |ctx| eval_int(&ash.shift, ctx))? as i32;
+            if shift == 0 {
                 return Ok(());
             }
+            let start = match &ash.start {
+                Some(e) => env.with_eval_ctx(pos, |ctx| eval_int(e, ctx))? as i32,
+                None => 0,
+            };
+            if start < 0 {
+                return Err(EmueraError::code(format!("ARRAYSHIFTの第４引数が負の値({start})です")));
+            }
+            let count = match &ash.count {
+                Some(e) => {
+                    let n = env.with_eval_ctx(pos, |ctx| eval_int(e, ctx))? as i32;
+                    if n < 0 {
+                        return Err(EmueraError::code(format!("ARRAYSHIFTの第５引数が負の値({n})です")));
+                    }
+                    if n == 0 {
+                        return Ok(());
+                    }
+                    Some(n)
+                }
+                None => None,
+            };
+            let fill = env.with_eval_ctx(pos, |ctx| eval_expr(&ash.fill, ctx))?;
             let len = dst.row_len(env)?;
-            let count = count.map(|n| n.min((len as i64).saturating_sub(start)));
-            let bounds = range(start, count, len)?;
+            let start = start as usize;
+            if start >= len {
+                return Err(EmueraError::code(format!(
+                    "命令ARRAYSHIFTの第４引数({start})が配列{}の範囲を超えています",
+                    ash.var.name()
+                )));
+            }
+            let count = count.map_or(len - start, |n| (n as usize).min(len - start));
+            let bounds = start..start + count;
+            let start = start as i64;
             let mut values = dst.read_row(env, bounds.clone())?;
             let amount = usize::try_from(shift.unsigned_abs()).unwrap_or(usize::MAX).min(values.len());
             let len = values.len();
@@ -576,29 +611,75 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
             dst.write_row(env, start, values)?;
         }
         ArrayRemove(ar) => {
+            // C# Process.ScriptProc ARRAYREMOVE + VariableEvaluator.RemoveArray. The C# message
+            // for a negative count prints the start value; kept for parity.
+            require_array_1d(&ar.var, "ARRAYREMOVE")?;
             let dst = Operand::resolve(env, &ar.var)?;
-            let (start, count) = env.with_eval_ctx(pos, |ctx| Ok::<_, EmueraError>((eval_int(&ar.start, ctx)?, eval_int(&ar.count, ctx)?)))?;
-            let len = dst.row_len(env)?;
+            let (start, count) = env.with_eval_ctx(pos, |ctx| Ok::<_, EmueraError>((eval_int(&ar.start, ctx)? as i32, eval_int(&ar.count, ctx)? as i32)))?;
+            if start < 0 {
+                return Err(EmueraError::code(format!("ARRAYREMOVEの第２引数が負の値({start})です")));
+            }
+            if count < 0 {
+                return Err(EmueraError::code(format!("ARRAYREMOVEの第３引数が負の値({start})です")));
+            }
             if count == 0 {
                 return Ok(());
             }
-            let count = count.min((len as i64).saturating_sub(start));
-            let bounds = range(start, Some(count), len)?;
-            let mut values = dst.read_row(env, bounds.end..len)?;
-            values.resize(len - bounds.start, dst.default_value());
-            dst.write_row(env, start, values)?;
+            let len = dst.row_len(env)?;
+            let start = start as usize;
+            if start >= len {
+                return Err(EmueraError::code(format!(
+                    "命令ARRAYREMOVEの第２引数({start})が配列{}の範囲を超えています",
+                    ar.var.name()
+                )));
+            }
+            let end = start.saturating_add(count as usize).min(len);
+            let mut values = dst.read_row(env, end..len)?;
+            values.resize(len - start, dst.default_value());
+            dst.write_row(env, start as i64, values)?;
         }
         ArraySort(asort) => {
+            // C# Process.ScriptProc ARRAYSORT + VariableEvaluator.SortArray ("ARRAYRESORT" and the
+            // start value in the negative-count message are C#'s own wording).
+            require_array_1d(&asort.var, "ARRAYRESORT")?;
             let dst = Operand::resolve(env, &asort.var)?;
-            let (start, count, locale) = env.with_eval_ctx(pos, |ctx| Ok::<_, EmueraError>((
-                asort.start.as_ref().map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(0),
-                asort.count.as_ref().map(|e| eval_int(e, ctx)).transpose()?,
-                asort.locale.as_ref().map(|e| eval_str(e, ctx)).transpose()?,
-            )))?;
+            let start = match &asort.start {
+                Some(e) => env.with_eval_ctx(pos, |ctx| eval_int(e, ctx))? as i32,
+                None => 0,
+            };
+            if start < 0 {
+                return Err(EmueraError::code(format!("ARRAYSORTの第３引数が負の値({start})です")));
+            }
+            let count = match &asort.count {
+                Some(e) => {
+                    let n = env.with_eval_ctx(pos, |ctx| eval_int(e, ctx))? as i32;
+                    if n < 0 {
+                        return Err(EmueraError::code(format!("ARRAYSORTの第４引数が負の値({start})です")));
+                    }
+                    if n == 0 {
+                        return Ok(());
+                    }
+                    n
+                }
+                None => -1,
+            };
+            let locale = asort.locale.as_ref().map(|e| env.with_eval_ctx(pos, |ctx| eval_str(e, ctx))).transpose()?;
             if let Some(name) = &locale {
                 check_sort_locale(name)?;
             }
-            let bounds = range(start, count, dst.row_len(env)?)?;
+            let len = dst.row_len(env)?;
+            let name = asort.var.name();
+            if start as usize >= len {
+                return Err(EmueraError::code(format!("命令ARRAYSORTの第３引数({start})が配列{name}の範囲を超えています")));
+            }
+            if i64::from(start) + i64::from(count) > len as i64 {
+                return Err(EmueraError::code(format!(
+                    "命令ARRAYSORTの第３引数({start})と第4変数({count})の和が配列{name}の範囲を超えています"
+                )));
+            }
+            let start = start as i64;
+            let count = if count <= 0 { len as i64 - start } else { i64::from(count) };
+            let bounds = range(start, Some(count), len)?;
             let mut values = dst.read_row(env, bounds)?;
             if locale.is_some() {
                 values.sort_by(|a, b| {
