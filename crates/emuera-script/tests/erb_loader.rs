@@ -978,3 +978,35 @@ RETURNF 1
     let only = prog.get_label(bucket.only_label.unwrap());
     assert!(only.is_only && !only.is_pri && !only.is_later);
 }
+
+#[test]
+fn sif_next_line_errors_are_reported_on_the_sif_line() {
+    // C# SIF_Instruction.SetJumpTo: the SIF line itself carries the error
+    // (Survey PILOTSIF14 / STRUCTURAL_FINITE_20261116_SIF_IF_MIN).
+    let mut h = Harness::new();
+    h.load_sources(&[("S.ERB", "
+@A
+SIF 1
+  IF 1
+  ENDIF
+RETURN
+@B
+SIF 1
+$LBL
+RETURN
+@C
+SIF 1
+")], reduce_all());
+    let messages: Vec<_> = h
+        .diag
+        .drain()
+        .into_iter()
+        .filter(|w| w.message.starts_with("SIF"))
+        .map(|w| (w.message, w.position.map(|p| p.line_no)))
+        .collect();
+    assert_eq!(messages, [
+        ("SIF文の次の行をIF文にすることはできません".to_owned(), Some(3)),
+        ("SIF文の次の行をラベル行にすることはできません".to_owned(), Some(8)),
+        ("SIF文の次の行がありません".to_owned(), Some(12)),
+    ]);
+}

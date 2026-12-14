@@ -300,26 +300,32 @@ pub fn eval(
             {
                 return Ok(Value::Int(0));
             }
+            // Mirrors C# IsNumericMethod: sign pre-check, NumericCheck (which may
+            // throw), then an optional '.' followed only by digits ("1." is numeric).
             let mut st = StringStream::new(&s);
-            let ok = match LexicalAnalyzer::numeric_check(&mut st) {
-                Ok(true) => {
-                    if st.eos() {
-                        true
-                    } else if st.current() == '.' {
-                        st.shift_next();
-                        let mut has_frac = false;
-                        while !st.eos() && st.current().is_ascii_digit() {
-                            has_frac = true;
-                            st.shift_next();
-                        }
-                        has_frac && st.eos()
-                    } else {
-                        false
-                    }
+            let c = st.current();
+            if !c.is_ascii_digit() && c != '+' && c != '-' {
+                return Ok(Value::Int(0));
+            }
+            if (c == '+' || c == '-') && !st.next().is_ascii_digit() {
+                return Ok(Value::Int(0));
+            }
+            if !LexicalAnalyzer::numeric_check(&mut st)? {
+                return Ok(Value::Int(0));
+            }
+            if !st.eos() {
+                if st.current() != '.' {
+                    return Ok(Value::Int(0));
                 }
-                Ok(false) | Err(_) => false,
-            };
-            Ok(Value::Int(i64::from(ok)))
+                st.shift_next();
+                while !st.eos() {
+                    if !st.current().is_ascii_digit() {
+                        return Ok(Value::Int(0));
+                    }
+                    st.shift_next();
+                }
+            }
+            Ok(Value::Int(1))
         }
         BuiltinMethodId::Escape => {
             let s = eval_str_arg(args, 0, ctx)?;

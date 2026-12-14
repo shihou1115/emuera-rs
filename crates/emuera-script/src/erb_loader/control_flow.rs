@@ -36,8 +36,10 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
         match &fl.lines[idx].kind {
             LineKind::GotoLabel { .. } => {
                 if let Some(sif_idx) = pending_sif.take() {
-                    let msg = "SIF文の次の行に$ラベルを置くことはできません";
-                    diag.warn(msg, Some(pos()), WarningLevel::Error);
+                    // C# SIF_Instruction.SetJumpTo reports on (and marks) the SIF line.
+                    let msg = "SIF文の次の行をラベル行にすることはできません";
+                    let sif_pos = ScriptPosition::new(file.clone(), fl.lines[sif_idx].line_no);
+                    diag.warn(msg, Some(sif_pos), WarningLevel::Error);
                     if let Some(node) = fl.lines[sif_idx].as_instruction_mut() {
                         node.mark_error(msg);
                     }
@@ -81,12 +83,14 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
                 // Check `SIF` immediately before this line
                 if let Some(sif_idx) = pending_sif.take() {
                     if code.is_sif_forbidden() {
+                        // C# SIF_Instruction.SetJumpTo reports on (and marks) the SIF line.
                         let msg = format!(
-                            "SIF文の次の行に命令{}を置くことはできません",
+                            "SIF文の次の行を{}文にすることはできません",
                             code.canonical_name()
                         );
-                        diag.warn(&msg, Some(pos()), WarningLevel::Error);
-                        if let Some(n) = fl.lines[idx].as_instruction_mut() {
+                        let sif_pos = ScriptPosition::new(file.clone(), fl.lines[sif_idx].line_no);
+                        diag.warn(&msg, Some(sif_pos), WarningLevel::Error);
+                        if let Some(n) = fl.lines[sif_idx].as_instruction_mut() {
                             n.mark_error(msg);
                         }
                     } else if let Some(sif_node) = fl.lines[sif_idx].as_instruction_mut() {
@@ -487,7 +491,7 @@ pub(super) fn nest_check_label(fl: &mut FunctionLabel, diag: &mut DiagnosticSink
 
     if let Some(sif_idx) = pending_sif {
         let pos = fl.pos_for_line(fl.lines[sif_idx].line_no);
-        let msg = "SIF文の直後に関数が終了しています";
+        let msg = "SIF文の次の行がありません";
         diag.warn(msg, Some(pos), WarningLevel::Error);
         if let Some(n) = fl.lines[sif_idx].as_instruction_mut() {
             n.mark_error(msg);

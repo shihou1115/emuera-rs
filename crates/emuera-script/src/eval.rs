@@ -354,13 +354,15 @@ fn eval_binary_int(
             if b == 0 {
                 return Err(EmueraError::code("0による除算が行なわれました"));
             }
-            a.wrapping_div(b)
+            // .NET throws OverflowException for i64::MIN / -1.
+            a.checked_div(b).ok_or_else(|| EmueraError::code(DOTNET_OVERFLOW))?
         }
         OperatorCode::Mod => {
             if b == 0 {
                 return Err(EmueraError::code("0による除算が行なわれました"));
             }
-            a.wrapping_rem(b)
+            // .NET throws OverflowException for i64::MIN % -1.
+            a.checked_rem(b).ok_or_else(|| EmueraError::code(DOTNET_OVERFLOW))?
         }
         OperatorCode::LeftShift => a.wrapping_shl(b as u32),
         OperatorCode::RightShift => a.wrapping_shr(b as u32),
@@ -815,6 +817,9 @@ fn value_to_literal(v: Value) -> Expr {
         Value::Str(s) => Expr::Str(s.into_boxed_str()),
     }
 }
+
+/// Native Emuera reports .NET's OverflowException as `System.OverflowException:{Message}`.
+pub(crate) const DOTNET_OVERFLOW: &str = "System.OverflowException:算術演算の結果オーバーフローが発生しました。";
 
 #[cfg(test)]
 mod tests {

@@ -385,13 +385,17 @@ pub(crate) fn exec_chara_or_array_instruction(
     let pos = position(env);
     match code {
         ADDCHARA | ADDSPCHARA => {
+            // C# AddCharaInstruction.DoInstruction checks before evaluating the arguments.
+            if code == ADDSPCHARA && !env.config.compati_sp_chara {
+                return Err(EmueraError::code(emuera_script::methods::chara::SP_CHARA_DISABLED));
+            }
             for no in ints(env, arg)? {
                 env.vars.add_character_use_sp(no, code == ADDSPCHARA, env.constant, env.replace, env.config.compati_sp_chara)?;
             }
         }
         ADDDEFCHARA => {
             if env.state.current_frame().is_some_and(|frame| env.program.get_label(frame.top_label).name.as_ref() != "SYSTEM_TITLE") {
-                return Err(EmueraError::code("ADDDEFCHARA requires SYSTEM_TITLE"));
+                return Err(EmueraError::code("@SYSTEM_TITLE以外でこの命令を使うことはできません"));
             }
             env.with_eval_ctx(pos, emuera_script::var_eval::add_default_chara);
         }

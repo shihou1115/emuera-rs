@@ -149,12 +149,14 @@ pub fn eval(
             Ok(Value::Int(idx))
         }
         BuiltinMethodId::GetSpChara => {
+            sp_guard(true, ctx)?;
             let no = eval_int_arg(args, 0, ctx)?;
             Ok(Value::Int(var_eval::get_chara_use_sp(no, true, ctx)))
         }
         BuiltinMethodId::ExistCsv => {
             let no = eval_int_arg(args, 0, ctx)?;
             let sp = opt_int(args, 1, ctx)?.unwrap_or(0) != 0;
+            sp_guard(sp, ctx)?;
             Ok(Value::Int(var_eval::exist_csv(no, sp, ctx)))
         }
         BuiltinMethodId::GetCsvNoByName
@@ -194,12 +196,14 @@ pub fn eval(
             };
             let no = eval_int_arg(args, 0, ctx)?;
             let sp = opt_int(args, 1, ctx)?.unwrap_or(0) != 0;
+            sp_guard(sp, ctx)?;
             Ok(Value::Str(var_eval::csv_str(no, field, sp, 0, ctx)?))
         }
         BuiltinMethodId::CsvCStr => {
             let no = eval_int_arg(args, 0, ctx)?;
             let idx = eval_int_arg(args, 1, ctx)?;
             let sp = opt_int(args, 2, ctx)?.unwrap_or(0) != 0;
+            sp_guard(sp, ctx)?;
             Ok(Value::Str(var_eval::csv_str(
                 no,
                 CsvStrField::CStr,
@@ -232,6 +236,7 @@ pub fn eval(
             let no = eval_int_arg(args, 0, ctx)?;
             let idx = eval_int_arg(args, 1, ctx)?;
             let sp = opt_int(args, 2, ctx)?.unwrap_or(0) != 0;
+            sp_guard(sp, ctx)?;
             Ok(Value::Int(var_eval::csv_int(no, field, sp, idx, ctx)?))
         }
         BuiltinMethodId::FindChara | BuiltinMethodId::FindLastChara => {
@@ -383,3 +388,15 @@ fn opt_int(
         None => Ok(None),
     }
 }
+
+/// C# Creator.Method.cs (GETSPCHARA, CSV*, EXISTCSV): SP character access needs the
+/// CompatiSPChara option ("SPキャラを使用する").
+fn sp_guard(sp: bool, ctx: &EvalContext<'_>) -> Result<(), EmueraError> {
+    if sp && !ctx.config.compati_sp_chara {
+        return Err(EmueraError::code(SP_CHARA_DISABLED));
+    }
+    Ok(())
+}
+
+pub const SP_CHARA_DISABLED: &str =
+    "SPキャラ関係の機能は標準では使用できません(互換性オプション「SPキャラを使用する」をONにしてください)";

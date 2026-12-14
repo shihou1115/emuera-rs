@@ -542,6 +542,16 @@ fn string_html_and_private_mod_string_methods() {
     assert_eq!(env.eval_int("ISNUMERIC(\"-123.45\")"), 1);
     assert_eq!(env.eval_int("ISNUMERIC(\"１２３\")"), 0);
     assert_eq!(env.eval_int("ISNUMERIC(\"abc\")"), 0);
+    // C# IsNumericMethod: trailing '.' is accepted, a bare sign is not,
+    // and readDigits overflow propagates as an error.
+    assert_eq!(env.eval_int("ISNUMERIC(\"1.\")"), 1);
+    assert_eq!(env.eval_int("ISNUMERIC(\"-\")"), 0);
+    assert_eq!(env.eval_int("ISNUMERIC(\"1.2.3\")"), 0);
+    assert!(env.eval("ISNUMERIC(\"9223372036854775808\")").is_err());
+    // .NET Int64 MinValue / -1 throws OverflowException (Survey arithmetic edges).
+    let err = env.eval("(-9223372036854775807 - 1) / -1").unwrap_err();
+    assert!(err.to_string().contains("オーバーフロー"), "{err}");
+    assert!(env.eval("(-9223372036854775807 - 1) % -1").is_err());
 
     assert_eq!(env.eval_str("ESCAPE(\"a+b?\")"), "a\\+b\\?");
     assert_eq!(env.eval_int("ENCODETOUNI(\"あいう\", 1)"), 0x3044);
@@ -587,7 +597,8 @@ fn chara_csv_search_msort_system_and_console_methods() {
     assert_eq!(env.eval_int("CSVBASE(1, 0)"), 1200);
     assert_eq!(env.eval_int("CSVABL(1, 0)"), 7);
     assert_eq!(env.eval_int("GETCHARA(1)"), 1);
-    assert_eq!(env.eval_int("GETSPCHARA(1)"), -1);
+    // C# GetspcharaMethod throws unless CompatiSPChara is on.
+    assert!(env.eval("GETSPCHARA(1)").is_err());
     assert_eq!(env.eval_int("FINDCHARA(ABL:0, 7)"), 1);
     assert_eq!(env.eval_int("FINDLASTCHARA(CFLAG:1, 500)"), 0);
     assert_eq!(env.eval_int("VARSIZE(\"KEYS\", 0)"), 4);
