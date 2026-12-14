@@ -347,13 +347,34 @@ pub fn eval(
             Ok(Value::Int(i64::from(xxh32(s.as_bytes(), 0))))
         }
         BuiltinMethodId::EncodeToUni => {
+            // C# EncodeToUniMethod (with its "ENCOIDETOUNI" typo): an empty string returns -1
+            // before the position is read; bad positions throw; a surrogate pair gives the code
+            // point (char.ConvertToUtf32).
             let s = eval_str_arg(args, 0, ctx)?;
-            let pos = opt_int(args, 1, ctx)?.unwrap_or(0);
-            if pos < 0 {
+            if s.is_empty() {
                 return Ok(Value::Int(-1));
             }
-            let unit = s.encode_utf16().nth(pos as usize);
-            Ok(Value::Int(unit.map(i64::from).unwrap_or(-1)))
+            let pos = opt_int(args, 1, ctx)?.unwrap_or(0);
+            if pos < 0 {
+                return Err(EmueraError::code(format!("ENCOIDETOUNI関数の第２引数({pos})が負の値です")));
+            }
+            let units: Vec<u16> = s.encode_utf16().collect();
+            if pos as usize >= units.len() {
+                return Err(EmueraError::code(format!(
+                    "ENCOIDETOUNI関数の第２引数({pos})が第１引数の文字列({s})の文字数を超えています"
+                )));
+            }
+            let unit = units[pos as usize];
+            let next = units.get(pos as usize + 1).copied();
+            match (unit, next) {
+                (0xD800..=0xDBFF, Some(low @ 0xDC00..=0xDFFF)) => Ok(Value::Int(
+                    0x10000 + ((i64::from(unit) - 0xD800) << 10) + (i64::from(low) - 0xDC00),
+                )),
+                (0xD800..=0xDFFF, _) => Err(EmueraError::code(format!(
+                    "インデックス {pos} に有効なサロゲート ペアがありません。"
+                ))),
+                _ => Ok(Value::Int(i64::from(unit))),
+            }
         }
         BuiltinMethodId::CharAtU => {
             let s = eval_str_arg(args, 0, ctx)?;

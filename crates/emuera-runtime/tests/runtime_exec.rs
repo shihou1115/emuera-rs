@@ -3071,3 +3071,15 @@ fn convert_checks_the_radix_before_reading_the_value() {
     let err = process.run(1_000_000).expect_err("CONVERT radix 3");
     assert!(err.to_string().contains("CONVERT関数の第２引数は2, 8, 10, 16のいずれかでなければなりません"), "{err}");
 }
+
+#[test]
+fn encodetouni_follows_csharp_checks() {
+    // C# EncodeToUniMethod: "" returns -1 without reading the position, bad positions throw with
+    // its "ENCOIDETOUNI" wording, and a surrogate pair yields the code point (Survey ENCODETOUNI*).
+    let script = "\n@SYSTEM_TITLE\nPRINTFORML E{ENCODETOUNI(\"\", 1 / (A - A))} {ENCODETOUNI(\"😀\", 0)}\nB = ENCODETOUNI(\"A\", 1)\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).expect_err("ENCODETOUNI out of range");
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("E-1 128512"), "{lines}");
+    assert!(err.to_string().contains("ENCOIDETOUNI関数の第２引数(1)が第１引数の文字列(A)の文字数を超えています"), "{err}");
+}
