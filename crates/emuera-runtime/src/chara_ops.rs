@@ -498,12 +498,12 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
     match arg {
         VarSet(vs) => {
             let dst = Operand::resolve(env, &vs.var)?;
+            // C# VARSET_Instruction: end, then start, then the value.
             let (value, start, end) = env.with_eval_ctx(pos, |ctx| {
-                Ok::<_, EmueraError>((
-                    vs.val.as_ref().map(|e| eval_expr(e, ctx)).transpose()?.unwrap_or_else(|| dst.default_value()),
-                    vs.start.as_ref().map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(0),
-                    vs.end.as_ref().map(|e| eval_int(e, ctx)).transpose()?,
-                ))
+                let end = vs.end.as_ref().map(|e| eval_int(e, ctx)).transpose()?;
+                let start = vs.start.as_ref().map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(0);
+                let value = vs.val.as_ref().map(|e| eval_expr(e, ctx)).transpose()?.unwrap_or_else(|| dst.default_value());
+                Ok::<_, EmueraError>((value, start, end))
             })?;
             let lengths = dst.lengths(env)?;
             if lengths.is_empty() { return dst.write(env, value); }
@@ -541,7 +541,7 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
         }
         CVarSet(cvs) => {
             let dst = Operand::resolve(env, &cvs.var)?;
-            let (index, value, start, end) = env.with_eval_ctx(pos, |ctx| {
+            let (index, start, end, value) = env.with_eval_ctx(pos, |ctx| {
                 Ok::<_, EmueraError>((
                     match cvs.index.as_ref().map(|e| eval_expr(e, ctx)).transpose()? {
                         Some(Value::Int(index)) => index,
@@ -551,9 +551,10 @@ fn array(env: &mut ExecEnv<'_>, arg: &InstructionArg) -> Result<(), EmueraError>
                         }
                         None => 0,
                     },
-                    cvs.val.as_ref().map(|e| eval_expr(e, ctx)).transpose()?.unwrap_or_else(|| dst.default_value()),
+                    // C# CVARSET_Instruction: index, start, end, then the value.
                     cvs.start.as_ref().map(|e| eval_int(e, ctx)).transpose()?.unwrap_or(0),
                     cvs.end.as_ref().map(|e| eval_int(e, ctx)).transpose()?,
+                    cvs.val.as_ref().map(|e| eval_expr(e, ctx)).transpose()?.unwrap_or_else(|| dst.default_value()),
                 ))
             })?;
             let len = env.vars.characters.len();

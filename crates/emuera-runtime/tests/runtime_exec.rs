@@ -2971,3 +2971,17 @@ QUIT\n";
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("F-1 -1 2 -1"), "{lines}");
 }
+
+#[test]
+fn varset_and_cvarset_evaluate_arguments_in_csharp_order() {
+    // C# VARSET: end, start, value; CVARSET: index, start, end, value (Survey VARCVARSET192).
+    let script = "\n@SYSTEM_TITLE\nADDVOIDCHARA\n\
+B = 0\nVARSET LOCAL:0, MARK(2), MARK(3), MARK(4)\nPRINTFORML V{B}\n\
+B = 0\nCVARSET CFLAG, MARK(1), MARK(5), MARK(0), MARK(1)\nPRINTFORML C{B}\n\
+QUIT\n@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF X\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("V432"), "{lines}");
+    assert!(lines.contains("C1015"), "{lines}");
+}
