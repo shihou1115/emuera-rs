@@ -145,6 +145,10 @@ pub fn eval(
                 return Ok(Value::Int(-1));
             }
             let utf_start = utf_index_from_lang(&hay, start, ctx.config.use_language);
+            // C# StrfindMethod: `UFTstart >= target.Length` returns -1 even for an empty word.
+            if utf_start >= hay.chars().count() {
+                return Ok(Value::Int(-1));
+            }
             let byte_offset = hay
                 .char_indices()
                 .nth(utf_start)
@@ -526,7 +530,8 @@ fn substring_utf16(s: &str, start: i64, len: i64) -> String {
 
 fn strfind_utf16(hay: &str, needle: &str, start_u16: usize) -> i64 {
     let hay_units: Vec<u16> = hay.encode_utf16().collect();
-    if start_u16 > hay_units.len() {
+    // C# StrfindMethod: `UFTstart >= target.Length` returns -1 even for an empty word.
+    if start_u16 >= hay_units.len() {
         return -1;
     }
     if needle.is_empty() {

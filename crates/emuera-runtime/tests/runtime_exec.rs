@@ -2959,3 +2959,15 @@ QUIT\n";
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("S0") && lines.contains("L[]"), "{lines}");
 }
+
+#[test]
+fn strfind_start_at_the_end_returns_minus_one_even_for_an_empty_word() {
+    // C# StrfindMethod returns -1 when `UFTstart >= target.Length` (Survey STRINGINVOKE, SEARCH02).
+    let script = "\n@SYSTEM_TITLE\n\
+PRINTFORML F{STRFIND(\"abc\", \"\", 3)} {STRFINDU(\"abc\", \"\", 3)} {STRFIND(\"abc\", \"\", 2)} {STRFIND(\"\", \"\")}\n\
+QUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("F-1 -1 2 -1"), "{lines}");
+}
