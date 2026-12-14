@@ -16,7 +16,9 @@ pub fn char_byte_len_lang(c: char, lang: UseLanguage) -> usize {
     let (res, _, written) = enc.encode_from_utf8_without_replacement(s, &mut out, true);
     match res {
         EncoderResult::InputEmpty => written.max(1),
-        EncoderResult::Unmappable(_) => 1,
+        // .NET's replacement fallback emits one '?' per UTF-16 unit, so a non-BMP character
+        // (a surrogate pair) counts as 2 bytes (Survey FUNCTION276).
+        EncoderResult::Unmappable(_) => c.len_utf16(),
         EncoderResult::OutputFull => written.max(1),
     }
 }

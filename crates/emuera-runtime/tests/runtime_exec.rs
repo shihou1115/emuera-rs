@@ -3006,3 +3006,13 @@ fn string_case_to_skips_the_upper_bound_when_the_lower_fails() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("H0") && !lines.contains("BODY"), "{lines}");
 }
+
+#[test]
+fn strlens_counts_a_non_bmp_character_as_two_replacement_bytes() {
+    // .NET Shift-JIS GetByteCount emits one '?' per UTF-16 unit (Survey FUNCTION276).
+    let script = "\n@SYSTEM_TITLE\nPRINTFORML L{STRLENS(\"😀\")} {STRLENS(\"あ\")}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("L2 2"), "{lines}");
+}
