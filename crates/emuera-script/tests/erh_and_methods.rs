@@ -806,7 +806,10 @@ impl UserMethodInvoker for GfxRecorder {
         call: GraphicsCall,
         _env: &mut EvalEnv<'_>,
     ) -> Result<i64, EmueraError> {
-        self.calls.push(call);
+        // Existence probes made before the later arguments are read (C# IsCreated checks).
+        if !matches!(call, GraphicsCall::GCreated { .. } | GraphicsCall::SpriteCreated { .. }) {
+            self.calls.push(call);
+        }
         Ok(7)
     }
 }

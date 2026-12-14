@@ -2823,3 +2823,24 @@ fn runtime_error_wording_follows_csharp_messages() {
         assert!(err.to_string().contains(message), "{body}: {err}");
     }
 }
+
+#[test]
+fn graphics_methods_check_the_image_before_reading_later_arguments_like_csharp() {
+    // C# ReadGraphics + IsCreated early returns (Survey GRAPHICS232/233/234/235, GQUERY230):
+    // a refused call never evaluates its later arguments, and ID/color errors name the method.
+    let (_root, _saves, mut process) = fixture(
+        "\n@SYSTEM_TITLE\nFLAG:1 = GSETFONT(MK(1, 9), \"Arial\", MK(2, 12))\nFLAG:2 = GGETCOLOR(MK(3, 9), MK(4, 0), MK(5, 0))\nFLAG:3 = SPRITEANIMECREATE(\"\", MK(6, 4), MK(7, 4))\nFLAG:4 = GLOAD(MK(8, 9), MK(9, 0))\nQUIT\n@MK(ARG, ARG:1)\n#FUNCTION\nFLAG:0 = FLAG:0 * 10 + ARG\nRETURNF ARG:1\n",
+        "",
+        true,
+    );
+    quit(&mut process);
+    assert_eq!(flags(&process, 5), [1389, 0, -1, 0, 0]);
+    for (body, message) in [
+        ("FLAG:0 = GLOAD(-1, 0)", "GLOAD関数:GraphicsIDに負の値(-1)が指定されました"),
+        ("FLAG:0 = GCLEAR(9, 0x100000000)", "GCLEAR関数:ColorARGB引数に不適切な値(0x100000000)が指定されました"),
+    ] {
+        let (_root, _saves, mut process) = fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n"), "", true);
+        let err = process.run(1_000_000).expect_err(body);
+        assert!(err.to_string().contains(message), "{body}: {err}");
+    }
+}
