@@ -3353,3 +3353,37 @@ fn tryc_pairs_with_catch_and_an_unclosed_catch_is_reported_at_the_catch() {
     assert!(lines.contains("警告Lv2:test.erb:6行目:CATCHに対応するENDCATCHが見つかりません"), "{lines}");
     assert!(lines.contains("BEFORE\nCATCH_BODY"), "{lines}");
 }
+
+#[test]
+fn a_duplicate_define_name_stops_the_erh_load_only_at_the_next_header_line() {
+    // C# analyzeSharpDefine sets the `noError` field, which loadHeaderFile checks only when it
+    // reads the next line (Survey DEFINE_DUPLICATE_NAME).
+    let script = "@SYSTEM_TITLE\nPRINTFORML V={DDUP}\nQUIT\n";
+    let (_root, game) = parity_game("", &[("erb/test.erb", script), ("erb/a.erh", "#DEFINE DDUP 1\n#DEFINE DDUP 2\n")]);
+    assert!(game.program.header_load_error.is_none());
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("マクロ名DDUPは既にマクロ名に使用されています"), "{lines}");
+    assert!(lines.contains("V=1"), "{lines}");
+    assert!(!lines.contains("#DEFINE DDUP 2"), "ERH warnings print no raw line: {lines}");
+
+    let (_root, game) = parity_game("", &[
+        ("erb/test.erb", script),
+        ("erb/a.erh", "#DEFINE DDUP 1\n#DEFINE DDUP 2\n#DEFINE OTHER 3\n"),
+    ]);
+    assert!(game.program.header_load_error.is_some());
+}
+
+#[test]
+fn returnf_of_the_other_type_reads_as_zero_or_empty_without_load_reduction() {
+    // C# checks RETURNF's type only for arguments parsed at load; at run time the caller reads
+    // SingleTerm.Int / .Str of the other type (Survey FUNCTION_OPPOSITE_RETURN_STRING).
+    let script = "\n@SYSTEM_TITLE\nPRINTFORML I={FI()} S=[%FS()%]\nQUIT\n@FI\n#FUNCTION\nRETURNF \"wrong\"\n@FS\n#FUNCTIONS\nRETURNF 5\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("I=0 S=[]"), "{lines}");
+    assert!(!lines.contains("警告"), "{lines}");
+}

@@ -234,7 +234,8 @@ fn header_directives_validate_order_and_entries() {
         "#LLM_EXPOSE CFLAG\n",
         "#LLM_ENABLE EXTRA\n",
         "#DEFINE LLM_READY 42\n#LLM_ENABLE\n",
-        "#LLM_ENABLE\n#DEFINE LLM_READY 42\n",
+        // A bad #DEFINE name stops the load at the next header line, like C#'s `noError` field.
+        "#LLM_ENABLE\n#DEFINE LLM_READY 42\n#DEFINE AFTER 1\n",
         "#LLM_ENABLE\n#DIM LLM_CHAT\n",
         "#LLM_ENABLE\n#LLM_EXPOSE CFLAG:好感度, UNKNOWN:名前\n",
         "#LLM_ENABLE\n#LLM_EXPOSE CFLAG:   ; 名前なし\n",

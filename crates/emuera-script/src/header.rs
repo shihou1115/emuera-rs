@@ -55,7 +55,7 @@ impl HeaderFileLoader {
         )?;
 
         let mut no_error = true;
-        let mut dim_queue: VecDeque<QueuedDimLine> = VecDeque::new();
+        let mut pass = HeaderPass::default();
         let macros_before = idents.macro_count();
         let vars_before = idents.user_global_var_count() + idents.user_chara_var_count();
 
@@ -68,7 +68,7 @@ impl HeaderFileLoader {
                 rename,
                 idents,
                 diag,
-                &mut dim_queue,
+                &mut pass,
             );
             if !ok {
                 no_error = false;
@@ -76,10 +76,10 @@ impl HeaderFileLoader {
             }
         }
 
-        if !dim_queue.is_empty() {
+        if !pass.dim_queue.is_empty() {
             // Private mod v7: `&=`, so errors during deferred #DIM resolution propagate cleanly.
             no_error &= analyze_sharp_dim_lines(
-                &mut dim_queue,
+                &mut pass.dim_queue,
                 config,
                 replace,
                 constant,
@@ -117,6 +117,15 @@ impl HeaderFileLoader {
     }
 }
 
+/// State shared by every header file of one load.
+#[derive(Default)]
+struct HeaderPass {
+    dim_queue: VecDeque<QueuedDimLine>,
+    /// C# HeaderFileLoader's `noError` field: a bad #DEFINE name only stops loading at the
+    /// next header line read, in this file or the next one.
+    stop_at_next_line: bool,
+}
+
 fn load_single_header(
     filepath: &Path,
     filename: &str,
@@ -124,7 +133,7 @@ fn load_single_header(
     rename: &RenameMap,
     idents: &mut IdentifierDictionary,
     diag: &mut DiagnosticSink,
-    dim_queue: &mut VecDeque<QueuedDimLine>,
+    pass: &mut HeaderPass,
 ) -> bool {
     let use_rename = config.use_rename_file && !rename.is_empty();
     let mut reader = match EraStreamReader::open(
@@ -175,7 +184,7 @@ fn load_single_header(
         let Some((line_no, line_str)) = line_opt else {
             break;
         };
-        if !no_error {
+        if !no_error || pass.stop_at_next_line {
             return false;
         }
         let pos = ScriptPosition::new(filename, line_no);
@@ -231,7 +240,7 @@ fn load_single_header(
                 }
             }
             "DEFINE" => {
-                if let Err(e) = analyze_sharp_define(&mut st, &pos, config, idents, diag) {
+                if let Err(e) = analyze_sharp_define(&mut st, &pos, config, idents, diag, &mut pass.stop_at_next_line) {
                     diag.warn(
                         e.to_string(),
                         Some(e.position().cloned().unwrap_or(pos)),
@@ -259,7 +268,7 @@ fn load_single_header(
                     Some((diag, err_pos.as_ref())),
                 ) {
                     Ok(wc) => {
-                        dim_queue.push_back(QueuedDimLine {
+                        pass.dim_queue.push_back(QueuedDimLine {
                             wc,
                             dims: sharp_upper == "DIMS",
                             position: pos,
@@ -398,6 +407,7 @@ fn analyze_sharp_define(
     config: &Config,
     idents: &mut IdentifierDictionary,
     diag: &mut DiagnosticSink,
+    stop_at_next_line: &mut bool,
 ) -> Result<(), EmueraError> {
     let lex_opts = LexOptions {
         system_allow_full_space: config.system_allow_full_space,
@@ -414,7 +424,12 @@ fn analyze_sharp_define(
         ));
     }
     let src_id = idents.norm_var(&raw_id);
-    idents.check_user_macro_name(&src_id)?;
+    if let Err(e) = idents.check_user_macro_name(&src_id) {
+        // C# CheckUserMacroName (level 2): warn, set `noError = false` and skip this line.
+        diag.warn(e.to_string(), Some(pos.clone()), WarningLevel::Error);
+        *stop_at_next_line = true;
+        return Ok(());
+    }
 
     let has_arg = st.current() == '(';
     let mut wc = LexicalAnalyzer::analyse(

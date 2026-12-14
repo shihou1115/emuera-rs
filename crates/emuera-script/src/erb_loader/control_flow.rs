@@ -4,6 +4,7 @@ use crate::instruction::{FunctionCode, match_close_name};
 use crate::program::{FunctionLabel, LabelId, LineKind, Program};
 use emuera_core::{Config, DiagnosticSink, DisplayWarningFlag, ScriptPosition, WarningLevel};
 use crate::ident::IdentifierDictionary;
+use crate::value::ValueType;
 
 #[derive(Debug)]
 struct NestFrame {
@@ -678,12 +679,18 @@ fn link_of(
         }
         FunctionCode::RETURNF => {
             let Some(expected_ty) = fl.method_return_type else {
-                return Some(Link::Error("#FUNCTION指定のない関数でRETURNFが使用されています".into()));
+                return Some(Link::Error("RETURNFは#FUNCTION以外では使用できません".into()));
             };
+            // C# RETURNF_Instruction.SetJumpTo checks the type only when the argument was
+            // already parsed at load (ReduceArgumentOnLoad); otherwise the line just runs.
             match arg {
-                InstructionArg::ReturnF(Some(expr)) if expr.value_type() != expected_ty => Some(Link::Error(format!(
-                    "RETURNFの戻り値の型が関数の型({expected_ty:?})と一致しません"
-                ))),
+                InstructionArg::ReturnF(Some(expr)) if !drop_linked_goto_arg && expr.value_type() != expected_ty => {
+                    Some(Link::Error(if expected_ty == ValueType::Int {
+                        "#FUNCTIONで始まる関数の戻り値に文字列型が指定されました".into()
+                    } else {
+                        "#FUCNTIONSで始まる関数の戻り値に数値型が指定されました".into()
+                    }))
+                }
                 _ => None,
             }
         }

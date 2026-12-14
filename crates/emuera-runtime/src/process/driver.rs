@@ -152,7 +152,8 @@ impl Process {
             let file = pos.filename.to_string();
             let lines = cache.entry(file.clone()).or_insert_with(|| {
                 let lower = file.to_ascii_lowercase();
-                let dir = if lower.ends_with(".erb") || lower.ends_with(".erh") {
+                // C# Process.getRawTextFormFilewithLine reads only .erb and .csv files.
+                let dir = if lower.ends_with(".erb") {
                     "erb"
                 } else if lower.ends_with(".csv") {
                     "csv"

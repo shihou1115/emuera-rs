@@ -315,7 +315,13 @@ pub(super) fn exec_instruction<'p>(
                 .method_return_type
                 .unwrap_or(ValueType::Int);
             let value = match arg {
-                InstructionArg::ReturnF(Some(e)) => coerce_value(ev_val(env, pos, e)?, ty)?,
+                // C# hands the SingleTerm back as is; the caller reads `Int`/`Str` of the other
+                // type as 0 / null.
+                InstructionArg::ReturnF(Some(e)) => match (ev_val(env, pos, e)?, ty) {
+                    (Value::Str(_), ValueType::Int) => Value::Int(0),
+                    (Value::Int(_), ValueType::Str) => Value::Str(String::new()),
+                    (v, _) => v,
+                },
                 _ => default_value(ty),
             };
             env.state.return_f(value);
