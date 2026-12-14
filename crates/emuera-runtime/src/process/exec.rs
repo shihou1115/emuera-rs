@@ -166,6 +166,11 @@ pub(super) fn exec_instruction<'p>(
             code.canonical_name()
         )));
     }
+    // C# Process.runScriptProc: `if (skipPrint && func.Function.IsPrint())` skips the line
+    // without building or evaluating its argument.
+    if env.state.skip_print() && code.is_skipped_while_skipping_print() {
+        return shift(env);
+    }
     let label = line_id.label;
     let idx = line_id.index;
 

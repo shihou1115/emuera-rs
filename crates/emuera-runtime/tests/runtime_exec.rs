@@ -3230,3 +3230,13 @@ fn continue_reports_a_failing_loop_condition_at_the_loop_line() {
     let error = process.run(1_000_000).unwrap_err();
     assert_eq!(error.position().map(|p| p.line_no), Some(5), "{error:?}");
 }
+
+#[test]
+fn skipdisp_skips_print_family_lines_without_evaluating_arguments() {
+    // C# Process skips IS_PRINT lines outright while skipPrint is on (Survey DISPLAYLINES202).
+    let script = "\n@SYSTEM_TITLE\nB = 0\nSKIPDISP 1\nPRINTFORML {MARK(1)}\nCLEARLINE MARK(2)\nBAR MARK(3), 10, 10\nSKIPDISP 0\nPRINTFORML K{B}\nQUIT\n@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF X\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("K0"), "{lines}");
+}

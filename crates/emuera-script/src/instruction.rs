@@ -1035,6 +1035,39 @@ impl FunctionCode {
         self.flags().contains(InstructionFlags::FORCE_SETARG)
     }
 
+    /// C# `IS_PRINT` instructions other than the PRINTDATA and INPUT families: Process skips
+    /// them outright while skipPrint is on (their arguments are not evaluated).
+    pub fn is_skipped_while_skipping_print(self) -> bool {
+        use FunctionCode as C;
+        matches!(
+            self,
+            C::PRINT | C::PRINTL | C::PRINTW | C::PRINTV | C::PRINTVL | C::PRINTVW
+                | C::PRINTS | C::PRINTSL | C::PRINTSW
+                | C::PRINTFORM | C::PRINTFORML | C::PRINTFORMW
+                | C::PRINTFORMS | C::PRINTFORMSL | C::PRINTFORMSW
+                | C::PRINTK | C::PRINTKL | C::PRINTKW | C::PRINTVK | C::PRINTVKL | C::PRINTVKW
+                | C::PRINTSK | C::PRINTSKL | C::PRINTSKW
+                | C::PRINTFORMK | C::PRINTFORMKL | C::PRINTFORMKW
+                | C::PRINTFORMSK | C::PRINTFORMSKL | C::PRINTFORMSKW
+                | C::PRINTD | C::PRINTDL | C::PRINTDW | C::PRINTVD | C::PRINTVDL | C::PRINTVDW
+                | C::PRINTSD | C::PRINTSDL | C::PRINTSDW
+                | C::PRINTFORMD | C::PRINTFORMDL | C::PRINTFORMDW
+                | C::PRINTFORMSD | C::PRINTFORMSDL | C::PRINTFORMSDW
+                | C::PRINTSINGLE | C::PRINTSINGLEV | C::PRINTSINGLES
+                | C::PRINTSINGLEFORM | C::PRINTSINGLEFORMS
+                | C::PRINTSINGLEK | C::PRINTSINGLEVK | C::PRINTSINGLESK
+                | C::PRINTSINGLEFORMK | C::PRINTSINGLEFORMSK
+                | C::PRINTSINGLED | C::PRINTSINGLEVD | C::PRINTSINGLESD
+                | C::PRINTSINGLEFORMD | C::PRINTSINGLEFORMSD
+                | C::PRINTC | C::PRINTLC | C::PRINTFORMC | C::PRINTFORMLC
+                | C::PRINTCK | C::PRINTLCK | C::PRINTFORMCK | C::PRINTFORMLCK
+                | C::PRINTCD | C::PRINTLCD | C::PRINTFORMCD | C::PRINTFORMLCD
+                | C::BAR | C::BARL
+                | C::WAIT | C::FORCEWAIT | C::WAITANYKEY | C::TWAIT
+                | C::CLEARLINE | C::REUSELASTLINE
+        )
+    }
+
     pub fn is_print_data(self) -> bool {
         matches!(
             self,
