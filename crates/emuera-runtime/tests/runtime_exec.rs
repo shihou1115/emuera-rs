@@ -3209,3 +3209,14 @@ fn getlinestr_empty_and_unknown_color_names_are_errors() {
         assert_eq!(error.to_string(), message);
     }
 }
+
+#[test]
+fn pickupchara_matches_assi_against_the_rewritten_pick_list_like_csharp() {
+    // C# PickUpChara rewrites pickList while swapping, so ASSI (character 0) is lost when the
+    // list is 2, 0 (Survey PICKUPCHARA_NEGATIVE_SPECIAL_TARGET_CHARANUM).
+    let script = "\n@SYSTEM_TITLE\nADDVOIDCHARA\nADDVOIDCHARA\nADDVOIDCHARA\nTARGET = 2\nMASTER = 1\nASSI = 0\nPICKUPCHARA 2, 0\nPRINTFORML P{CHARANUM}|{TARGET}|{MASTER}|{ASSI}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("P2|0|-1|-1"), "{lines}");
+}

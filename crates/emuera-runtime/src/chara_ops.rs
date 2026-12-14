@@ -916,20 +916,32 @@ fn sort_characters(env: &mut ExecEnv<'_>, sort_key: Option<&(VariableRef, bool)>
 }
 
 fn reorder_characters(env: &mut ExecEnv<'_>, indices: &[i64]) -> Result<(), EmueraError> {
-    let mut new_indices = vec![None; env.vars.characters.len()];
-    let mut count = 0_i64;
-    for index in indices.iter().copied().filter(|&index| index >= 0) {
-        let entry = new_indices.get_mut(index as usize)
-            .ok_or_else(|| EmueraError::code("Character index out of range"))?;
-        if entry.is_none() {
-            *entry = Some(count);
-            count += 1;
+    let len = env.vars.characters.len();
+    if let Some(&bad) = indices.iter().find(|&&index| index >= 0 && index as usize >= len) {
+        return Err(EmueraError::code(format!("Character index out of range ({bad})")));
+    }
+    // C# VariableEvaluator.PickUpChara: TARGET/ASSI/MASTER are matched against the pick list
+    // as it is rewritten by the swaps (`pickList[IndexOf(i)] = pickList[i]`), so a character
+    // that was swapped out of its slot before its turn is no longer found.
+    let mut pick: Vec<i64> = Vec::new();
+    for &index in indices {
+        if index >= 0 && !pick.contains(&index) {
+            pick.push(index);
         }
     }
-    let remap = |old: i64| new_indices.get(old as usize).copied().flatten().unwrap_or(-1);
-    let target = remap(env.vars.target());
-    let master = remap(env.vars.master());
-    let assi = remap(env.vars.assi());
+    let (old_target, old_assi, old_master) = (env.vars.target(), env.vars.assi(), env.vars.master());
+    let (mut target, mut assi, mut master) = (-1_i64, -1_i64, -1_i64);
+    for i in 0..pick.len() {
+        if pick[i] != i as i64
+            && let Some(j) = pick.iter().position(|&x| x == i as i64)
+            && j > i
+        {
+            pick[j] = pick[i];
+        }
+        if target < 0 && pick[i] == old_target { target = i as i64; }
+        if assi < 0 && pick[i] == old_assi { assi = i as i64; }
+        if master < 0 && pick[i] == old_master { master = i as i64; }
+    }
     env.vars.pickup_chara(indices)?;
     env.vars.set_target(target);
     env.vars.set_master(master);
