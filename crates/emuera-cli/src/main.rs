@@ -932,9 +932,10 @@ fn drive_process(
                 report.await_ms = Some(ms);
             }
             RunOutcome::WaitInput(request) => {
-                // --auto-wait: timed inputs (TINPUT / timed INPUTMOUSEKEY ...) expire immediately
-                // like the GUI timer, without consuming a queued input.
-                if options.auto_wait && request.timelimit >= 0 {
+                // --auto-wait: timed inputs (TINPUT / timed INPUTMOUSEKEY ...) take a queued input
+                // when there is one (typed before the timer ran out) and otherwise expire
+                // immediately like the GUI timer.
+                if options.auto_wait && request.timelimit >= 0 && options.inputs.is_empty() {
                     process.submit_input(InputResponse::Timeout)?;
                     continue;
                 }
