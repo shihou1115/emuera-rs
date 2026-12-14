@@ -6,7 +6,7 @@ use crate::methods;
 use crate::parser::make_binary_expr;
 use crate::value::{EvalContext, UserCallArg, Value, ValueType};
 use crate::var_eval;
-use emuera_core::{EmueraError, OperatorCode, PositionRef, WarningLevel, strlen_lang};
+use emuera_core::{EmueraError, OperatorCode, PositionRef, strlen_lang};
 use emuera_data::VariableCode;
 
 pub fn eval_expr(expr: &Expr, ctx: &mut EvalContext<'_>) -> Result<Value, EmueraError> {
@@ -36,16 +36,14 @@ pub fn eval_int(expr: &Expr, ctx: &mut EvalContext<'_>) -> Result<i64, EmueraErr
         Expr::Unary { op, operand, .. } => match op {
             OperatorCode::Plus => eval_int(operand, ctx),
             OperatorCode::Minus => {
-                let v = eval_int(operand, ctx)?;
-                // Private mod v16: warn on negating i64::MIN and wrap without panic
-                if v == i64::MIN {
-                    ctx.diag.warn(
-                        "最小値(-9223372036854775808)の符号反転が行われました",
-                        ctx.position.map(PositionRef::to_owned),
-                        WarningLevel::Warn,
+                // C# MinusInt: evaluates the operand, prints a system line for long.MinValue,
+                // then negates a second evaluation of the operand.
+                if eval_int(operand, ctx)? == i64::MIN {
+                    ctx.console.emit_print_single_line(
+                        "整数型最小値(-9223372036854775808)は-を取っても値は変化しません",
                     );
                 }
-                Ok(v.wrapping_neg())
+                Ok(eval_int(operand, ctx)?.wrapping_neg())
             }
             OperatorCode::BitNot => Ok(!eval_int(operand, ctx)?),
             OperatorCode::Not => Ok(i64::from(eval_int(operand, ctx)? == 0)),
@@ -308,15 +306,15 @@ fn eval_binary_int(
     ) && lhs.value_type() == ValueType::Str
     {
         let order = string_order(lhs, rhs, ctx)?;
-        // Note: Intentionally implements proper lexicographical <= and >=, fixing the original
-        // OperatorMethod.cs:487,518 copy-paste bug where both checked `(c < 0)`.
+        // C# OperatorMethod.cs:487,518: GreaterEqualStrStr and LessEqualStrStr both return
+        // `Compare(..) < 0`, so string `>=` and `<=` behave as `<` (kept for compatibility).
         let res = match op {
             OperatorCode::Equal => order.is_eq(),
             OperatorCode::NotEqual => order.is_ne(),
             OperatorCode::Less => order.is_lt(),
             OperatorCode::Greater => order.is_gt(),
-            OperatorCode::LessEqual => order.is_le(),
-            OperatorCode::GreaterEqual => order.is_ge(),
+            OperatorCode::LessEqual => order.is_lt(),
+            OperatorCode::GreaterEqual => order.is_lt(),
             _ => unreachable!(),
         };
         return Ok(i64::from(res));
@@ -345,8 +343,17 @@ fn eval_binary_int(
         _ => {}
     }
 
-    let a = eval_int(lhs, ctx)?;
-    let b = eval_int(rhs, ctx)?;
+    // C# DivIntInt/ModIntInt evaluate the divisor first and fail on zero before reading the
+    // dividend; every other operator evaluates left to right.
+    let (a, b) = if matches!(op, OperatorCode::Div | OperatorCode::Mod) {
+        let b = eval_int(rhs, ctx)?;
+        if b == 0 {
+            return Err(EmueraError::code("0による除算が行なわれました"));
+        }
+        (eval_int(lhs, ctx)?, b)
+    } else {
+        (eval_int(lhs, ctx)?, eval_int(rhs, ctx)?)
+    };
     Ok(match op {
         OperatorCode::Plus => a.wrapping_add(b),
         OperatorCode::Minus => a.wrapping_sub(b),

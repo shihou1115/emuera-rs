@@ -297,8 +297,9 @@ fn operators_precedence_short_circuit_inc_dec_and_min_neg() {
     assert_eq!(env.eval_int("(10 > 3 && 5 <= 5) ? 42 # 99"), 42);
     assert_eq!(env.eval_str("\"abc\" + \"def\""), "abcdef");
     assert_eq!(env.eval_str("\"ha\" * 3"), "hahaha");
-    // Fixed v24 string comparison (>= and <=)
-    assert_eq!(env.eval_int("\"b\" >= \"b\""), 1);
+    // C# 1824+v24 GreaterEqualStrStr/LessEqualStrStr both test `Compare < 0`
+    assert_eq!(env.eval_int("\"b\" >= \"b\""), 0);
+    assert_eq!(env.eval_int("\"a\" >= \"b\""), 1);
     assert_eq!(env.eval_int("\"a\" <= \"b\""), 1);
     assert_eq!(env.eval_int("\"c\" <= \"b\""), 0);
 
@@ -315,11 +316,10 @@ fn operators_precedence_short_circuit_inc_dec_and_min_neg() {
     assert_eq!(env.eval_int("FLAG:0--"), 7);
     assert_eq!(env.eval_int("--FLAG:0"), 5);
 
-    // v16: negating i64::MIN wraps and emits warning
+    // Negating i64::MIN wraps; C# prints a system line (checked in runtime_exec), not a warning.
     env.var_data.int_1d_mut(VariableCode::FLAG)[1] = i64::MIN;
     let neg_min = env.eval_int("-FLAG:1");
     assert_eq!(neg_min, i64::MIN);
-    assert!(env.drain_warnings().iter().any(|w| w.level == WarningLevel::Warn));
 }
 
 #[test]
@@ -408,7 +408,9 @@ fn case_expressions_and_variable_str_arg_term() {
     assert!(eval_case_match(&Value::Int(12), &int_cases[2], &mut ectx).unwrap());
     assert!(!eval_case_match(&Value::Int(2), &int_cases[0], &mut ectx).unwrap());
     assert!(eval_case_match(&Value::Str("dog".into()), &str_cases[1], &mut ectx).unwrap());
-    assert!(eval_case_match(&Value::Str("zoo".into()), &str_cases[2], &mut ectx).unwrap());
+    // CASE IS >= shares the C# string-operator bug (`Compare < 0`).
+    assert!(!eval_case_match(&Value::Str("zoo".into()), &str_cases[2], &mut ectx).unwrap());
+    assert!(eval_case_match(&Value::Str("abc".into()), &str_cases[2], &mut ectx).unwrap());
 
     // VariableStrArgTerm: static keyword `ABL:0:技巧` and dynamic `ABL:0:(RESULTS:0)`
     assert_eq!(env.eval_int("ABL:0:技巧"), 3);

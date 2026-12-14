@@ -2859,3 +2859,46 @@ fn strform_and_shape_errors_follow_csharp_wording() {
         assert!(err.to_string().contains(message), "{body}: {err}");
     }
 }
+
+fn printed_lines(process: &Process) -> Vec<String> {
+    (0..process.console().line_count())
+        .map(|i| {
+            let html = process.console().html_get_printed_str(i).unwrap();
+            html.trim_start_matches("<p align='left'><nobr>").trim_end_matches("</nobr></p>").to_string()
+        })
+        .rev()
+        .collect()
+}
+
+#[test]
+fn operators_evaluate_in_csharp_order() {
+    // C# OperatorMethod / SETBIT_Instruction / CompoundAssignment ordering
+    // (Survey OPCONT262, OPCONT268, COMPOUND248, BITINDEXEFFECT185).
+    let script = "\n@SYSTEM_TITLE\n\
+A = 0\nB:(GETIDX()) ++\nPRINTFORML {A} {B:1}\n\
+A = 0\nB:1 = 0\nB:(GETIDX()) += 5\nPRINTFORML {A} {B:1}\n\
+PRINTFORML S{\"a\" <= \"b\"}{\"a\" >= \"b\"}{\"a\" >= \"a\"}\n\
+C = -9223372036854775807 - 1\nD = -C\nPRINTFORML {D}\n\
+QUIT\n\
+@GETIDX\n#FUNCTION\nA += 1\nRETURNF 1\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let _ = process.run(1_000_000);
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("1 1\n1 5"), "{lines}");
+    // C# compares strings with `< 0` for both <= and >=.
+    assert!(lines.contains("S110"), "{lines}");
+    assert!(lines.contains("整数型最小値(-9223372036854775808)は-を取っても値は変化しません"), "{lines}");
+    assert!(lines.contains("-9223372036854775808"), "{lines}");
+
+    for (body, message) in [
+        // Div/Mod check the right operand before reading the left.
+        ("A = F2() / 0", "0による除算が行なわれました"),
+        ("SETBIT A, 64", "第2引数がビットのレンジ(0から63)を超えています"),
+    ] {
+        let (_root, _saves, mut process) =
+            fixture(&format!("\n@SYSTEM_TITLE\n{body}\nQUIT\n@F2\n#FUNCTION\nPRINTL LEFT\nRETURNF 1\n"), "", true);
+        let err = process.run(1_000_000).expect_err(body);
+        assert!(err.to_string().contains(message), "{body}: {err}");
+        assert!(!printed_lines(&process).iter().any(|l| l.contains("LEFT")), "{body}");
+    }
+}

@@ -905,6 +905,26 @@ fn mutate<'p>(
             let (lhs, op, rhs, raw_str) = (&set.lhs, set.op, &set.rhs, &set.raw_str);
             env.with_eval_ctx(pos, |ctx| {
                 use emuera_script::var_eval::{get_var_value, set_var_int, set_var_str};
+                // C# SpSetArgument.AddConst (`++X`, `--X`, `X += c`, `X -= c`) adds through
+                // PlusValue, evaluating the destination's indices once; other compound
+                // assignments read and then write the variable, evaluating them twice.
+                let add_const = matches!(op, OperatorCode::Increment | OperatorCode::Decrement)
+                    || (matches!(op, OperatorCode::Plus | OperatorCode::Minus)
+                        && lhs.value_type == emuera_script::ValueType::Int
+                        && matches!(rhs.first(), Some(emuera_script::Expr::Int(_))));
+                let pinned;
+                let lhs = if add_const && lhs.args.iter().any(|a| !a.is_const_literal()) {
+                    let mut v = lhs.clone();
+                    for a in v.args.iter_mut() {
+                        if !a.is_const_literal() {
+                            *a = literal(eval_expr(a, ctx)?);
+                        }
+                    }
+                    pinned = v;
+                    &pinned
+                } else {
+                    lhs
+                };
                 let value = if let Some(form) = raw_str {
                     Value::Str(eval_str_form(form, ctx)?)
                 } else if matches!(op, OperatorCode::Assignment | OperatorCode::AssignmentStr) {
@@ -914,9 +934,18 @@ fn mutate<'p>(
                     let n = get_var_value(lhs, ctx)?.as_int()?;
                     Value::Int(if op == OperatorCode::Increment { n.wrapping_add(1) } else { n.wrapping_sub(1) })
                 } else {
-                    let previous = get_var_value(lhs, ctx)?;
                     let expr = rhs.first().ok_or_else(|| EmueraError::code("Missing assignment value"))?;
-                    let value = eval_expr(expr, ctx)?;
+                    // `X /= e` / `X %= e` evaluate `e` (and reject zero) before reading X.
+                    let (previous, value) = if matches!(op, OperatorCode::Div | OperatorCode::Mod) {
+                        let value = eval_expr(expr, ctx)?;
+                        if value.as_int().ok() == Some(0) {
+                            return Err(EmueraError::code("0による除算が行なわれました"));
+                        }
+                        (get_var_value(lhs, ctx)?, value)
+                    } else {
+                        let previous = get_var_value(lhs, ctx)?;
+                        (previous, eval_expr(expr, ctx)?)
+                    };
                     let combined = emuera_script::make_binary_expr(op, literal(previous), literal(value))?;
                     eval_expr(&combined, ctx)?
                 };
@@ -979,21 +1008,26 @@ fn mutate<'p>(
             b.write(env, x)?;
         }
         BitOp(bo) => {
-            let dst = Operand::resolve(env, &bo.var)?;
-            let mut value = dst.read(env)?.as_int()?;
-            let bits = env.with_eval_ctx(pos, |ctx| bo.bits.iter().map(|e| eval_int(e, ctx)).collect::<Result<Vec<_>, _>>())?;
-            for bit in bits {
-                if !(0..64).contains(&bit) {
-                    return Err(EmueraError::code("Bit index must be in 0..64"));
+            // C# SETBIT_Instruction: for each bit argument, evaluate it, check the range, then
+            // read and write the variable (its indices are evaluated by each access).
+            env.with_eval_ctx(pos, |ctx| {
+                use emuera_script::var_eval::{get_var_value, set_var_int};
+                for e in bo.bits.iter() {
+                    let bit = eval_int(e, ctx)?;
+                    if !(0..64).contains(&bit) {
+                        return Err(EmueraError::code("第2引数がビットのレンジ(0から63)を超えています"));
+                    }
+                    let mut value = get_var_value(&bo.var, ctx)?.as_int()?;
+                    let mask = 1_i64 << bit;
+                    match code {
+                        FunctionCode::SETBIT => value |= mask,
+                        FunctionCode::CLEARBIT => value &= !mask,
+                        _ => value ^= mask,
+                    }
+                    set_var_int(&bo.var, value, ctx)?;
                 }
-                let mask = 1_i64 << bit;
-                match code {
-                    FunctionCode::SETBIT => value |= mask,
-                    FunctionCode::CLEARBIT => value &= !mask,
-                    _ => value ^= mask,
-                }
-            }
-            dst.write(env, Value::Int(value))?;
+                Ok::<_, EmueraError>(())
+            })?;
         }
         Power(p) => {
             let dst = Operand::resolve(env, &p.dst)?;
