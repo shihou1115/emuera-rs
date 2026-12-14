@@ -3395,3 +3395,31 @@ fn a_bare_define_line_loads_without_a_warning() {
     let (_root, game) = parity_game("", &[("erb/test.erb", script), ("erb/a.erh", "#DEFINE\n")]);
     assert!(game.program.header_load_error.is_none(), "{:?}", game.diag.warnings());
 }
+
+#[test]
+fn varsize_with_a_negative_dimension_throws_like_the_csharp_variable_classes() {
+    // C# user-defined and character variables index `sizes[dimension]`, so -1 throws
+    // IndexOutOfRangeException; built-in arrays report the CodeEE (Survey VARSIZE_EXPR_DIM_*_NEG).
+    for (expr, expected) in [
+        ("VARSIZE(\"ZZV2\", -1)", "System.IndexOutOfRangeException:インデックスが配列の境界外です。"),
+        ("VARSIZE(\"CFLAG\", -1)", "System.IndexOutOfRangeException:インデックスが配列の境界外です。"),
+        ("VARSIZE(\"FLAG\", -1)", "配列型変数FLAGの存在しない次元の長さを取得しようとしました"),
+        ("VARSIZE(\"ZZV2\", 0x100000001)", "OK4"),
+    ] {
+        let script = format!("\n@SYSTEM_TITLE\nPRINTFORML OK{{{expr}}}\nQUIT\n");
+        let (_root, _saves, mut process) = fixture(&script, "#DIM ZZV2,3,4\n", true);
+        match process.run(1_000_000) {
+            Err(err) => assert_eq!(err.to_string(), expected, "{expr}"),
+            Ok(_) => assert!(printed_lines(&process).join("\n").contains(expected), "{expr}"),
+        }
+    }
+}
+
+#[test]
+fn spriteanimeaddframe_on_a_missing_sprite_throws_a_null_reference() {
+    // C# SpriteAnimeAddFrameMethod checks `img == null && !img.IsCreated` (Survey GRAPHICS234).
+    let script = "\n@SYSTEM_TITLE\nB=SPRITEANIMEADDFRAME(\"MISS\",0,0,0,4,3,0,0,100)\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    let err = process.run(1_000_000).unwrap_err();
+    assert!(err.to_string().starts_with("System.NullReferenceException:"), "{err}");
+}

@@ -1366,7 +1366,7 @@ fn set_builtin_str(
 fn level_from_table(pl: i64, max_lv: i64, table: &[i64]) -> Result<i64, EmueraError> {
     for i in 0..(max_lv as i32).max(0) as usize {
         let Some(&threshold) = table.get(i + 1) else {
-            return Err(EmueraError::code("インデックスが配列の境界外です。"));
+            return Err(EmueraError::index_out_of_range());
         };
         if pl < threshold {
             return Ok(i as i64);

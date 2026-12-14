@@ -294,21 +294,25 @@ pub fn eval(
                     "配列型でない変数{var_name}にVARSIZEを使用しました"
                 )));
             }
-            if !(first_dim..first_dim + lens.len() as i64).contains(&dim) {
-                // C# VariableToken.GetLength(dimension).
-                let is_chara = matches!(
-                    ctx.idents.resolve_variable(&var_name, None, ctx.private_var_defs),
-                    Ok(Some(ResolvedVariable::UserChara { .. }))
-                ) || matches!(
-                    ctx.idents.resolve_variable(&var_name, None, ctx.private_var_defs),
-                    Ok(Some(ResolvedVariable::Builtin(code))) if code.is_chara()
-                );
+            // C# casts the dimension with `(int)` before VariableToken.GetLength(dimension).
+            let index = (dim.wrapping_sub(first_dim)) as i32;
+            if index < 0 || index as usize >= lens.len() {
+                let resolved = ctx.idents.resolve_variable(&var_name, None, ctx.private_var_defs);
+                let is_chara = matches!(resolved, Ok(Some(ResolvedVariable::UserChara { .. })))
+                    || matches!(resolved, Ok(Some(ResolvedVariable::Builtin(code))) if code.is_chara());
+                // Character and user-defined variables index their size array directly
+                // (`dimension < sizes.Length`), so a negative dimension throws
+                // IndexOutOfRangeException; built-in and local arrays compare with `==`.
+                let is_user = !matches!(resolved, Ok(Some(ResolvedVariable::Builtin(_) | ResolvedVariable::Local(_))));
+                if index < 0 && (is_chara || is_user) {
+                    return Err(EmueraError::index_out_of_range());
+                }
                 let kind = if is_chara { "配列型変数のキャラ変数" } else { "配列型変数" };
                 return Err(EmueraError::code(format!(
                     "{kind}{var_name}の存在しない次元の長さを取得しようとしました"
                 )));
             }
-            Ok(Value::Int(lens[(dim - first_dim) as usize] as i64))
+            Ok(Value::Int(lens[index as usize] as i64))
         }
         BuiltinMethodId::FindElement | BuiltinMethodId::FindLastElement => {
             let Some(Some(Expr::Var(v))) = args.first() else {

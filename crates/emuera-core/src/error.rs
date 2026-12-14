@@ -183,6 +183,14 @@ pub enum EmueraError {
         position: Option<ScriptPosition>,
     },
 
+    /// A .NET exception C# Emuera does not catch as CodeEE (it reports "予期しないエラー").
+    /// `message` is `{exception type}:{exception message}`, as C# prints it.
+    #[error("{message}")]
+    Unexpected {
+        message: String,
+        position: Option<ScriptPosition>,
+    },
+
     #[error("File error: {message}")]
     File { message: String },
 
@@ -212,11 +220,28 @@ impl EmueraError {
         }
     }
 
+    /// C# `IndexOutOfRangeException` from indexing a .NET array out of range.
+    pub fn index_out_of_range() -> Self {
+        Self::Unexpected {
+            message: "System.IndexOutOfRangeException:インデックスが配列の境界外です。".to_owned(),
+            position: None,
+        }
+    }
+
+    /// C# `NullReferenceException` from dereferencing a missing object.
+    pub fn null_reference() -> Self {
+        Self::Unexpected {
+            message: "System.NullReferenceException:オブジェクト参照がオブジェクト インスタンスに設定されていません。".to_owned(),
+            position: None,
+        }
+    }
+
     pub fn position(&self) -> Option<&ScriptPosition> {
         match self {
             Self::Code { position, .. }
             | Self::Exe { position, .. }
             | Self::NotImpl { position, .. }
+            | Self::Unexpected { position, .. }
             | Self::IdentifierNotFound { position, .. } => position.as_ref(),
             Self::File { .. } | Self::Io(_) => None,
         }

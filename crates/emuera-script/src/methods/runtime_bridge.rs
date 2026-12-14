@@ -1161,6 +1161,10 @@ pub fn eval(
                     .map_err(|e| graphics_err(id, e))?
                     != 0
             };
+            if !sprite_exists && id == BuiltinMethodId::SpriteAnimeAddFrame {
+                // C# `if (img == null && !img.IsCreated)` dereferences the missing sprite.
+                return Err(EmueraError::null_reference());
+            }
             if sprite_exists != (id == BuiltinMethodId::SpriteAnimeAddFrame) {
                 return Ok(Value::Int(0));
             }

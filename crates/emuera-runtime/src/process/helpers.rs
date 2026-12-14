@@ -31,6 +31,13 @@ pub(super) fn attach_pos(e: EmueraError, pos: Option<PositionRef<'_>>) -> Emuera
             message,
             position: Some(pos.to_owned()),
         },
+        EmueraError::Unexpected {
+            message,
+            position: None,
+        } => EmueraError::Unexpected {
+            message,
+            position: Some(pos.to_owned()),
+        },
         EmueraError::IdentifierNotFound {
             name,
             message,

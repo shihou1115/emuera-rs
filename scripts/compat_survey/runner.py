@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 DIAGNOSTIC = Path(".survey-diagnostic.json")
+UNEXPECTED = re.compile(r"System\.[A-Za-z.]+Exception:")
 POSITION = re.compile(r"^(?P<message>.*) \((?P<file>[^():]+\.(?:ERB|ERH)):(?P<line>\d+)\)$", re.I | re.S)
 
 
@@ -82,6 +83,9 @@ def main():
             for prefix in ("Error: ", "Code error: "):
                 message = message.removeprefix(prefix)
             stop = {"file": name, "line": int(match["line"]), "message": message}
+            if UNEXPECTED.match(message):
+                # A .NET exception C# does not catch as CodeEE (EmueraError::Unexpected).
+                stop["kind"] = "unexpected_runtime"
             DIAGNOSTIC.write_text(json.dumps({"stop": stop}, ensure_ascii=False), encoding="utf-8")
         sys.stderr.write(error + "\n")
     else:
