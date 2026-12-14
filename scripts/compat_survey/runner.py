@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 DIAGNOSTIC = Path(".survey-diagnostic.json")
+SCRIPT_END = "予期しないスクリプト終端です"
 UNEXPECTED = re.compile(r"System\.[A-Za-z.]+Exception:")
 POSITION = re.compile(r"^(?P<message>.*) \((?P<file>[^():]+\.(?:ERB|ERH)):(?P<line>\d+)\)$", re.I | re.S)
 
@@ -86,6 +87,10 @@ def main():
             if UNEXPECTED.match(message):
                 # A .NET exception C# does not catch as CodeEE (EmueraError::Unexpected).
                 stop["kind"] = "unexpected_runtime"
+            DIAGNOSTIC.write_text(json.dumps({"stop": stop}, ensure_ascii=False), encoding="utf-8")
+        elif error.strip() == SCRIPT_END:
+            # C# handleExceptionInSystemProc: the script ran off its end ("関数の終端でエラー").
+            stop = {"kind": "script_end", "message": SCRIPT_END}
             DIAGNOSTIC.write_text(json.dumps({"stop": stop}, ensure_ascii=False), encoding="utf-8")
         sys.stderr.write(error + "\n")
     else:
