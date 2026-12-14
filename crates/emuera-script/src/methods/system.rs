@@ -125,26 +125,19 @@ pub fn eval(
         }
         BuiltinMethodId::GetMillisecond => Ok(Value::Int(ticks_since_0001_ms())),
         BuiltinMethodId::GetSecond => Ok(Value::Int(ticks_since_0001_ms().div_euclid(1000))),
-        BuiltinMethodId::GetConfig => {
-            let key = eval_str(args[0].as_ref().unwrap(), ctx)?;
-            match ctx.config.get_config_in_erb(ctx.replace, &key) {
-                Ok(ErbConfigValue::Int(v)) => Ok(Value::Int(v)),
-                Ok(ErbConfigValue::Str(_)) => Err(EmueraError::code(format!(
-                    "コンフィグ\"{key}\"は整数型ではありません"
-                ))),
-                Err(msg) => Err(EmueraError::code(msg)),
-            }
-        }
-        BuiltinMethodId::GetConfigS => {
-            let key = eval_str(args[0].as_ref().unwrap(), ctx)?;
-            match ctx.config.get_config_in_erb(ctx.replace, &key) {
-                Ok(ErbConfigValue::Str(s)) => Ok(Value::Str(s)),
-                Ok(ErbConfigValue::Int(_)) => Err(EmueraError::code(format!(
-                    "コンフィグ\"{key}\"は文字列型ではありません"
-                ))),
-                Err(msg) => Err(EmueraError::code(msg)),
-            }
-        }
+        // C# GetConfigMethod: empty name, "{func}関数:{errMes}" and the type-mismatch wording.
+        BuiltinMethodId::GetConfig => match get_config_term("GETCONFIG", args, ctx)? {
+            ErbConfigValue::Int(v) => Ok(Value::Int(v)),
+            ErbConfigValue::Str(_) => Err(EmueraError::code(
+                "GETCONFIG関数:型が違います（GETCONFIGS関数を使用してください）",
+            )),
+        },
+        BuiltinMethodId::GetConfigS => match get_config_term("GETCONFIGS", args, ctx)? {
+            ErbConfigValue::Str(s) => Ok(Value::Str(s)),
+            ErbConfigValue::Int(_) => Err(EmueraError::code(
+                "GETCONFIGS関数:型が違います（GETCONFIG関数を使用してください）",
+            )),
+        },
         BuiltinMethodId::ColorFromRgb => {
             let r = eval_int(args[0].as_ref().unwrap(), ctx)?;
             let g = eval_int(args[1].as_ref().unwrap(), ctx)?;
@@ -318,6 +311,20 @@ fn opt_int(
         Some(e) => Ok(Some(eval_int(e, ctx)?)),
         None => Ok(None),
     }
+}
+
+fn get_config_term(
+    func: &str,
+    args: &[Option<Expr>],
+    ctx: &mut EvalContext<'_>,
+) -> Result<ErbConfigValue, EmueraError> {
+    let key = eval_str(args[0].as_ref().unwrap(), ctx)?;
+    if key.is_empty() {
+        return Err(EmueraError::code(format!("{func}関数に空文字列が渡されました")));
+    }
+    ctx.config
+        .get_config_in_erb(ctx.replace, &key)
+        .map_err(|msg| EmueraError::code(format!("{func}関数:{msg}")))
 }
 
 #[cfg(test)]
