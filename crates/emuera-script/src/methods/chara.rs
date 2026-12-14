@@ -144,13 +144,17 @@ pub fn eval(
 ) -> Result<Value, EmueraError> {
     match id {
         BuiltinMethodId::GetChara => {
+            // C# GetcharaMethod: without CompatiSPChara the second argument is not evaluated.
+            // With it, only non-SP characters match unless the flag allows an SP fallback.
             let no = eval_int_arg(args, 0, ctx)?;
-            let check_non_sp = opt_int(args, 1, ctx)?.unwrap_or(0) != 0;
-            let idx = if check_non_sp {
-                var_eval::get_chara_use_sp(no, false, ctx)
-            } else {
-                var_eval::get_chara(no, ctx)
-            };
+            if !ctx.config.compati_sp_chara {
+                return Ok(Value::Int(var_eval::get_chara(no, ctx)));
+            }
+            let check_sp = opt_int(args, 1, ctx)?.unwrap_or(0) != 0;
+            let mut idx = var_eval::get_chara_use_sp(no, false, ctx);
+            if idx == -1 && check_sp {
+                idx = var_eval::get_chara_use_sp(no, true, ctx);
+            }
             Ok(Value::Int(idx))
         }
         BuiltinMethodId::GetSpChara => {

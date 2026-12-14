@@ -2985,3 +2985,13 @@ QUIT\n@MARK(X)\n#FUNCTION\nB = B * 10 + X\nRETURNF X\n";
     assert!(lines.contains("V432"), "{lines}");
     assert!(lines.contains("C1015"), "{lines}");
 }
+
+#[test]
+fn getchara_ignores_the_second_argument_without_compati_sp_chara() {
+    // C# GetcharaMethod skips argument 1 entirely unless CompatiSPChara is on (Survey SPCHARAINVOKE).
+    let script = "\n@SYSTEM_TITLE\nADDVOIDCHARA\nNO:0 = 7\nPRINTFORML G{GETCHARA(7, 1 / (A - A))}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("G0"), "{lines}");
+}
