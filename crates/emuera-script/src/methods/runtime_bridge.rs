@@ -1181,6 +1181,30 @@ pub fn eval(
             };
             invoker.call_graphics(call, &mut env).map(Value::Int).map_err(|e| graphics_err(id, e))
         }
+        BuiltinMethodId::SpriteMove | BuiltinMethodId::SpriteSetPos => {
+            // C# SpriteSetPosMethod returns 0 for a missing sprite before reading the point.
+            let pos = ctx.position.map(emuera_core::PositionRef::to_owned);
+            let name = arg_str(args, 0, ctx)?;
+            let mut rest = args.to_vec();
+            rest[0] = Some(Expr::Str(name.as_str().into()));
+            let exists = {
+                let Some((invoker, mut env)) = ctx.split_user() else {
+                    return Err(not_impl_bridge(id, &pos));
+                };
+                invoker
+                    .call_graphics(GraphicsCall::SpriteCreated { name }, &mut env)
+                    .map_err(|e| graphics_err(id, e))?
+                    != 0
+            };
+            if !exists {
+                return Ok(Value::Int(0));
+            }
+            let call = build_graphics_call(id, &rest, ctx)?;
+            let Some((invoker, mut env)) = ctx.split_user() else {
+                return Err(not_impl_bridge(id, &pos));
+            };
+            invoker.call_graphics(call, &mut env).map(Value::Int).map_err(|e| graphics_err(id, e))
+        }
         BuiltinMethodId::GGetColor | BuiltinMethodId::SpriteGetColor => {
             // C# returns -1 for a missing image/sprite before it reads the point arguments.
             let pos = ctx.position.map(emuera_core::PositionRef::to_owned);

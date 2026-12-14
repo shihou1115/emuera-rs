@@ -3040,3 +3040,13 @@ PRINTFORML T{B} {LOCAL:1} [%LOCALS:0%][%LOCALS:1%][%LOCALS:2%]\nQUIT\n\
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("T1 3 [a][&lt;b&gt;][c]"), "{lines}");
 }
+
+#[test]
+fn spritemove_returns_zero_for_a_missing_sprite_before_reading_the_point() {
+    // C# SpriteSetPosMethod checks the sprite before ReadPoint (Survey SPRITEPOS221).
+    let script = "\n@SYSTEM_TITLE\nB = SPRITEMOVE(\"NOSPRITE\", 1 / (A - A), 0)\nC = SPRITESETPOS(\"NOSPRITE\", 0, 1 / (A - A))\nPRINTFORML M{B}{C}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("M00"), "{lines}");
+}
