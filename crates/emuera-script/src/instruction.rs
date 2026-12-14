@@ -1691,9 +1691,10 @@ pub const fn instruction_meta(code: FunctionCode) -> InstructionMeta {
         C::RETURNFORM => ("RETURNFORM", A::SpReturnForm),
         C::RETURNF => ("RETURNF", A::SpReturnF),
 
-        C::STRLEN => ("STRLEN", A::StrExpression),
+        // C# STRLEN_Instruction uses STR_NULLABLE: the raw text, quotes included.
+        C::STRLEN => ("STRLEN", A::StrRaw),
         C::STRLENFORM => ("STRLENFORM", A::FormStrNullable),
-        C::STRLENU => ("STRLENU", A::StrExpression),
+        C::STRLENU => ("STRLENU", A::StrRaw),
         C::STRLENFORMU => ("STRLENFORMU", A::FormStrNullable),
         C::SWAPCHARA => ("SWAPCHARA", A::IntAny),
         C::COPYCHARA => ("COPYCHARA", A::IntAny),

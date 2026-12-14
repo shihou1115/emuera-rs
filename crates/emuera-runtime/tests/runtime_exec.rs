@@ -3016,3 +3016,13 @@ fn strlens_counts_a_non_bmp_character_as_two_replacement_bytes() {
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("L2 2"), "{lines}");
 }
+
+#[test]
+fn strlen_instruction_measures_the_raw_argument_text() {
+    // C# STRLEN/STRLENU use STR_NULLABLE, so quotes are part of the text (Survey ARGBOUND246).
+    let script = "\n@SYSTEM_TITLE\nSTRLEN \"abc\"\nPRINTFORML L{RESULT}\nSTRLENU abc\nPRINTFORML U{RESULT}\nQUIT\n";
+    let (_root, _saves, mut process) = fixture(script, "", true);
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(lines.contains("L5") && lines.contains("U3"), "{lines}");
+}
