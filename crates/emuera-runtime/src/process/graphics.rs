@@ -153,9 +153,7 @@ impl RuntimeMethodInvoker<'_> {
             }
             GDispose { id } => {
                 let id = graphics_id(id)?;
-                if graphics_size(contents, id).is_none() { return Ok(0) }
-                contents.graphics_mut(id).g_dispose();
-                Ok(1)
+                Ok(i64::from(contents.dispose_graphics(id)))
             }
             GGetColor { id, x, y } => {
                 let id = graphics_id(id)?;

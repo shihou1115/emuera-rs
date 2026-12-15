@@ -394,7 +394,11 @@ impl UiStateStore {
 
     /// Records the normal (restored) geometry, or only the maximized flag while maximized.
     pub fn record(&self, position: Option<(i32, i32)>, size: Option<(u32, u32)>, maximized: bool, minimized: bool) {
-        if !self.is_tracking() || self.is_suppressed() || minimized {
+        if !self.is_tracking()
+            || self.is_suppressed()
+            || minimized
+            || size.is_some_and(|(w, h)| w == 0 || h == 0)
+        {
             return;
         }
         let Ok(mut state) = self.state.lock() else { return };
@@ -467,7 +471,7 @@ pub fn window_monitor_rects<R: Runtime>(window: &Window<R>) -> Vec<MonitorRect> 
 
 // Saved dimensions are client pixels, but the work area must contain the
 // entire window, including the native menu, title bar and resize borders.
-fn clamp_framed_window(saved: &UiPersistedState, monitors: &[MonitorRect], frame: (u32, u32)) -> Option<RestoredGeometry> {
+pub fn clamp_framed_window(saved: &UiPersistedState, monitors: &[MonitorRect], frame: (u32, u32)) -> Option<RestoredGeometry> {
     let outer = UiPersistedState {
         width: Some(saved.width?.max(MIN_WINDOW_WIDTH).saturating_add(frame.0)),
         height: Some(saved.height?.max(MIN_WINDOW_HEIGHT).saturating_add(frame.1)),
@@ -479,6 +483,99 @@ fn clamp_framed_window(saved: &UiPersistedState, monitors: &[MonitorRect], frame
     Some(geometry)
 }
 
+trait RestoreWindowOps {
+    fn monitors(&self) -> Vec<MonitorRect>;
+    fn frame_size(&self) -> (u32, u32);
+    fn scale_factor(&self) -> f64;
+    fn outer_position(&self) -> Option<(i32, i32)>;
+    fn inner_size(&self) -> Option<(u32, u32)>;
+    fn set_size(&self, width: u32, height: u32);
+    fn set_position(&self, x: i32, y: i32);
+    fn maximize(&self);
+    fn show(&self);
+    fn sync_events(&self);
+}
+
+struct WebviewRestoreOps<'a, R: Runtime>(&'a WebviewWindow<R>);
+
+impl<R: Runtime> RestoreWindowOps for WebviewRestoreOps<'_, R> {
+    fn monitors(&self) -> Vec<MonitorRect> {
+        monitor_rects(self.0)
+    }
+
+    fn frame_size(&self) -> (u32, u32) {
+        self.0.outer_size().ok().zip(self.0.inner_size().ok())
+            .map(|(outer, inner)| (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height)))
+            .unwrap_or_default()
+    }
+
+    fn scale_factor(&self) -> f64 {
+        self.0.scale_factor().unwrap_or(1.0)
+    }
+
+    fn outer_position(&self) -> Option<(i32, i32)> {
+        self.0.outer_position().ok().map(|p| (p.x, p.y))
+    }
+
+    fn inner_size(&self) -> Option<(u32, u32)> {
+        self.0.inner_size().ok().map(|s| (s.width, s.height))
+    }
+
+    fn set_size(&self, width: u32, height: u32) {
+        let _ = self.0.set_size(PhysicalSize::new(width, height));
+    }
+
+    fn set_position(&self, x: i32, y: i32) {
+        let _ = self.0.set_position(PhysicalPosition::new(x, y));
+    }
+
+    fn maximize(&self) {
+        let _ = self.0.maximize();
+    }
+
+    fn show(&self) {
+        let _ = self.0.show();
+    }
+
+    fn sync_events(&self) {
+        let _ = self.0.is_maximized();
+    }
+}
+
+fn apply_restored_window_geometry<W: RestoreWindowOps>(window: &W, saved: &UiPersistedState) {
+    let scale0 = window.scale_factor();
+    let frame0 = window.frame_size();
+    let monitors0 = window.monitors();
+    if let Some(initial) = clamp_framed_window(saved, &monitors0, frame0) {
+        window.set_size(initial.width, initial.height);
+        if let Some((x0, y0)) = initial.position {
+            window.set_position(x0, y0);
+        }
+        // Moving across mixed-DPI monitors triggers WM_DPICHANGED (rescaling the physical size and
+        // altering non-client frame thickness), so re-clamp and correct size/position on arrival.
+        let scale1 = window.scale_factor();
+        let frame1 = window.frame_size();
+        let monitors1 = window.monitors();
+        let final_geom = clamp_framed_window(saved, &monitors1, frame1).unwrap_or(initial);
+        if window.inner_size() != Some((final_geom.width, final_geom.height))
+            || frame1 != frame0
+            || (scale1 - scale0).abs() > 0.001
+        {
+            window.set_size(final_geom.width, final_geom.height);
+        }
+        if let Some((fx, fy)) = final_geom.position
+            && (window.outer_position() != Some((fx, fy)) || Some((fx, fy)) != initial.position)
+        {
+            window.set_position(fx, fy);
+        }
+    }
+    if saved.maximized {
+        window.maximize();
+    }
+    window.show();
+    window.sync_events();
+}
+
 /// Startup: loads `ui_state.json` and applies the clamped geometry while the window is still hidden
 /// (`"visible": false` in `tauri.conf.json`). Request maximization before showing the window
 /// so the restored normal rectangle is not briefly visible on startup.
@@ -487,20 +584,10 @@ fn clamp_framed_window(saved: &UiPersistedState, monitors: &[MonitorRect], frame
 /// and `outer_position()` / `Moved` report the outer position, which `set_position` sets.
 pub fn restore_main_window<R: Runtime>(window: &WebviewWindow<R>, store: &UiStateStore, dir: PathBuf) {
     let saved = store.init(dir);
-    let frame = window.outer_size().ok().zip(window.inner_size().ok())
-        .map(|(outer, inner)| (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height)))
-        .unwrap_or_default();
-    if let Some(geometry) = clamp_framed_window(&saved, &monitor_rects(window), frame) {
-        let _ = window.set_size(PhysicalSize::new(geometry.width, geometry.height));
-        if let Some((x, y)) = geometry.position {
-            let _ = window.set_position(PhysicalPosition::new(x, y));
-        }
-    }
-    if saved.maximized {
-        let _ = window.maximize();
-    }
-    let _ = window.show();
-    store.start_tracking();
+    store.with_tracking_paused(|| {
+        apply_restored_window_geometry(&WebviewRestoreOps(window), &saved);
+        store.start_tracking();
+    });
 }
 
 // Windows can deliver Moved for the maximized frame before Resized updates
@@ -535,6 +622,9 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
             store.record(Some((pos.x, pos.y)), None, maximized, minimized);
         }
         WindowEvent::Resized(size) => {
+            if size.width == 0 || size.height == 0 {
+                return;
+            }
             let (maximized, minimized) = flags();
             let position = window.outer_position().ok().map(|p| (p.x, p.y));
             store.record(position, Some((size.width, size.height)), maximized, minimized);
@@ -645,6 +735,10 @@ mod tests {
         let left = MonitorRect { x: -1920, y: 40, ..PRIMARY };
         assert!(covers(-1932, 28, 1944, 1064, left));
         assert!(!covers(-8, -8, 800, 600, PRIMARY));
+        // Covers 150% (-12) and 200% (-16) DPI invisible frame borders as well as top-taskbar negative monitors.
+        let hidpi_top = MonitorRect { x: -2560, y: 60, width: 2560, height: 1380 };
+        assert!(covers(-2572, 48, 2584, 1404, hidpi_top));
+        assert!(covers(-2576, 44, 2592, 1412, hidpi_top));
         assert!(!covers(0, 0, 1920, 1040, PRIMARY));
     }
 
@@ -711,5 +805,233 @@ mod tests {
         assert!(store.is_tracking());
         store.record(Some((20, 30)), Some((900, 700)), false, false);
         assert!(store.has_saved_geometry());
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct ScaledMonitor {
+        rect: MonitorRect,
+        scale: f64,
+        frame: (u32, u32),
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum OpCall {
+        SetSize(u32, u32),
+        SetPosition(i32, i32),
+        Maximize,
+        Show,
+        SyncEvents,
+    }
+
+    struct FakeMixedDpiWindow {
+        monitors: Vec<ScaledMonitor>,
+        pos: std::cell::Cell<(i32, i32)>,
+        inner: std::cell::Cell<(u32, u32)>,
+        scale: std::cell::Cell<f64>,
+        frame: std::cell::Cell<(u32, u32)>,
+        calls: std::cell::RefCell<Vec<OpCall>>,
+    }
+
+    impl FakeMixedDpiWindow {
+        fn new(monitors: Vec<ScaledMonitor>, pos: (i32, i32), inner: (u32, u32)) -> Self {
+            let current = Self::pick_monitor(&monitors, pos, inner, monitors[0].frame);
+            Self {
+                monitors,
+                pos: std::cell::Cell::new(pos),
+                inner: std::cell::Cell::new(inner),
+                scale: std::cell::Cell::new(current.scale),
+                frame: std::cell::Cell::new(current.frame),
+                calls: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        fn pick_monitor(monitors: &[ScaledMonitor], pos: (i32, i32), inner: (u32, u32), frame: (u32, u32)) -> ScaledMonitor {
+            let ow = i64::from(inner.0 + frame.0);
+            let oh = i64::from(inner.1 + frame.1);
+            monitors.iter()
+                .max_by_key(|m| {
+                    let (w, h) = overlap(i64::from(pos.0), i64::from(pos.1), ow, oh, &m.rect);
+                    w * h
+                })
+                .copied()
+                .unwrap_or(monitors[0])
+        }
+    }
+
+    impl RestoreWindowOps for FakeMixedDpiWindow {
+        fn monitors(&self) -> Vec<MonitorRect> {
+            self.monitors.iter().map(|m| m.rect).collect()
+        }
+
+        fn frame_size(&self) -> (u32, u32) {
+            self.frame.get()
+        }
+
+        fn scale_factor(&self) -> f64 {
+            self.scale.get()
+        }
+
+        fn outer_position(&self) -> Option<(i32, i32)> {
+            Some(self.pos.get())
+        }
+
+        fn inner_size(&self) -> Option<(u32, u32)> {
+            Some(self.inner.get())
+        }
+
+        fn set_size(&self, width: u32, height: u32) {
+            self.calls.borrow_mut().push(OpCall::SetSize(width, height));
+            self.inner.set((width, height));
+        }
+
+        fn set_position(&self, x: i32, y: i32) {
+            self.calls.borrow_mut().push(OpCall::SetPosition(x, y));
+            self.pos.set((x, y));
+            let old_scale = self.scale.get();
+            let next = Self::pick_monitor(&self.monitors, (x, y), self.inner.get(), self.frame.get());
+            if (next.scale - old_scale).abs() > 0.001 {
+                // Simulate Win32 WM_DPICHANGED rescaling physical client size on DPI transition.
+                let ratio = next.scale / old_scale;
+                let (w, h) = self.inner.get();
+                let scaled_w = (f64::from(w) * ratio).round().max(1.0) as u32;
+                let scaled_h = (f64::from(h) * ratio).round().max(1.0) as u32;
+                self.inner.set((scaled_w, scaled_h));
+                self.scale.set(next.scale);
+                self.frame.set(next.frame);
+            }
+        }
+
+        fn maximize(&self) {
+            self.calls.borrow_mut().push(OpCall::Maximize);
+        }
+
+        fn show(&self) {
+            self.calls.borrow_mut().push(OpCall::Show);
+        }
+
+        fn sync_events(&self) {
+            self.calls.borrow_mut().push(OpCall::SyncEvents);
+        }
+    }
+
+    #[test]
+    fn mixed_dpi_restore_corrects_os_rescale_and_frame_thickness() {
+        let primary_100 = ScaledMonitor {
+            rect: MonitorRect { x: 0, y: 0, width: 1920, height: 1032 },
+            scale: 1.0,
+            frame: (16, 59),
+        };
+        let right_150 = ScaledMonitor {
+            rect: MonitorRect { x: 1920, y: 0, width: 2560, height: 1380 },
+            scale: 1.5,
+            frame: (24, 88),
+        };
+        let win = FakeMixedDpiWindow::new(vec![primary_100, right_150], (0, 0), (1097, 720));
+        let saved = UiPersistedState {
+            x: Some(2100), y: Some(120), width: Some(1000), height: Some(700), ..Default::default()
+        };
+        apply_restored_window_geometry(&win, &saved);
+        assert_eq!(win.inner.get(), (1000, 700));
+        assert_eq!(win.pos.get(), (2100, 120));
+        assert_eq!(*win.calls.borrow(), vec![
+            OpCall::SetSize(1000, 700),
+            OpCall::SetPosition(2100, 120),
+            OpCall::SetSize(1000, 700),
+            OpCall::Show,
+            OpCall::SyncEvents,
+        ]);
+    }
+
+    #[test]
+    fn mixed_dpi_left_negative_monitor_avoids_straddle_and_clamps_bottom_taskbar() {
+        let primary_100 = ScaledMonitor {
+            rect: MonitorRect { x: 0, y: 0, width: 1920, height: 1032 },
+            scale: 1.0,
+            frame: (16, 59),
+        };
+        let left_150 = ScaledMonitor {
+            rect: MonitorRect { x: -1920, y: 0, width: 1920, height: 1032 },
+            scale: 1.5,
+            frame: (24, 88),
+        };
+        // Saved bottom edge fits 100% frame (y=573 + h=400 + 59 = 1032), but overflows 150% frame (88) by 29px.
+        let win = FakeMixedDpiWindow::new(vec![primary_100, left_150], (0, 0), (1097, 720));
+        let saved = UiPersistedState {
+            x: Some(-510), y: Some(573), width: Some(500), height: Some(400), ..Default::default()
+        };
+        apply_restored_window_geometry(&win, &saved);
+        assert_eq!(win.inner.get(), (500, 400));
+        assert_eq!(win.pos.get(), (-524, 544));
+        assert_eq!(win.scale.get(), 1.5);
+    }
+
+    #[test]
+    fn mixed_dpi_downscale_200_to_100_and_maximized_order() {
+        let primary_200 = ScaledMonitor {
+            rect: MonitorRect { x: 0, y: 0, width: 3840, height: 2064 },
+            scale: 2.0,
+            frame: (32, 118),
+        };
+        let right_100 = ScaledMonitor {
+            rect: MonitorRect { x: 3840, y: 0, width: 1920, height: 1032 },
+            scale: 1.0,
+            frame: (16, 59),
+        };
+        let win = FakeMixedDpiWindow::new(vec![primary_200, right_100], (0, 0), (1097, 720));
+        let saved = UiPersistedState {
+            x: Some(4000), y: Some(100), width: Some(1200), height: Some(800), maximized: true, zoom: None
+        };
+        apply_restored_window_geometry(&win, &saved);
+        assert_eq!(win.inner.get(), (1200, 800));
+        assert_eq!(win.pos.get(), (4000, 100));
+        let calls = win.calls.borrow();
+        let max_idx = calls.iter().position(|c| *c == OpCall::Maximize).unwrap();
+        let show_idx = calls.iter().position(|c| *c == OpCall::Show).unwrap();
+        assert!(max_idx < show_idx, "maximize must happen before show on the destination monitor");
+    }
+
+    #[test]
+    fn same_dpi_restore_skips_redundant_pass_two_calls() {
+        let primary_100 = ScaledMonitor {
+            rect: MonitorRect { x: 0, y: 0, width: 1920, height: 1032 },
+            scale: 1.0,
+            frame: (16, 59),
+        };
+        let left_100 = ScaledMonitor {
+            rect: MonitorRect { x: -1920, y: 0, width: 1920, height: 1032 },
+            scale: 1.0,
+            frame: (16, 59),
+        };
+        let win = FakeMixedDpiWindow::new(vec![primary_100, left_100], (0, 0), (1097, 720));
+        let saved = UiPersistedState {
+            x: Some(-1600), y: Some(120), width: Some(900), height: Some(650), ..Default::default()
+        };
+        apply_restored_window_geometry(&win, &saved);
+        assert_eq!(*win.calls.borrow(), vec![
+            OpCall::SetSize(900, 650),
+            OpCall::SetPosition(-1600, 120),
+            OpCall::Show,
+            OpCall::SyncEvents,
+        ]);
+    }
+
+    #[test]
+    fn startup_tracking_grace_suppresses_delayed_default_resize() {
+        let store = UiStateStore::default();
+        let saved = UiPersistedState::default();
+        let primary_100 = ScaledMonitor {
+            rect: MonitorRect { x: 0, y: 0, width: 1920, height: 1032 },
+            scale: 1.0,
+            frame: (16, 59),
+        };
+        let win = FakeMixedDpiWindow::new(vec![primary_100], (0, 0), (1097, 720));
+        store.with_tracking_paused(|| {
+            apply_restored_window_geometry(&win, &saved);
+            store.start_tracking();
+        });
+        assert!(store.is_tracking());
+        // Delayed startup resize / WM_DPICHANGED inside grace must not clobber unconfigured state.
+        store.record(Some((0, 0)), Some((1097, 720)), false, false);
+        assert!(!store.has_saved_geometry());
     }
 }

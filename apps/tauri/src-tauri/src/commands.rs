@@ -304,6 +304,10 @@ fn set_config_window_position(window: &Window, geom: &WindowGeometry) {
     apply_clamped(initial_scale);
     let post_scale = window.scale_factor().unwrap_or(initial_scale);
     if (post_scale - initial_scale).abs() > 0.001 {
+        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            f64::from(geom.inner_width),
+            f64::from(geom.inner_height),
+        )));
         apply_clamped(post_scale);
     }
 }

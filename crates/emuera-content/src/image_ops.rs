@@ -98,7 +98,11 @@ impl GraphicsImage {
     }
 
     pub fn g_get_color(&self, x: i32, y: i32) -> u32 {
-        get_color(self.canvas.get(), i64::from(x), i64::from(y))
+        self.g_get_color_i64(i64::from(x), i64::from(y))
+    }
+
+    pub(crate) fn g_get_color_i64(&self, x: i64, y: i64) -> u32 {
+        self.canvas.get_color(x, y)
     }
 
     pub fn g_fill_rectangle(&mut self, rect: Rect, default_bg_argb: u32) {

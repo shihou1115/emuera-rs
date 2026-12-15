@@ -48,6 +48,13 @@ impl Canvas {
         self.pixels.get_or_init(|| self.tiles.as_ref().map_or_else(|| RgbaImage::new(0, 0), Tiles::decode))
     }
 
+    pub(crate) fn get_color(&self, x: i64, y: i64) -> u32 {
+        if let Some(pixels) = self.pixels.get() {
+            return crate::image_ops::get_color(pixels, x, y);
+        }
+        self.tiles.as_ref().map_or(0, |tiles| tiles.get_color(x, y))
+    }
+
     /// The pixels for writing; the tiled form no longer matches them afterwards.
     pub(crate) fn get_mut(&mut self) -> &mut RgbaImage {
         self.get();
@@ -109,6 +116,26 @@ impl Tiles {
         }
         image
     }
+
+    fn get_color(&self, x: i64, y: i64) -> u32 {
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            return 0;
+        };
+        if x >= self.width || y >= self.height {
+            return 0;
+        }
+        let tx = x / TILE;
+        let ty = y / TILE;
+        let index = ty as usize * self.columns() as usize + tx as usize;
+        let Some(Some(tile)) = self.tiles.get(index) else {
+            return 0;
+        };
+        let lx = (x % TILE) as usize;
+        let ly = (y % TILE) as usize;
+        let offset = (ly * TILE as usize + lx) * 4;
+        let [r, g, b, a] = [tile[offset], tile[offset + 1], tile[offset + 2], tile[offset + 3]];
+        u32::from_be_bytes([a, r, g, b])
+    }
 }
 
 /// The distinct tiles of every tiled canvas.
@@ -160,13 +187,23 @@ impl TileStore {
         Some(shared)
     }
 
-    /// Forgets the tiles no canvas uses any more.
-    pub(crate) fn prune(&mut self) {
+    /// Forgets the tiles no canvas uses any more and shrinks excess bucket capacity after bursts.
+    pub(crate) fn prune(&mut self) -> usize {
+        let before = self.tiles.len();
         self.tiles.retain(|tile| Arc::strong_count(tile) > 1);
+        let threshold = self.tiles.len().saturating_mul(4).max(4096);
+        if self.tiles.capacity() > threshold {
+            self.tiles.shrink_to(self.tiles.len().saturating_mul(2));
+        }
+        before - self.tiles.len()
     }
 
     pub(crate) fn len(&self) -> usize {
         self.tiles.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tiles.is_empty()
     }
 }
 
@@ -231,8 +268,46 @@ mod tests {
         empty.compact(&mut store);
         assert_eq!(store.len(), distinct + 1, "transparent tiles are not stored");
         drop(second);
-        store.prune();
+        assert_eq!(store.prune(), 1);
         assert_eq!(store.len(), distinct);
         assert_eq!(empty.get(), &RgbaImage::new(64, 64));
+    }
+
+    #[test]
+    fn get_color_reads_tiled_canvas_without_decoding() {
+        let mut store = TileStore::default();
+        let image = picture(37, 29, 11);
+        let mut canvas = Canvas::new(image.clone());
+        canvas.compact(&mut store);
+        assert_eq!(canvas.decoded_bytes(), 0);
+        for (x, y) in [(0, 0), (15, 15), (16, 0), (36, 28), (5, 0), (-1, 0), (0, -1), (37, 0), (0, 29)] {
+            let expected = if x >= 0 && y >= 0 && x < 37 && y < 29 {
+                let p = image.get_pixel(x as u32, y as u32).0;
+                u32::from_be_bytes([p[3], p[0], p[1], p[2]])
+            } else {
+                0
+            };
+            assert_eq!(canvas.get_color(i64::from(x), i64::from(y)), expected, "at ({x}, {y})");
+        }
+        assert_eq!(canvas.decoded_bytes(), 0, "pixel read must not decode tiled canvas");
+    }
+
+    #[test]
+    fn prune_returns_count_and_shrinks_excess_capacity() {
+        let mut store = TileStore::default();
+        let mut canvases: Vec<Canvas> = (0..10)
+            .map(|seed| {
+                let mut c = Canvas::new(picture(512, 512, seed + 1));
+                c.compact(&mut store);
+                c
+            })
+            .collect();
+        let peak_len = store.len();
+        assert!(peak_len > 4096);
+        let peak_cap = store.tiles.capacity();
+        canvases.clear();
+        assert_eq!(store.prune(), peak_len);
+        assert!(store.is_empty());
+        assert!(store.tiles.capacity() < peak_cap, "capacity {} should shrink below peak {}", store.tiles.capacity(), peak_cap);
     }
 }

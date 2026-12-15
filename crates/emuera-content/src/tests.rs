@@ -598,3 +598,61 @@ fn composing_many_pictures_tiles_all_but_the_one_being_drawn() {
         assert_eq!(image.g_get_color(511, 511), u32::from_be_bytes([(511u32 ^ 511) as u8, 255, 0, 9]));
     }
 }
+
+#[test]
+fn g_get_color_and_sprite_get_color_on_tiled_graphics_do_not_decode() {
+    let mut store = ContentStore::default();
+    for id in 0..20 {
+        composed(&mut store, id, id as u32);
+    }
+    let sprite = SpriteG::new(store.graphics(7).unwrap(), Rect::new(2, 1, 10, 10));
+    store.insert_sprite("S_TILE", Sprite::SpriteG(sprite));
+    store.compact_idle_graphics();
+    assert_eq!(store.graphics_memory().0, 0);
+
+    for id in 0..20 {
+        assert_eq!(
+            store.graphics(id).unwrap().g_get_color(4, 3),
+            u32::from_be_bytes([255, id as u8, 4, 3]),
+        );
+    }
+    assert_eq!(
+        store.sprite_get_color("S_TILE", 2, 2).unwrap(),
+        u32::from_be_bytes([255, 7, 4, 3]),
+    );
+    assert_eq!(store.graphics_memory().0, 0, "pixel queries must leave tiled canvases compacted");
+}
+
+#[test]
+fn dispose_graphics_prunes_orphaned_tiles_on_idle_below_budget_and_preserves_epoch() {
+    let mut store = ContentStore::default();
+    for id in 0..20 {
+        composed(&mut store, id, id as u32);
+    }
+    let sprite = SpriteG::new(store.graphics(1).unwrap(), Rect::new(0, 0, 512, 512));
+    store.insert_sprite("REVIVE", Sprite::SpriteG(sprite));
+    store.compact_idle_graphics();
+    assert!(store.graphics_memory().1 > 0);
+
+    // Keep slot 0 alive with an active canvas, dispose 1..20 so idle decoded stays below 16 MiB.
+    for id in 1..20 {
+        assert!(store.dispose_graphics(id));
+    }
+    assert!(!store.dispose_graphics(1));
+    assert_eq!(store.sprite_size("REVIVE"), None);
+    let tiles_before_idle = store.graphics_memory().1;
+    store.graphics_mut(20).g_create(64, 64).unwrap();
+    store.compact_idle_graphics();
+    let tiles_after_idle = store.graphics_memory().1;
+    assert!(tiles_after_idle < tiles_before_idle, "orphaned tiles from disposed slots should prune below budget");
+
+    // Re-creating disposed slot 1 before unload_graphic_list revives SpriteG with same epoch.
+    store.graphics_mut(1).g_create(512, 512).unwrap();
+    assert_eq!(store.sprite_size("REVIVE"), Some((512, 512)));
+
+    // Disposing all monotonic IDs shrinks tiles back to zero.
+    for id in [0, 1, 20] {
+        assert!(store.dispose_graphics(id));
+    }
+    assert_eq!(store.graphics_memory().1, 0);
+}

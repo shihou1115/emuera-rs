@@ -386,6 +386,8 @@ pub struct ContentStore {
     graphics: HashMap<i32, GraphicsImage>,
     /// Tiles of the graphics that are not being drawn to (see `canvas`).
     tiles: TileStore,
+    /// True once graphics writes/disposals since the last prune may have orphaned shared tiles.
+    tiles_dirty: bool,
     graphics_writes: u32,
     graphics_epoch: u64,
     asset_revision: u64,
@@ -475,6 +477,9 @@ impl ContentStore {
     /// of them decoded at once; past the budget, everything but the image written is tiled.
     fn note_graphics_write(&mut self, id: i32) {
         self.bump_revision();
+        if !self.tiles.is_empty() {
+            self.tiles_dirty = true;
+        }
         self.graphics_writes += 1;
         if self.graphics_writes >= GRAPHICS_WRITES_PER_CHECK {
             self.graphics_writes = 0;
@@ -484,13 +489,49 @@ impl ContentStore {
         }
     }
 
+    /// Disposes a created graphics slot, freeing its map entry while preserving `graphics_epoch`
+    /// semantics on re-creation and marking any shared tiles for lazy pruning on idle.
+    pub fn dispose_graphics(&mut self, id: i32) -> bool {
+        let Some(existing) = self.graphics.get(&id) else {
+            return false;
+        };
+        if !existing.is_created() {
+            return false;
+        }
+        if existing.epoch == self.graphics_epoch {
+            self.graphics.remove(&id);
+            let threshold = self.graphics.len().saturating_mul(4).max(1024);
+            if self.graphics.capacity() > threshold {
+                self.graphics.shrink_to(self.graphics.len().saturating_mul(2));
+            }
+        } else if let Some(slot) = self.graphics.get_mut(&id) {
+            slot.g_dispose();
+        }
+        self.bump_revision();
+        if !self.tiles.is_empty() {
+            self.tiles_dirty = true;
+            if self.graphics.is_empty() {
+                self.tiles.prune();
+                self.tiles_dirty = false;
+            }
+        }
+        true
+    }
+
     /// Call when the script stops for input: past a small budget, keeps the pixels of every
-    /// graphics image as shared tiles until they are used again. Only how they are held changes.
+    /// graphics image as shared tiles until they are used again, and prunes orphaned tiles from
+    /// disposed/overwritten graphics even while live decoded pixels stay below budget.
     pub fn compact_idle_graphics(&mut self) {
         if self.decoded_graphics_bytes() > IDLE_DECODED_GRAPHICS_BYTES {
             self.compact_graphics_except(None);
             // The freed pixels are not needed until the next input: give the pages back now.
             emuera_core::reclaim_memory();
+        } else if self.tiles_dirty && !self.tiles.is_empty() {
+            let pruned = self.tiles.prune();
+            self.tiles_dirty = false;
+            if pruned > 0 {
+                emuera_core::reclaim_memory();
+            }
         }
     }
 
@@ -505,6 +546,7 @@ impl ContentStore {
             }
         }
         self.tiles.prune();
+        self.tiles_dirty = false;
         self.graphics_writes = 0;
     }
 
@@ -567,12 +609,24 @@ impl ContentStore {
     /// around `<<` caused precedence garbage): returns true `0xAARRGGBB` matching `GGETCOLOR`.
     pub fn sprite_get_color(&self, name: &str, x: i32, y: i32) -> Result<u32, EmueraError> {
         let Some(sprite) = self.sprite(name) else { return Ok(0) };
-        if matches!(sprite, Sprite::SpriteAnime(_)) {
-            return Err(EmueraError::code("SPRITEGETCOLOR does not support animated sprites"));
+        match sprite {
+            Sprite::SpriteAnime(_) => {
+                Err(EmueraError::code("SPRITEGETCOLOR does not support animated sprites"))
+            }
+            Sprite::SpriteG(sprite) => Ok(self
+                .graphics
+                .get(&sprite.graphics_id)
+                .filter(|image| image.epoch == sprite.graphics_epoch && image.is_created())
+                .map_or(0, |image| {
+                    image.g_get_color_i64(
+                        i64::from(sprite.src_rect.x) + i64::from(x),
+                        i64::from(sprite.src_rect.y) + i64::from(y),
+                    )
+                })),
+            Sprite::SpriteF(_) => Ok(sprite.single_source(self).map_or(0, |(bitmap, src, _)| {
+                get_color(&bitmap, i64::from(src.x) + i64::from(x), i64::from(src.y) + i64::from(y))
+            })),
         }
-        Ok(sprite.single_source(self).map_or(0, |(bitmap, src, _)| {
-            get_color(&bitmap, i64::from(src.x) + i64::from(x), i64::from(src.y) + i64::from(y))
-        }))
     }
 
     pub fn sprite_size(&self, name: &str) -> Option<(i32, i32)> {
@@ -733,6 +787,7 @@ impl ContentStore {
             .fold(self.graphics_epoch, u64::max) + 1;
         self.graphics.clear();
         self.tiles.prune();
+        self.tiles_dirty = false;
     }
 
     pub fn load_contents(&mut self, game_dir: impl AsRef<Path>, config: &Config, diag: &mut DiagnosticSink) -> Result<(), EmueraError> {
