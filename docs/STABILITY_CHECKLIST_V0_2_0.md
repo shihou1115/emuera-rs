@@ -358,7 +358,26 @@ v0.2.0 候補では `session_panics_write_redacted_logs_and_keep_the_worker_aliv
 
 ## 6. 公開後の更新確認
 
-`v0.2.0` が GitHub の最新公開リリースになったら、`v0.1.10` の配布 GUI から本番経路を確認します。ドラフトの段階ではこの更新は通知されません。
+### 6.1 `v0.2.0 → v0.2.1` 本番更新確認（実施済み）
+
+2026-12-16 に GitHub Releases の公開済み `v0.2.1` を対象とし、隔離プロファイルを用いて実測しました。
+
+| 確認内容 | Windows（自己更新） | Linux（手動更新） |
+|---|:---:|:---:|
+| `v0.2.0` が `v0.2.1` の更新と OS に対応する配布物を検出する | [x] | [x] |
+| Windows は自己更新・再起動後、Linux は案内先から手動更新後に、設定を保持して旧セーブから再開できる | [x] | [x] |
+
+- **Windows x64**:
+  - `v0.2.0` 配布 GUI（`emuera-rs.exe` SHA-256 `6DE45C8D8143F251E933F0740BA4BA85D2B8031DFFEBA18BE152701EB866C4A4`）で英語 UI を選択し、同梱デモ「喫茶ひだまり」2 日目を `examples\llm-demo\save05.sav`（SHA-256 `BB0AF7974165627E7F9F0FA29C3BBDD5DABE35EDE62E5F76316320B4E1137343`）へ保存（11 入力）。
+  - `check_for_updates` で `v0.2.1` / `emuera-rs-v0.2.1-windows-x64.zip`（15,119,864 B、SHA-256 `7DBA67D0DDE7340827D995310544C125F6756EB1F65EE3DADFCA0728B9235F0A`、`can_self_update: true`）を検出。
+  - `apply_update` で 7 ファイル置換後に新プロセスが自動再起動し、`emuera-rs.exe` が公式 `v0.2.1`（SHA-256 `2535DA56B5C11AD897E256829A5FDBE2EE827BA52F366E63C9F8100740177B1F`）と一致。同一プロファイル再起動後も英語 UI を保持し、診断バージョン `0.2.1`・警告 `0`、スロット 5 を読み込んで 3 日目へ進行（5 入力、`save05.sav` のハッシュ不変）。
+- **Linux x64（Debian 13 / WSLg）**:
+  - `v0.2.0` 配布 GUI（`emuera-rs` SHA-256 `147F53D531E960224D6805C3E71CD7946F00AC956DAD46C7D3246D0CA93B3F22`）で英語 UI・2 日目 `examples/llm-demo/save05.sav`（SHA-256 `D06A2B6FCA5C1EFBCFF15C0328B691961684A3A9A6E40CABA0EA4F551BC4C676`）保存後、`check_for_updates` で `v0.2.1` / `emuera-rs-v0.2.1-linux-x64.tar.gz`（16,522,900 B、SHA-256 `9E5FA8FB9A8ADD51D7F470D8BBD2B156DF8CE86033544DD48A5E978C218C81B9`、`can_self_update: false`）を検出。
+  - 公式 `.tar.gz` を手動上書き展開後、英語 UI 保持・診断バージョン `0.2.1`・警告 `0`、スロット 5 読込で 3 日目へ進行（5 入力、`save05.sav` のハッシュ不変）。詳細は [LINUX_STABILITY_V0_2_1.md](LINUX_STABILITY_V0_2_1.md) を参照。
+
+### 6.2 `v0.1.10 → v0.2.0` 更新確認（未実施）
+
+`v0.2.0` 公開時点での `v0.1.10` からの本番経路チェックリスト（`v0.2.0 → v0.2.1` の確認を 6.1 で代替実施したため未実施のまま記録）。ドラフトの段階ではこの更新は通知されません。
 
 | 確認内容 | Windows | Linux |
 |---|:---:|:---:|
