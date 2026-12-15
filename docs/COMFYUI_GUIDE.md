@@ -328,6 +328,11 @@ LoRA の追加、Flux Guidance ノードの挿入、ControlNet、アップスケ
 }
 ```
 
+> [!NOTE]
+> `{{prompt}}` を含むテンプレート（モード A）で `{{seed}}`・`{{width}}`・`{{height}}` プレースホルダを省略した場合の挙動:
+> - **`seed`**: リクエスト側（`LLM_IMAGE` 等）で `seed` を明示指定するとサンプラーの数値 `seed` / `noise_seed` を上書きし、省略した場合はテンプレートに書かれた固定の数値シードを保持します。
+> - **`width` / `height`**: リクエスト側で `width` / `height` が明示指定されると、モード B と同じくグラフ内の `EmptyLatentImage` / `EmptySD3LatentImage` ノードの数値を更新します。
+
 #### モード B：未プレースホルダ（raw API JSON）の自動注入
 
 書き出した API JSON をプレースホルダ書き換えなしでそのまま貼った場合（JSON 内に `{{prompt}}` が含まれない場合）、`emuera-rs` は次のルールで自動注入を試みます。
@@ -335,8 +340,8 @@ LoRA の追加、Flux Guidance ノードの挿入、ControlNet、アップスケ
 1. グラフ内から `KSampler` / `KSamplerAdvanced` / `SamplerCustom` / `SamplerCustomAdvanced` のいずれかを探します。
 2. サンプラーの `positive` / `negative` 接続先リンクを起点に、`conditioning` リンクを **最大 4 ホップ** まで辿り、`text` または `prompt` という文字列入力を持つノード（`CLIPTextEncode` 等）を特定してプロンプトを差し替えます。
    - ネガティブプロンプトが空でない場合のみ負プロンプトノードも差し替えます（正ノードと同一ノードの場合は上書きしません）。
-3. `{{seed}}` が無ければ、同じサンプラーの `seed` または `noise_seed` 入力を今回のシード値へ書き換えます。
-4. 生成リクエスト側（ERB の `LLM_IMAGE` 等）で `width` / `height` が明示指定された場合、グラフ内の全 `EmptyLatentImage` / `EmptySD3LatentImage` ノードの数値 `width` / `height` を更新します。
+3. `{{seed}}` が無ければ、同じサンプラーの `seed` または `noise_seed` 入力を今回のシード値へ書き換えます（モード B ではリクエスト側で `seed` を省略した場合も毎回新しいシードへ書き換えます）。
+4. 生成リクエスト側（ERB の `LLM_IMAGE` 等）で `width` / `height` が明示指定され、対応するプレースホルダが無い場合は、モード A・モード B を問わずグラフ内の全 `EmptyLatentImage` / `EmptySD3LatentImage` ノードの数値 `width` / `height` を更新します。
 
 > [!TIP]
 > カスタムサンプラーが特殊なノード名だったり、`FluxGuidance` 等を多段に挟んでいて「`KSampler の positive 接続先からテキストプロンプトノードを見つけられません`」というエラーになった場合は、API JSON 内のプロンプト箇所を直接 `{{prompt}}` / `{{negative}}` に書き換えて **モード A** として使ってください。

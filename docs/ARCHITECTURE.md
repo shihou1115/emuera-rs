@@ -10,11 +10,11 @@ Nine crates: eight under `crates/` and the Tauri app under `apps/tauri/src-tauri
 
 | Crate | Depends on (workspace) | Responsibility |
 |---|---|---|
-| `emuera-core` | — | Encoding detection (`Shift_JIS` / `UTF-8` / `UTF-16`), SFMT-19937 RNG, `emuera.config` / `_Replace.csv` / `debug.config`, `_Rename.csv`, stream / line-continuation reader, file discovery and parallel loading, diagnostics, sound and key-macro helpers, lexical analyzer. |
-| `emuera-content` | core | Resource CSV sprites, `G*` offscreen graphics, text drawing, CBG layers, sprite asset cache. |
+| `emuera-core` | — | Encoding detection (`Shift_JIS` / `UTF-8` / `UTF-16`), SFMT-19937 RNG, `emuera.config` / `_Replace.csv` / `debug.config`, `_Rename.csv`, stream / line-continuation reader, file discovery and parallel loading, diagnostics, sound and key-macro helpers, lexical analyzer, and shared text/HTML helpers (`html_text.rs`, `text.rs`). |
+| `emuera-content` | core | Resource CSV sprites, `G*` offscreen graphics (`canvas.rs`: idle 16×16 shared tile compression), text drawing, CBG layers, sprite asset cache. |
 | `emuera-console` | core | Headless virtual console: line buffer and log, `PRINT*` formatting, button parsing, `HTML_PRINT` parser / layout, style and `StringMeasure`, `FrontendEvent`. |
 | `emuera-data` | core | `GAMEBASE.CSV`, `VariableCode`, `ConstantData`, character and variable storage, ERD, EM extension data (`em_ext/`: XML, XPath subset, MAP, DataTable). |
-| `emuera-script` | core, data | Lexed expressions to AST, evaluator, built-in expression methods (`methods/`), `ERH` header loader, ERB parser and loader (`erb_loader/`), identifier dictionary, instruction and argument definitions. |
+| `emuera-script` | core, data | Lexed expressions to AST, evaluator, built-in expression methods (`methods/`), `ERH` header loader, ERB parser and loader (`erb_loader/`), `program/packed.rs` (`PackedBody` `zlib-rs` deflate storage), identifier dictionary, instruction and argument definitions. |
 | `emuera-llm` | — | OpenAI-compatible HTTP client (chat, SSE streaming, embeddings, structured output), send policy, scheduler, ComfyUI client, Danbooru helpers. |
 | `emuera-runtime` | core, content, console, data, script | Step/yield VM (`process/`), system flow, save/load (`save_load/`), differential hot reload, debug commands, script-side `LLM_*` state. Does not depend on `emuera-llm` or any GUI. |
 | `emuera-cli` | core, content, data, script, runtime, llm | `inspect`, `check`, `eval`, `run`, `bench`, `ai-playtest`, `replay`. |
@@ -27,6 +27,9 @@ Network I/O lives only in `emuera-llm` and the Tauri app. The VM asks its host t
 - `emuera-runtime/src/process/`: `mod.rs` (`Process`, `RuntimeGame`, `RunOutcome`, `StepResult`), `driver.rs` (run loop, input submission), `exec.rs` (instruction stepping), `control.rs` (`IF` / `SELECTCASE` / loops), `calls.rs` (argument binding), `refs.rs` (private and `REF` variables), `eval_env.rs`, `invoker.rs` (`#FUNCTION` calls), `input.rs`, `data_ref.rs` (`PRINTDATA` / `STRDATA` / `REF`), `graphics.rs`, `helpers.rs`.
 - `emuera-runtime/src/save_load/`: `api.rs` (save / load / delete entry points), `binary.rs`, `text.rs`, `codec.rs` (including EM sections), `vars.rs` (variable-to-record mapping), `check.rs`.
 - `emuera-script/src/erb_loader/`: `preprocess.rs`, `pass1.rs` (pre-parse), `pass2.rs` (arguments and locals), `pass3.rs` (script checks), `control_flow.rs` (nesting and jumps), `call_depth.rs`.
+- `emuera-script/src/program/packed.rs`: `PackedBody` (`MIN_PACK_LINES = 16`), position-independent encoding compressed with `zlib-rs` and decoded lazily on first `FunctionLabel::lines` call.
+- `emuera-content/src/canvas.rs`: `Canvas` deduplicated 16×16 tile storage for idle `GCREATE` graphics.
+- `emuera-core/src/{html_text.rs,text.rs}`: shared text helpers (`convert_to_int32`, `same_name`, `dotnet_double_to_string`).
 
 ## 2. C# to Rust Mapping
 
@@ -121,6 +124,6 @@ Plain ES modules with no bundler and no npm dependencies. Dependencies such as `
 
 ## 6. Verification and Release
 
-- CI (`.github/workflows/ci.yml`, Ubuntu and Windows): build, `clippy -D warnings`, workspace tests, frontend tests, version consistency and a packaging dry run.
+- CI (`.github/workflows/ci.yml`, Ubuntu and Windows): build, `clippy -D warnings`, workspace tests, frontend tests, Python script unit tests (`python -m unittest discover -s scripts -p "test_*.py"`), version consistency and a packaging dry run.
 - Releases (`.github/workflows/release.yml`): `scripts/package-release.py` builds the Windows `.zip` and Linux `.tar.gz`.
 - Manual gate before v0.2.0: [`STABILITY_CHECKLIST_V0_2_0.md`](STABILITY_CHECKLIST_V0_2_0.md).

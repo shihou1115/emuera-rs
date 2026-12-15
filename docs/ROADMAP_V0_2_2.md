@@ -31,9 +31,9 @@
 `v0.2.1` が公開リリースとなったため、[STABILITY_CHECKLIST_V0_2_0.md](STABILITY_CHECKLIST_V0_2_0.md) 第 6 節の未確認経路に準じて本番アップデート経路を検証し、不具合があれば修正する。
 
 - **受け入れ条件**:
-  - [ ] Windows x64 で `v0.2.0` 配布 GUI から `v0.2.1` を検出し、SHA-256 検証・自己置換・再起動後に設定と既存セーブを保持して再開できる
-  - [ ] Linux x64 で `v0.2.0` から `v0.2.1` の `.tar.gz` 検出・案内表示・手動更新後の再開を確認する
-  - [ ] 不具合が見つかった場合は原因を修正し、回帰テストを追加する
+  - [x] Windows x64 で `v0.2.0` 配布 GUI から `v0.2.1` を検出し、SHA-256 検証・自己置換・再起動後に設定と既存セーブを保持して再開できる
+  - [x] Linux x64 で `v0.2.0` から `v0.2.1` の `.tar.gz` 検出・案内表示・手動更新後の再開を確認する
+  - [x] 不具合が見つかった場合は原因を修正し、回帰テストを追加する（2026-12-16 検証で不具合なし）
 - **確認コマンド**:
   - `cargo test --locked -p emuera-tauri --test updater_v018_integration`
   - `node --test apps/tauri/frontend/updater_v018.test.mjs`
@@ -49,9 +49,9 @@
 `v0.2.1` で入った 60 コミット（`zlib-rs`、16×16 タイル化、`HTML_PRINT_ISLAND` レイヤー、非 Windows パス解決・フォント探索）を Linux 配布アーカイブ（`emuera-rs-v0.2.1-linux-x64.tar.gz`）で実機検証する。
 
 - **受け入れ条件**:
-  - [ ] 同梱デモ「喫茶ひだまり」および実ゲームで起動・セーブ／ロード・終了に異常がない
-  - [ ] `GDRAWTEXT` の日本語描画と WebAudio 音声再生、メモリ推移に問題がない
-  - [ ] 不具合や差異があれば原因を修正し、Linux 側テストまたは記録を更新する
+  - [x] 同梱デモ「喫茶ひだまり」および実ゲームで起動・セーブ／ロード・終了に異常がない（同梱デモ GUI/CLI・合成機能テストで確認、[LINUX_STABILITY_V0_2_1.md](LINUX_STABILITY_V0_2_1.md)）
+  - [x] `GDRAWTEXT` の日本語描画と WebAudio 音声再生、メモリ推移に問題がない（合成テストで `Noto Sans CJK JP` 描画、CLI ベンチとデモ GUI 完走を確認; 音声の実聞こえ方と長時間プレイは既存範囲外）
+  - [x] 不具合や差異があれば原因を修正し、Linux 側テストまたは記録を更新する（記録追加・不具合なし）
 - **確認コマンド**:
   - WSL / Linux 実機上で `SHA256SUMS.txt` 照合後に `./emuera-rs` を起動・操作
   - `cargo test --locked --workspace`
@@ -63,8 +63,8 @@
 現在ローカル実行のみとなっている `scripts/test_*.py`（24 件）を CI に追加し、スモーク・ソーク補助スクリプトの破壊を自動検知する。
 
 - **受け入れ条件**:
-  - [ ] [.github/workflows/ci.yml](../.github/workflows/ci.yml) の `ubuntu-latest` / `windows-latest` 両方で `python -m unittest discover -s scripts -p "test_*.py"` が実行される
-  - [ ] 両 OS で外部バリアントデータに依存せずグリーンで通過する（実ゲーム必須の 1 件は環境不在時スキップを維持）
+  - [x] [.github/workflows/ci.yml](../.github/workflows/ci.yml) の `ubuntu-latest` / `windows-latest` 両方で `python -m unittest discover -s scripts -p "test_*.py"` が実行される
+  - [ ] 両 OS で外部バリアントデータに依存せずグリーンで通過する（Windows / WSL ローカル通過済み、PR の GitHub Actions CI で最終確認）
 - **確認コマンド**:
   - `python -m unittest discover -s scripts -p "test_*.py"`
   - GitHub Actions `CI` ワークフロー（PR 上で `ubuntu-latest` / `windows-latest` 成功）
@@ -77,9 +77,9 @@
 `v0.2.0`〜`v0.2.1` の実装・監査結果と仕様書のズレを解消する。
 
 - **受け入れ条件**:
-  - [ ] [EM_EE_COMPAT_PLAN.md](EM_EE_COMPAT_PLAN.md) の §4.4（`HTML_STRING*`）・§6.3（`TOOLTIP_IMG`/`TOOLTIP_FORMAT`）・§7.3（`GDRAWTEXT` 縁取り・再起動時 BGM 停止）について、§8.4 で解消済みの旨を同期し矛盾をなくす
-  - [ ] [COMFYUI_GUIDE.md](COMFYUI_GUIDE.md) に、`{{prompt}}` テンプレートでもリクエストの `width` / `height` / `seed` が適用される仕様（テンプレート固定 `seed` 保持ルール含む）を明記する（[AUDIT_164_SUMMARY.md](AUDIT_164_SUMMARY.md) 記載事項の反映）
-  - [ ] [ARCHITECTURE.md](ARCHITECTURE.md) に、`v0.2.1` で追加した `crates/emuera-content/src/canvas.rs`、`crates/emuera-script/src/program/packed.rs`、`crates/emuera-core/src/{html_text.rs,text.rs}` の責務を追記する
+  - [x] [EM_EE_COMPAT_PLAN.md](EM_EE_COMPAT_PLAN.md) の §4.4（`HTML_STRING*`）・§6.3（`TOOLTIP_IMG`/`TOOLTIP_FORMAT`）・§7.3（`GDRAWTEXT` 縁取り・再起動時 BGM 停止）について、§8.4 で解消済みの旨を同期し矛盾をなくす
+  - [x] [COMFYUI_GUIDE.md](COMFYUI_GUIDE.md) に、`{{prompt}}` テンプレートでもリクエストの `width` / `height` / `seed` が適用される仕様（テンプレート固定 `seed` 保持ルール含む）を明記する（[AUDIT_164_SUMMARY.md](AUDIT_164_SUMMARY.md) 記載事項の反映）
+  - [x] [ARCHITECTURE.md](ARCHITECTURE.md) に、`v0.2.1` で追加した `crates/emuera-content/src/canvas.rs`、`crates/emuera-script/src/program/packed.rs`、`crates/emuera-core/src/{html_text.rs,text.rs}` の責務を追記する
 - **確認コマンド**:
   - リンク切れやセクション参照整合の目視確認
 - **依存**: なし

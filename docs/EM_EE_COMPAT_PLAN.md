@@ -31,7 +31,7 @@
 | マウスボタンの `GETKEYTRIGGERED` | ⚠️ | 前回の判定から 100 ms 以内なら、押して離した後でも未検出の変化を 1 回返します。判定間隔内に複数回押すと取りこぼす場合があります。`GETKEY` は現在の押下状態を返します |
 | HTML `<div>` レイアウト | ⚠️ | EM+EE 実機との 1px 単位の一致は未検証です |
 | `HTML_STRINGLEN` / `HTML_STRINGLINES` / `HTML_SUBSTRING` | ⚠️ | `<img>` / `<shape>` の幅は反映しますが、文字幅は実フォントではなく半角・全角のセル換算です（太字などの幅の差は反映しません） |
-| `G*` グラフィックス・カスタムフォント | ⚠️ | `GDRAWTEXT` の縁取りと斜体は GDI+ と描画が異なります |
+| `G*` グラフィックス・カスタムフォント | ⚠️ | `GDRAWTEXT` の縁取りは `GSETPEN` 設定時に円盤膨張で近似し、斜体は簡易シアーです（GDI+ とは描画が異なります） |
 | サウンド（MP3 / WAV / OGG） | ✅ | SE 10 チャンネル + ループ BGM |
 | MIDI（`.mid`） | ❌ | 再生せず無視します（`EXISTSOUND` はファイルがあれば `1`） |
 | `CALLSHARP`（.NET プラグイン） | ❌ | 実行時に未対応エラー |
@@ -153,9 +153,9 @@
 - `OUTPUTLOG [file][, hideInfo]`: サブフォルダ付きファイル名を許可（`..` は拒否）、第2引数非0でバージョン情報を省略。
 
 ### 4.4 未対応・近似
-- `ARRAYMSORTEX`: Phase 3 にて実装完了。
-- `HTML_STRING*` は HTML をプレーンテキスト化した半角換算の近似（太字等の幅補正なし）。
+- `HTML_STRING*` は `StringMeasure` / `SpriteLookup` を介して `<b>` 等のスタイル・`<img>`・`<shape>`・ボタンを含むレイアウト幅を算出します（§8.4 で解消）。標準の `MonospaceStringMeasure` 自体は実フォントや太字の幅差を持たない半角・全角セル換算です。
 - `VARI`/`VARS` を同じ関数内で再実行しても値はリセットされない（関数呼び出し時のみ初期化）。
+- `ARRAYMSORTEX`: Phase 3 にて実装完了。
 
 ---
 
@@ -200,7 +200,7 @@ Phase 3（拡張データ構造・`VarExt*.csv`・EM バイナリ拡張/`ZipSave
 
 ### 6.3 未対応・近似
 - `<div>` の幅・位置はバックエンドが算出した px をそのまま使用（EM+EE 実機との 1px 単位の一致は未検証）。
-- `TOOLTIP_IMG` / `TOOLTIP_FORMAT` は設定値の保持のみで、フロントエンドのツールチップ表示はフォント指定まで。
+- `TOOLTIP_IMG` / `TOOLTIP_FORMAT` は §8.4 にて `tooltip.mjs` の DOM ノード描画（`<img src>` / `<br>` / `TextFormatFlags` 左右中央揃え・単一行）で対応済み。
 
 ---
 
@@ -217,8 +217,8 @@ Phase 3（拡張データ構造・`VarExt*.csv`・EM バイナリ拡張/`ZipSave
 - Tauri: `emuera://.../sound/<name>` で `sound/` のファイルを配信（サブフォルダ・`..` は拒否）、CSP に `media-src` を追加。`frontend/sound.mjs`: SE 10 チャンネル（満杯時は最古を停止）・再生回数・ループ BGM・音量、MIDI はログのみでスキップ。
 
 ### 7.3 未対応・近似
-- `GDRAWTEXT` の縁取り（GSETPEN による輪郭）は未対応。斜体は簡易シアー。
-- ゲーム再起動時に再生中の BGM は止めていない（終了時のみ停止）。
+- `GDRAWTEXT` の縁取り（`GSETPEN` による輪郭）は §8.4 にて円盤膨張（半径 `ceil(幅/2)` px、上限 16）による近似実装を追加済み（GDI+ のパス描画とは AA が異なります）。斜体は簡易シアー。
+- ゲーム再起動時の BGM / SE 停止は §8.4 にて対応済み（`reboot_batch` 先頭とフロントエンド再起動操作での停止）。
 
 ---
 
