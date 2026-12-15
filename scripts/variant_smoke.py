@@ -4,7 +4,16 @@ import json
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
+
+
+def _say(text):
+    try:
+        print(text, flush=True)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(text.encode(encoding, errors="replace").decode(encoding), flush=True)
 
 # GameBase title -> (inputs, final screen marker) per process. Each game gets fresh saves.
 PROBES = {
@@ -113,7 +122,7 @@ def probe(cli, work, save_source=None):
     baseline = REGRESSION_ONLY.get(title)
     group = "regression only" if baseline else "compatibility"
     errors, warnings = check["error_count"], check["warning_count"]
-    print(f'[{group}] {title}  errors={errors} warnings={warnings}', flush=True)
+    _say(f'[{group}] {title}  errors={errors} warnings={warnings}')
     if title not in PROBES:
         raise ValueError(f"No input sequence for {title}")
 
@@ -124,7 +133,7 @@ def probe(cli, work, save_source=None):
         if (run["outcome"] != "WaitInput" or run["error"] or not run["pending_input"]
                 or not any(marker in line for line in run["lines"][-64:])):
             raise RuntimeError(f'{run["outcome"]} {run["error"]} missing {marker}')
-        print(f'  OK {marker} ({run["steps"]} steps)', flush=True)
+        _say(f'  OK {marker} ({run["steps"]} steps)')
 
     # The FGO intro polls GETMILLISECOND even when AWAIT is skipped.
     for inputs, marker in PROBES[title]:
@@ -159,15 +168,15 @@ def main():
     failed = 0
     for index, game in enumerate(games):
         work = out / str(index)
-        print(index, game.relative_to(root), flush=True)
+        _say(f"{index} {game.relative_to(root)}")
         try:
             stage(game, work / "game")
             passed.add(probe(cli, work, game if opts.existing_saves else None))
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
             failed += 1
-            print(f"  FAIL {exc}", flush=True)
+            _say(f"  FAIL {exc}")
     missing = PROBES.keys() - passed
-    print(f"{len(games) - failed}/{len(games)} passed, missing or failed: {sorted(missing)}")
+    _say(f"{len(games) - failed}/{len(games)} passed, missing or failed: {sorted(missing)}")
     return int(bool(failed or missing))
 
 

@@ -1,3 +1,4 @@
+import io
 import json
 import tempfile
 import unittest
@@ -60,3 +61,19 @@ class VariantSmokeTest(unittest.TestCase):
                            for status, data in [(1, check), (0, title)]]
         with self.assertRaisesRegex(RuntimeError, "missing"):
             smoke.probe("cli", Path("work"))
+
+    @patch("variant_smoke.subprocess.run")
+    def test_probe_tolerates_cp1252_stdout(self, run):
+        check = {"game_title": "eraMegaten", "error_count": 9, "warning_count": 9}
+        screen = {"outcome": "WaitInput", "pending_input": {"id": 1}, "error": None,
+                  "steps": 100, "lines": ["あなたの体型は"]}
+        run.side_effect = [CompletedProcess([], 1, json.dumps(check)),
+                           CompletedProcess([], 0, json.dumps(screen))]
+        buf = io.BytesIO()
+        cp1252_out = io.TextIOWrapper(buf, encoding="cp1252")
+        with patch.object(smoke.sys, "stdout", cp1252_out):
+            self.assertEqual(smoke.probe("cli", Path("work")), "eraMegaten")
+        cp1252_out.flush()
+        output = buf.getvalue().decode("cp1252")
+        self.assertIn("[regression only] eraMegaten", output)
+        self.assertIn("(100 steps)", output)
