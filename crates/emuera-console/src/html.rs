@@ -2236,6 +2236,49 @@ mod tests {
     }
 
     #[test]
+    fn div_real_variant_patterns_and_stacking_attributes() {
+        // カラム機能(div).ERB: closing quote abuts next attribute name with no whitespace.
+        let column_html = "<nobr><div rect='100, -570px, 500, 570px'color='#203040' \
+            border='2px' bcolor='#80c0ff' radius='8px' ><button value='0'>[0]</button><br></div></nobr>";
+        let lines = parse(column_html).unwrap();
+        let [DisplayPart::Div(col_div)] = lines[0].buttons[0].parts.as_slice() else { panic!("{lines:?}") };
+        assert_eq!((col_div.xpos, col_div.ypos, col_div.width, col_div.height, col_div.depth), (20, -570, 100, 570, 0));
+        assert_eq!(col_div.box_model.background_color, Some(RgbColor::new(0x20, 0x30, 0x40)));
+        assert_eq!(col_div.box_model.border_width.top.resolve_px(20), 2);
+        assert_eq!(col_div.box_model.border_color.top, Some(RgbColor::new(0x80, 0xC0, 0xFF)));
+        assert_eq!(col_div.box_model.border_radius.top.resolve_px(20), 8);
+        assert_eq!(col_div.children[0].buttons[0].input_int, 0);
+
+        // eraFL HOUSING_INPUT & HOUSING_DRAW_MAP: abutting quote, depth ordering (smaller = front).
+        let housing = parse(
+            "<nobr><div rect='120px, 80px, 500, 150'border = '2px' depth='-1' padding = '0' color = '#000000'>Name</div>\
+             <div rect='5px, 0px, 600px, 400px' border='2px' bcolor='#C0C0C0' depth='10'>map</div>\
+             <div rect='5px, 0px, 600px, 400px' depth='3'>path</div>\
+             <div rect='40px, 30px, 90px, 30px' depth='1'><button value='1'>node</button></div></nobr>",
+        )
+        .unwrap();
+        let depths: Vec<i32> = housing[0].buttons.iter().flat_map(|b| &b.parts).filter_map(|p| match p {
+            DisplayPart::Div(d) => Some(d.depth),
+            _ => None,
+        }).collect();
+        assert_eq!(depths, [-1, 10, 3, 1]);
+
+        // html_to_button_list_with_sprites accumulates overlapping transparent divs without advancing x.
+        let list = html_to_button_list_with_sprites(
+            "<div rect='6500, 0, 2000, 2800' depth='0'><button value='1'>A</button></div>\
+             <div rect='7100, 0, 2800, 2000' depth='0'> </div>",
+            &MonospaceStringMeasure::default(),
+            &cfg(),
+            1,
+            None,
+        )
+        .unwrap();
+        let btns: Vec<_> = list.into_iter().flatten().collect();
+        assert_eq!(btns.len(), 1);
+        assert_eq!(btns[0].parts.len(), 2);
+    }
+
+    #[test]
     fn div_width_controls_wrapping_and_rejects_invalid_tags() {
         let lines = parse("<div size='40px,100' margin='0,4px' padding='0,7px' border='0,3px'>abc</div>").unwrap();
         let DisplayPart::Div(div) = &lines[0].buttons[0].parts[0] else { panic!() };

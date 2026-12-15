@@ -1350,6 +1350,36 @@ test("bootDom handles mousedown on #html-island buttons during PrimitiveMouseKey
   assert.deepEqual(calls.find(([c]) => c === "submit_text_input")?.[1], { text: "", by_mouse: true });
 });
 
+test("bootDom syncs zoom-scaled client rect vars and client size on load and zoom", async () => {
+  const { ctrl, calls, doc, $, runAction } = await testBoot({
+    get_ui_state: () => ({}),
+    save_ui_state: () => ({}),
+  });
+  const vars = {};
+  doc.documentElement.style.setProperty = (k, v) => { vars[k] = v; };
+  const rect = { left: 0, top: 6, width: 880, height: 480, bottom: 486 };
+  $("stage-frame").getBoundingClientRect = () => rect;
+  $("console-viewport").getBoundingClientRect = () => rect;
+
+  ctrl.applySnapshot(snapshot({ game_dir: "g2" }));
+  await flush();
+  const hostCalls = () => calls.filter(([c]) => c === "update_host_input").map(([, args]) => args);
+  assert.deepEqual(hostCalls().at(-1), { client_width: 880, client_height: 480 });
+
+  const countBeforeZoom = hostCalls().length;
+  runAction("zoom-in"); // 1.0 -> 1.1
+  await new Promise((r) => setTimeout(r, 70));
+  await flush();
+  assert.equal(vars["--em-client-left"], "0px");
+  assert.equal(vars["--em-client-top"], `${6 / 1.1}px`);
+  assert.equal(vars["--em-client-bottom"], `${486 / 1.1}px`);
+  assert.equal(hostCalls().length, countBeforeZoom + 1);
+  assert.deepEqual(hostCalls().at(-1), {
+    client_width: Math.round(880 / 1.1),
+    client_height: Math.round(480 / 1.1),
+  });
+});
+
 test("choices tab blocks timed and primitive waits and only sets the input field", async () => {
   const { ctrl, calls, doc, $ } = await testBoot({ filter_choices: () => ({ ok: true, data: {
     summary: "候補", matches: [{ value: 0, label: "町へ", reason: "安全な道", score: 0.9 }],
@@ -1555,6 +1585,15 @@ test("positioned rows let clicks through to overflowing EM+EE <div> buttons", ()
   const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
   assert.match(css, /\.line\.positioned\s*\{\s*pointer-events:\s*none;\s*\}/);
   assert.match(css, /\.line\.positioned > \.btn, \.line\.positioned > \.seg\s*\{\s*pointer-events:\s*auto;\s*\}/);
+  // depth > 0 (z-index < 0) や重なる透明/右寄せ空白入り div が後ろのボタンを塞がないこと。
+  assert.match(css, /\.lines\s*\{[^}]*pointer-events:\s*none;/);
+  assert.match(css, /\.line-chunk\s*\{\s*pointer-events:\s*none;\s*\}/);
+  assert.match(css, /\.line\s*\{[^}]*position:\s*relative;\s*pointer-events:\s*none;/);
+  assert.match(css, /\.em-div,\s*\.em-div-box\s*\{\s*pointer-events:\s*none;\s*\}/);
+  assert.match(css, /\.em-div-box\.em-div-hit,\s*\.em-div \.btn\s*\{\s*pointer-events:\s*auto;\s*\}/);
+  assert.match(css, /\.em-div \.line > \.seg,\s*\.em-div \.line\.positioned > \.seg\s*\{\s*pointer-events:\s*none;\s*\}/);
+  assert.match(css, /\.em-div \.seg\[data-has-tooltip="1"\]\s*\{\s*pointer-events:\s*auto;\s*\}/);
+  assert.match(css, /\.html-island \.em-div-box\.em-div-hit\s*\{\s*pointer-events:\s*auto;\s*\}/);
 });
 
 test("waitChip shows ComfyUI label when pendingAsync.kind is image_gen", () => {
