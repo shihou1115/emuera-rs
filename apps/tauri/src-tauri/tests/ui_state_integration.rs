@@ -4,8 +4,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use emuera_tauri::ui_state::{
-    MonitorRect, RestoredGeometry, UI_STATE_FILE, UiPersistedState, UiStateStore, UiStateUpdate, clamp_window_geometry,
-    clamp_zoom, load_ui_state, store_ui_state,
+    MonitorRect, RestoredGeometry, UI_STATE_FILE, UiPersistedState, UiStateStore, UiStateUpdate,
+    clamp_config_window_position, clamp_framed_window, clamp_window_geometry, clamp_zoom,
+    load_ui_state, store_ui_state,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -163,4 +164,49 @@ fn ui_state_json_uses_the_documented_field_names() {
     }
     let update: UiStateUpdate = serde_json::from_str(r#"{ "zoom": 1.1 }"#).unwrap();
     assert_eq!(update, UiStateUpdate { zoom: Some(1.1), ..Default::default() });
+}
+
+#[test]
+fn multi_monitor_negative_offsets_taskbar_and_boundary_overlap() {
+    const FAR_LEFT: MonitorRect = MonitorRect { x: -3840, y: 0, width: 1920, height: 1032 };
+    const MID_LEFT: MonitorRect = MonitorRect { x: -1920, y: 0, width: 1920, height: 1032 };
+    const CENTER: MonitorRect = MonitorRect { x: 0, y: 0, width: 1920, height: 1032 };
+    let monitors = [CENTER, MID_LEFT, FAR_LEFT];
+
+    // Window positioned on the far-left negative monitor stays clamped to its work area.
+    let far_left = clamp_framed_window(&saved(-3800, 900, 900, 650), &monitors, (16, 59)).unwrap();
+    assert_eq!(far_left, RestoredGeometry { position: Some((-3800, 1032 - 650 - 59)), width: 900, height: 650 });
+
+    // Exact 100x50 visible overlap keeps window on FAR_LEFT; 99x50 falls back centered on primary.
+    let exact = clamp_framed_window(&saved(-3840 - (900 + 16) + 100, 1032 - 50, 900, 650), &monitors, (16, 59)).unwrap();
+    assert_eq!(exact.position, Some((-3840, 1032 - 650 - 59)), "100x50 visible overlap must keep window on FAR_LEFT");
+
+    let one_short = clamp_framed_window(&saved(-3840 - (900 + 16) + 99, 1032 - 50, 900, 650), &monitors, (16, 59)).unwrap();
+    let expected_cx = (1920 - (900 + 16)) / 2;
+    let expected_cy = (1032 - (650 + 59)) / 2;
+    assert_eq!(one_short.position, Some((expected_cx, expected_cy)));
+
+    // Tiny monitor smaller than frame saturates client size cleanly to >= 1 instead of underflowing.
+    let tiny = MonitorRect { x: 0, y: 0, width: 100, height: 80 };
+    let squeezed = clamp_framed_window(&saved(0, 0, 800, 600), &[tiny], (120, 90)).unwrap();
+    assert_eq!(squeezed, RestoredGeometry { position: Some((0, 0)), width: 1, height: 1 });
+
+    // Mixed-DPI logical config window targeting secondary scaled monitor clamps within its work area.
+    let scaled_right = MonitorRect { x: 1920, y: 0, width: 2560, height: 1380 };
+    assert_eq!(
+        clamp_config_window_position(2800, 850, 900.0, 600.0, 1.5, &[CENTER, scaled_right]),
+        Some((1920 + 2560 - 1350, 1380 - 900)),
+    );
+}
+
+#[test]
+fn zero_sized_or_minimized_updates_do_not_clobber_saved_geometry() {
+    let store = UiStateStore::default();
+    store.start_tracking();
+    store.record(Some((-1500, 120)), Some((960, 720)), false, false);
+    assert_eq!(store.snapshot(), saved(-1500, 120, 960, 720));
+    store.record(Some((-32000, -32000)), Some((0, 0)), false, false);
+    assert_eq!(store.snapshot(), saved(-1500, 120, 960, 720));
+    store.record(Some((-32000, -32000)), Some((960, 720)), false, true);
+    assert_eq!(store.snapshot(), saved(-1500, 120, 960, 720));
 }

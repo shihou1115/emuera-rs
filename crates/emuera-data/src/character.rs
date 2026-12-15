@@ -169,7 +169,13 @@ impl<T: Default + Clone> CharacterArrays<Vec<T>> {
 
     pub(crate) fn reset_default(&mut self, index: usize) {
         self.slots[index].prefix = None;
-        if let Some(values) = self.slots[index].value.get_mut() {
+        if matches!(
+            self.shape(index),
+            ArrayShape::Int1D(len) | ArrayShape::Str1D(len)
+                if self.slots[index].value.get().is_some_and(|v| v.len() == len)
+        ) {
+            self.slots[index].value.take();
+        } else if let Some(values) = self.slots[index].value.get_mut() {
             values.fill(T::default());
         }
     }
@@ -199,29 +205,34 @@ impl CharacterArrays<Vec<i64>> {
     /// Stores one element of a one-dimensional row (`index` within its length). A long row
     /// that is not allocated grows only its stored prefix while the element is in its first
     /// half, like a row compacted by [`Self::compact_zero_tails`]: games such as eraOCG set a
-    /// few `CFLAG`s of 10000 on each of 1600 characters.
+    /// few `CFLAG`s of 10000 on each of 1600 characters. Writing zero beyond the stored prefix
+    /// keeps the row unallocated even when `index` is in the upper half.
     pub fn set_element_1d(&mut self, slot: usize, index: usize, value: i64) {
         let shape = self.shape(slot);
         let row = &mut self.slots[slot];
         if row.value.get().is_none()
             && let ArrayShape::Int1D(len) = shape
-            && len >= COMPACT_ROW_LEN
-            && index < len / 2
+            && index < len
         {
-            match &mut row.prefix {
-                Some(prefix) if index < prefix.len() => prefix[index] = value,
-                _ if value == 0 => {}
-                Some(prefix) => {
-                    prefix.resize(index + 1, 0);
-                    prefix[index] = value;
-                }
-                None => {
-                    let mut prefix = vec![0; index + 1];
-                    prefix[index] = value;
-                    row.prefix = Some(Box::new(prefix));
-                }
+            if value == 0 && row.prefix.as_deref().is_none_or(|prefix| index >= prefix.len()) {
+                return;
             }
-            return;
+            if len >= COMPACT_ROW_LEN && index < len / 2 {
+                match &mut row.prefix {
+                    Some(prefix) if index < prefix.len() => prefix[index] = value,
+                    _ if value == 0 => {}
+                    Some(prefix) => {
+                        prefix.resize(index + 1, 0);
+                        prefix[index] = value;
+                    }
+                    None => {
+                        let mut prefix = vec![0; index + 1];
+                        prefix[index] = value;
+                        row.prefix = Some(Box::new(prefix));
+                    }
+                }
+                return;
+            }
         }
         row.materialize_mut(shape, self.allocate)[index] = value;
     }
@@ -658,6 +669,31 @@ mod tests {
         assert_eq!(a, b);
         b.set_element_1d(2, 40, 1);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn upper_half_zero_writes_keep_rows_unallocated_and_reset_default_frees_rows() {
+        let mut rows = CharacterArrays::<Vec<i64>>::default_1d(&[10000, 100, 10000]);
+        rows.set_element_1d(0, 9999, 0);
+        rows.set_element_1d(0, 5000, 0);
+        assert_eq!(rows.unallocated_len_1d(0), Some(10000));
+        rows.set_element_1d(0, 100, 42);
+        rows.set_element_1d(0, 8000, 0);
+        assert_eq!(rows.compact_prefix(0).map(|(p, l)| (p.len(), l)), Some((101, 10000)));
+        assert!(rows.get_loaded(0).is_none());
+
+        rows.set_element_1d(0, 8000, 99);
+        assert_eq!(rows.get_loaded(0).map(Vec::len), Some(10000));
+        assert_eq!(rows[0][8000], 99);
+        rows.set_element_1d(0, 8000, 0);
+        rows.compact_zero_tails();
+        assert_eq!(rows.compact_prefix(0).map(|(p, l)| (p.len(), l)), Some((101, 10000)));
+
+        rows.set_element_1d(1, 50, 7);
+        assert!(rows.get_loaded(1).is_some());
+        rows.reset_default(1);
+        assert!(rows.get_loaded(1).is_none());
+        assert_eq!(rows[1][50], 0);
     }
 
     #[test]

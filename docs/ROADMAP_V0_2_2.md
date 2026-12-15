@@ -127,17 +127,19 @@
 [STABILITY_CHECKLIST_V0_2_0.md](STABILITY_CHECKLIST_V0_2_0.md) と [BENCHMARK_V0_2_1.md](BENCHMARK_V0_2_1.md) で「未確認」とされた OS・長時間条件を検証し、境界不具合を潰す。
 
 - **受け入れ条件**:
-  - [ ] 異なる DPI スケールのモニター間移動・保存後の再起動・接続モニター切断時の復元（[`ui_state.rs`](../apps/tauri/src-tauri/src/ui_state.rs) のクランプと座標系）に異常がないこと、また発見した境界ケースの単体テストを追加する
-  - [ ] 大量キャラクター配列（512 要素以上の後半書き込み）と多数の `GCREATE` 描き直しが続く長時間プレイ条件を `gui_soak.py` またはベンチシナリオで計測し、RSS / プライベートメモリの高止まりがあればタイル回収・展開ポリシーを調整する
+  - [x] 異なる DPI スケールのモニター間移動・保存後の再起動・接続モニター切断時の復元（[`ui_state.rs`](../apps/tauri/src-tauri/src/ui_state.rs) のクランプと座標系）に異常がないこと、また発見した境界ケースの単体テストを追加する（2 パス異 DPI 復元・起動時追跡猶予・`SetWindowPos` 異 DPI 論理サイズ再適用・実機 3 モニター復元を確認。[MEMORY_STRESS_V0_2_2.md](MEMORY_STRESS_V0_2_2.md)）
+  - [x] 大量キャラクター配列（512 要素以上の後半書き込み）と多数の `GCREATE` 描き直しが続く長時間プレイ条件を `gui_soak.py` またはベンチシナリオで計測し、RSS / プライベートメモリの高止まりがあればタイル回収・展開ポリシーを調整する（後半 0 書き込みの非展開化、`GGETCOLOR`/`SPRITEGETCOLOR` のタイル直接読み出し、`dispose_graphics` のエントリ削除と待機時タイル回収・容量縮小を実装し CLI＋GUI ソークで確認。[MEMORY_STRESS_V0_2_2.md](MEMORY_STRESS_V0_2_2.md)）
 - **確認コマンド**:
   - `cargo test --locked -p emuera-tauri --test ui_state_integration`
   - `cargo test --locked -p emuera-content`
-  - GUI / CLI 計測（`scripts/gui_soak.py` 等、測定手順を `docs/` に記録）
+  - GUI / CLI 計測（`scripts/gui_soak.py` 等、測定手順を `docs/` に記録 → [MEMORY_STRESS_V0_2_2.md](MEMORY_STRESS_V0_2_2.md)）
 - **依存**: Checkpoint 1
-- **変更見込みファイル**:
-  - `apps/tauri/src-tauri/src/ui_state.rs` / `tests/ui_state_integration.rs`
-  - `crates/emuera-content/src/canvas.rs`（調整が必要な場合のみ）
-  - `scripts/soak-scenarios/`（新シナリオ追加時）
+- **変更ファイル**:
+  - `apps/tauri/src-tauri/src/ui_state.rs` / `commands.rs` / `tests/ui_state_integration.rs`
+  - `crates/emuera-content/src/{canvas.rs,image_ops.rs,resources.rs,tests.rs}`
+  - `crates/emuera-runtime/src/process/graphics.rs`
+  - `crates/emuera-data/src/character.rs`
+  - `docs/MEMORY_STRESS_V0_2_2.md` / `docs/ROADMAP_V0_2_2.md` / `docs/STABILITY_CHECKLIST_V0_2_0.md`
 - **規模**: M（2〜4 ファイル）
 
 ### Task 2.3: バリアント深掘り試験（戦闘・長期経路）と互換サーベイ残件の選別修正
