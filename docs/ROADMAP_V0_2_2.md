@@ -64,7 +64,7 @@
 
 - **受け入れ条件**:
   - [x] [.github/workflows/ci.yml](../.github/workflows/ci.yml) の `ubuntu-latest` / `windows-latest` 両方で `python -m unittest discover -s scripts -p "test_*.py"` が実行される
-  - [ ] 両 OS で外部バリアントデータに依存せずグリーンで通過する（Windows / WSL ローカル通過済み、PR の GitHub Actions CI で最終確認）
+  - [x] 両 OS で外部バリアントデータに依存せずグリーンで通過する（Windows / WSL ローカル通過済み、PR #37 の GitHub Actions CI `ubuntu-latest` / `windows-latest` 両方で通過・マージ済み）
 - **確認コマンド**:
   - `python -m unittest discover -s scripts -p "test_*.py"`
   - GitHub Actions `CI` ワークフロー（PR 上で `ubuntu-latest` / `windows-latest` 成功）
@@ -90,11 +90,11 @@
 - **規模**: S（3 ファイル）
 
 ### Checkpoint 1（Phase 1 完了基準）
-- [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings` 警告ゼロ
-- [ ] `cargo test --locked --workspace`（デバッグ）失敗ゼロ
-- [ ] `node --test`（`apps/tauri/frontend`）全件通過
-- [ ] `python -m unittest discover -s scripts -p "test_*.py"` がローカルおよび CI（両 OS）で通過
-- [ ] `v0.2.0 → v0.2.1` 更新経路と Linux 配布版の動作確認が完了
+- [x] `cargo clippy --locked --workspace --all-targets -- -D warnings` 警告ゼロ
+- [x] `cargo test --locked --workspace`（デバッグ）失敗ゼロ
+- [x] `node --test`（`apps/tauri/frontend`）全件通過
+- [x] `python -m unittest discover -s scripts -p "test_*.py"` がローカルおよび CI（両 OS）で通過
+- [x] `v0.2.0 → v0.2.1` 更新経路と Linux 配布版の動作確認が完了
 
 ---
 
@@ -106,18 +106,18 @@
 [EM_EE_COMPAT_PLAN.md](EM_EE_COMPAT_PLAN.md) に残る HTML `<div>` レイアウトとリサイズ連動を実機検証し、視覚差・崩れを解消する。
 
 - **受け入れ条件**:
-  - [ ] EM+EE サンプル（`ERB/カラム機能(div).ERB` 等）および `eraFL` のスキル／クエスト画面・`HTML_PRINT_ISLAND` 重畳表示について、幅・折り返し・入れ子・リサイズ後の再描画（`CLIENTHEIGHT()` 連動含む）を実機確認する
-  - [ ] 見つかったレイアウト崩れ・クリック座標ずれ・レイヤー順不整合を修正する
-  - [ ] `emuera-console` / `apps/tauri/frontend` に回帰テストを追加する
+  - [x] EM+EE サンプル（`ERB/カラム機能(div).ERB` 等）および `eraFL` のスキル／クエスト／領内活動画面・`HTML_PRINT_ISLAND` 重畳表示について、幅・折り返し・入れ子・リサイズ／ズーム後の再描画（`CLIENTHEIGHT()` 連動含む）を `tauri-driver` WebView2 実機で確認済み
+  - [x] 見つかったレイアウト崩れ・クリック座標ずれ・レイヤー順不整合（`depth` z-index 反転、重なる透明／右寄せ空白 `<div>` や空 `PRINTL` 行によるクリック阻害、位置指定行上の `display='absolute'` 横ずれ、CSS zoom 下での VVII `absolute-lefttop`/`absolute-leftbottom` 原点ずれ、起動直後の `CLIENTWIDTH`/`CLIENTHEIGHT` 未同期）を修正済み
+  - [x] `emuera-console` / `apps/tauri/frontend` に回帰テストを追加済み
 - **確認コマンド**:
   - `cargo test --locked -p emuera-console`
   - `cargo test --locked -p emuera-runtime`
   - `Push-Location apps/tauri/frontend; node --test; Pop-Location`
   - 手動 / GUI 確認: EM+EE サンプルと `eraFL` スキル・クエスト画面のスクリーンショット目視確認
 - **依存**: Task 1.4（互換ドキュメントの現状把握後が望ましい）
-- **変更見込みファイル**:
+- **変更ファイル**:
   - `crates/emuera-console/src/html.rs`
-  - `crates/emuera-console/src/console.rs`
+  - `apps/tauri/frontend/app.mjs`
   - `apps/tauri/frontend/renderer.mjs`
   - `apps/tauri/frontend/styles.css`
   - `apps/tauri/frontend/em_phase4.test.mjs` / `frontend.test.mjs`

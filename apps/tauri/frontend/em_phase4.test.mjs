@@ -333,6 +333,73 @@ test("relative Div takes no inline width: zero-size anchor at the current positi
   assert.equal(anchors[1].children[0].style.left, "369px");
 });
 
+test("Div negates and clamps depth, marks em-div-hit boxes, and aligns Absolute on positioned rows", () => {
+  const doc = makeDoc();
+  const ctx = { doc, assetBaseUrl: "", assetVersion: 0, tickMs: 0, fontSize: 16 };
+  const findAll = (root, pred, out = []) => {
+    if (pred(root)) out.push(root);
+    for (const c of root.children ?? []) findAll(c, pred, out);
+    return out;
+  };
+  const mkDiv = (extra) => ({
+    Div: { display: "Relative", xpos: 30, ypos: 5, width: 100, height: 40, box_model: {}, children: [], ...extra },
+  });
+
+  // depth -> negated i32-clamped zIndex & transparent vs opaque/hover/button/tooltip hit class
+  const depthLine = {
+    align: "Left",
+    buttons: [
+      { is_button: false, point_x: 0, parts: [mkDiv({ depth: 10 })] },
+      { is_button: false, point_x: 0, parts: [mkDiv({ depth: 1, box_model: { background_color: { r: 1, g: 2, b: 3 } } })] },
+      { is_button: false, point_x: 0, parts: [mkDiv({ depth: 0, box_model: { hover_background_color: { r: 4, g: 5, b: 6 } } })] },
+      { is_button: true, is_integer: true, input_int: 7, point_x: 0, parts: [mkDiv({ depth: -1 })] },
+      { is_button: false, title: "tip", point_x: 0, parts: [mkDiv({ depth: -2147483648 })] },
+      { is_button: false, point_x: 0, parts: [mkDiv({ depth: 2147483647 })] },
+    ],
+  };
+  const row = buildLineElement(depthLine, ctx);
+  const divs = findAll(row, (el) => el.className === "em-div");
+  const boxes = findAll(row, (el) => String(el.className).includes("em-div-box"));
+  assert.deepEqual(divs.map((d) => d.style.zIndex), ["-10", "-1", "0", "1", "2147483647", "-2147483647"]);
+  assert.deepEqual(boxes.map((b) => b.className), [
+    "em-div-box",
+    "em-div-box em-div-hit",
+    "em-div-box em-div-hit",
+    "em-div-box em-div-hit",
+    "em-div-box em-div-hit",
+    "em-div-box",
+  ]);
+
+  // nonbutton tooltip inside Div gets data-has-tooltip="1", plain nonbutton does not
+  const tipLine = makeDisplayLine([
+    mkDiv({
+      children: [{
+        align: "Left",
+        buttons: [
+          { is_button: false, point_x: 0, title: "hint", parts: [makeTextPart("t")] },
+          { is_button: false, point_x: 10, parts: [makeTextPart("plain")] },
+        ],
+      }],
+    }),
+  ]);
+  const segs = findAll(buildLineElement(tipLine, ctx), (el) => el.className === "seg");
+  assert.equal(segs.at(-2).dataset.hasTooltip, "1");
+  assert.equal(segs.at(-1).dataset.hasTooltip, undefined);
+
+  // Absolute on a positioned row subtracts button.point_x so div left stays relative to row edge 0
+  const posLine = {
+    align: "Left",
+    buttons: [
+      { is_button: false, point_x: 0, parts: [makeTextPart("PRE")] },
+      { is_button: false, point_x: 45, parts: [mkDiv({ display: "Absolute", xpos: 30 }), mkDiv({ display: "Relative", xpos: 30 })] },
+    ],
+  };
+  const posRow = buildLineElement(posLine, ctx);
+  const posDivs = findAll(posRow, (el) => el.className === "em-div");
+  assert.equal(posDivs[0].style.left, "-15px");
+  assert.equal(posDivs[1].style.left, "30px");
+});
+
 test("createLineRenderer keeps existing rows when maxLog trims lines from the front", () => {
   // 履歴上限到達後: 先頭行が捨てられても、残りの行の DOM を外して付け直さないこと
   // (以前は先頭不一致で全行を remove/append しており、上限到達後に毎回 O(全行) になっていた)。

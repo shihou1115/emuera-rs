@@ -98,15 +98,18 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   const searchInput = $("search-input");
   const jumpBtn = $("jump-latest");
   const zoomEl = $("zoom-indicator");
+  let zoom = 1;
   // VVII 版 Emuera.NET の absolute-lefttop / absolute-leftbottom の div は表示領域を原点に固定配置し、
   // その行が画面内にある間だけ見せる (Emuera.NET は表示中の行の要素だけを描く)。
+  // CSS zoom が掛かった #stage 内では position: fixed の座標も zoom 倍されるため、zoom で割った CSS px を渡す。
   const clientDivRows = new WeakMap();
   const syncClientRect = () => {
     const r = viewport.getBoundingClientRect?.();
     if (!r) return;
-    root.style.setProperty("--em-client-left", `${r.left}px`);
-    root.style.setProperty("--em-client-top", `${r.top}px`);
-    root.style.setProperty("--em-client-bottom", `${r.bottom}px`);
+    const z = zoom || 1;
+    root.style.setProperty("--em-client-left", `${r.left / z}px`);
+    root.style.setProperty("--em-client-top", `${r.top / z}px`);
+    root.style.setProperty("--em-client-bottom", `${r.bottom / z}px`);
   };
   const clientDivObserver = win?.IntersectionObserver
     ? new win.IntersectionObserver((entries) => {
@@ -117,8 +120,6 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
         }
       }, { root: viewport })
     : null;
-  if (win?.ResizeObserver) new win.ResizeObserver(syncClientRect).observe(viewport);
-  win?.addEventListener?.("resize", syncClientRect);
   const trackClientDiv = (row, el) => {
     syncClientRect();
     if (!clientDivObserver) return;
@@ -148,7 +149,6 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   let loading = false;
   let openingGame = false;
   let menuKey = "";
-  let zoom = 1;
   let zoomTimer = null;
   let searchHits = [];
   let searchIdx = -1;
@@ -249,11 +249,28 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       height: Math.round(rect.height / zoom),
     };
   };
-  const sendClientSize = () => {
+  let lastClientSizeKey = "";
+  let lastClientSnap = null;
+  const sendClientSize = ({ force = false } = {}) => {
     if (!ctrl.state.snapshot?.loaded) return;
     const rect = stageRect();
-    ctrl.updateHostInput({ client_width: Math.round(rect.width / zoom), client_height: Math.round(rect.height / zoom) });
+    if (!rect || (rect.width <= 0 && rect.height <= 0)) return;
+    const width = Math.round(rect.width / zoom);
+    const height = Math.round(rect.height / zoom);
+    const key = `${width}|${height}`;
+    if (!force && key === lastClientSizeKey) return;
+    lastClientSizeKey = key;
+    ctrl.updateHostInput({ client_width: width, client_height: height }, { immediate: force });
   };
+  const onViewportResized = () => {
+    syncClientRect();
+    sendClientSize();
+  };
+  if (win?.ResizeObserver) {
+    const vpResizeObserver = new win.ResizeObserver(onViewportResized);
+    vpResizeObserver.observe(viewport);
+    if (stageFrame !== viewport) vpResizeObserver.observe(stageFrame);
+  }
 
   function applyTheme(snap) {
     if (!snap) return;
@@ -309,6 +326,13 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     }
     const c = st.console;
     doc.body.dataset.loaded = snap.loaded ? "1" : "0";
+    if (snap.loaded && snap !== lastClientSnap) {
+      lastClientSnap = snap;
+      syncClientRect();
+      sendClientSize({ force: true });
+    } else if (!snap.loaded) {
+      lastClientSnap = null;
+    }
     syncMenu(snap);
     showLauncher(!snap.loaded || launcherOverlay);
     doc.title = c.title || snap.title || "Emuera";
@@ -718,6 +742,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     const wasBottom = !isBacklog();
     zoom = clampZoom(z);
     stage.style.zoom = String(zoom);
+    syncClientRect();
     try { win.localStorage?.setItem(ZOOM_STORAGE_KEY, String(zoom)); } catch { /* storage unavailable */ }
     // v0.1.8 E: ui_state.json keeps the zoom next to the window geometry (merged by the backend).
     if (persist) { zoomTouched = true; softInvoke("save_ui_state", { state: { zoom } }); }
@@ -1018,6 +1043,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   win.addEventListener("keydown", (e) => ctrl.updateHostInput({ vk: e.keyCode, key_down: true, mes_skip: !!ctrl.state.mesSkip }));
   win.addEventListener("keyup", (e) => ctrl.updateHostInput({ vk: e.keyCode, key_down: false }));
   win.addEventListener("resize", () => {
+    syncClientRect();
     sendClientSize();
     render("state");
   });

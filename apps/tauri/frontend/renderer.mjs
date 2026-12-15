@@ -458,7 +458,9 @@ export function buildLineElement(line, ctx) {
         div.style.top = `${p.ypos ?? 0}px`;
         div.style.width = `${p.width ?? 0}px`;
         div.style.height = `${p.height ?? 0}px`;
-        div.style.zIndex = String(p.depth ?? 0);
+        const rawZ = -(p.depth ?? 0);
+        const z = Math.max(-2147483647, Math.min(2147483647, rawZ === 0 ? 0 : rawZ));
+        div.style.zIndex = String(z);
 
         // Box model
         const bm = p.box_model ?? {};
@@ -468,8 +470,12 @@ export function buildLineElement(line, ctx) {
         const borderRadius = sidesToPx(bm.border_radius, fontSize);
 
         // margin は外枠の内側の余白 (枠線・背景はその内側に描く)。
+        // 透明・非ボタンの div はクリックを後ろのボタンへ通す (eraFL の重なる透明 div 対応)。
         const box = doc.createElement("div");
-        box.className = "em-div-box";
+        const isHitBox = Boolean(
+          bm.background_color || bm.hover_background_color || button.is_button || button.title,
+        );
+        box.className = isHitBox ? "em-div-box em-div-hit" : "em-div-box";
         box.style.position = "absolute";
         box.style.top = `${margin.top}px`;
         box.style.right = `${margin.right}px`;
@@ -525,6 +531,9 @@ export function buildLineElement(line, ctx) {
           bEl.appendChild(div);
           ctx.trackClientDiv?.(row, div);
         } else if (p.display === "Absolute") {
+          if (positioned && button.point_x) {
+            div.style.left = `${(p.xpos ?? 0) - button.point_x}px`;
+          }
           bEl.appendChild(div);
         } else {
           // 幅 0 のアンカーを現在位置に置き、div はそこを原点に絶対配置する。
@@ -556,6 +565,7 @@ export function buildLineElement(line, ctx) {
       bEl.addEventListener("mousedown", (e) => ctx.onButtonClick?.(button, e));
     }
     if (button.title) {
+      if (!button.is_button) bEl.dataset.hasTooltip = "1";
       bEl.addEventListener("mouseenter", (e) => ctx.onTooltip?.(button.title, e, true));
       bEl.addEventListener("mouseleave", (e) => ctx.onTooltip?.(button.title, e, false));
     }
