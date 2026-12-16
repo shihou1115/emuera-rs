@@ -1,0 +1,626 @@
+use std::{fs, path::{Path, PathBuf}};
+
+use emuera_console::DisplayLine;
+use emuera_core::{Config, ScriptPosition, decode_era_bytes};
+use emuera_runtime::{DefinedNameType, IdentifierDictionary, InputRequest, InputType, Process};
+use serde::{Deserialize, Serialize};
+use emuera_data::{CsvNameTable, VariableCode};
+
+use super::*;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticContextSnapshot {
+    pub game_dir: Option<PathBuf>,
+    pub title: String,
+    pub resolved_file: Option<String>,
+    pub excerpt_start_line: usize,
+    pub source_excerpt: String,
+    pub epoch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CharaBriefSnapshot {
+    pub name: String,
+    pub callname: String,
+    pub attributes: Vec<String>,
+    /// `player` (MASTER), `target` (TARGET), `companion` (other TARGET:1.. entries),
+    /// `assistant` (ASSI), or `other` (filler, not known to be in the scene).
+    #[serde(default)]
+    pub role: String,
+    /// Non-zero TALENT names only (the visual-trait candidates among `attributes`).
+    #[serde(default)]
+    pub talents: Vec<String>,
+    /// The game's own image tags: a CSTR named 画像タグ / 外見タグ / IMAGE_TAGS / APPEARANCE.
+    #[serde(default)]
+    pub image_tags: String,
+}
+
+/// CSTR names a game can define to give a character fixed image-generation tags.
+pub const IMAGE_TAG_CSTR_NAMES: [&str; 5] = ["画像タグ", "外見タグ", "外見", "IMAGE_TAGS", "APPEARANCE"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisibleButtonSnapshot {
+    pub label: String,
+    pub value: String,
+    pub is_integer: bool,
+    pub tooltip: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerContextSnapshot {
+    pub loaded: bool,
+    pub game_dir: Option<PathBuf>,
+    pub title: String,
+    pub plain_tail: String,
+    /// The newest story lines only: menus of buttons, separators, gauges and blank lines removed.
+    #[serde(default)]
+    pub scene_tail: String,
+    /// The newest line that lists bracketed items (e.g. `[冠] [単] [袴]`), often worn clothing.
+    #[serde(default)]
+    pub outfit_hint: String,
+    pub total_lines: usize,
+    pub characters: Vec<CharaBriefSnapshot>,
+    pub buttons: Vec<VisibleButtonSnapshot>,
+    pub pending_input: Option<InputRequest>,
+    pub epoch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnDeltaSnapshot {
+    pub loaded: bool,
+    pub game_dir: Option<PathBuf>,
+    pub title: String,
+    pub new_lines_text: String,
+    pub since_line: usize,
+    pub total_lines: usize,
+    pub glossary_names: Vec<String>,
+    pub pending_input: Option<InputRequest>,
+    pub epoch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DebugMetadataSnapshot {
+    pub loaded: bool,
+    pub debug_mode: bool,
+    pub title: String,
+    pub trace: String,
+    pub var_defs: Vec<String>,
+    pub chara_count: usize,
+    pub has_target: bool,
+    pub has_master: bool,
+    pub epoch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DryRunExprResult {
+    pub expr: String,
+    pub safe: bool,
+    pub ok: bool,
+    pub value_or_error: String,
+}
+
+pub(super) const SCENE_MAX_LINES: usize = 24;
+pub(super) const SCENE_MAX_CHARS: usize = 2400;
+/// How far back (logical lines) to look for story text and an outfit line.
+pub(super) const SCENE_SCAN_LINES: usize = 400;
+
+/// One logical console line split into all text and the part outside buttons.
+pub(super) struct SceneLine {
+    pub(super) text: String,
+    pub(super) plain: String,
+    pub(super) has_button: bool,
+}
+
+/// Story text and outfit hint from the newest display lines (see `PlayerContextSnapshot`).
+pub(super) fn scene_text(display: &[DisplayLine]) -> (String, String) {
+    let mut lines: Vec<SceneLine> = Vec::new();
+    let mut current: Option<SceneLine> = None;
+    for line in display.iter().rev() {
+        let mut part = SceneLine { text: String::new(), plain: String::new(), has_button: false };
+        for button in &line.buttons {
+            let text = button.to_plain_text();
+            if button.is_button { part.has_button = true; } else { part.plain.push_str(&text); }
+            part.text.push_str(&text);
+        }
+        // Walking backwards: continuations come before the logical line that starts them.
+        let merged = match current.take() {
+            Some(rest) => SceneLine {
+                text: part.text + &rest.text, plain: part.plain + &rest.plain, has_button: part.has_button || rest.has_button,
+            },
+            None => part,
+        };
+        if line.is_logical_line {
+            lines.push(merged);
+            if lines.len() >= SCENE_SCAN_LINES { break; }
+        } else {
+            current = Some(merged);
+        }
+    }
+    lines.reverse();
+    scene_text_from(&lines)
+}
+
+pub(super) fn scene_text_from(lines: &[SceneLine]) -> (String, String) {
+    let mut picked: Vec<String> = Vec::new();
+    let mut chars = 0;
+    let mut outfit = String::new();
+    for line in lines.iter().rev() {
+        let text = strip_html_tags(&line.text);
+        let text = text.trim();
+        if outfit.is_empty() && !line.has_button && is_outfit_line(text) {
+            outfit = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            continue;
+        }
+        if picked.len() >= SCENE_MAX_LINES || chars >= SCENE_MAX_CHARS || !is_story_line(text, line) {
+            continue;
+        }
+        chars += text.chars().count();
+        picked.push(text.to_owned());
+    }
+    picked.reverse();
+    (picked.join("\n"), outfit)
+}
+
+pub(super) fn strip_html_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether a line carries story text rather than UI: not blank, not a rule line, not a gauge,
+/// and not a menu whose text is all buttons (`搾乳[ 6]  胸愛撫[ 8]`, `[0] NEW GAME`).
+pub(super) fn is_story_line(text: &str, line: &SceneLine) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let meaningful = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    if meaningful(text) == 0 {
+        return false; // ----- / ===== / 　
+    }
+    const GAUGE: [char; 12] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█', '▋', '▌', '■', '□'];
+    if text.chars().filter(|c| GAUGE.contains(c)).count() >= 4 {
+        return false;
+    }
+    if line.has_button && meaningful(&strip_html_tags(&line.plain)) < 4 {
+        return false;
+    }
+    // Button lists printed as plain text (`調教終了[999]`, `搾乳[  6]  胸愛撫[ 8]`): numbered
+    // brackets with no sentence punctuation around them.
+    let (rest, numbered) = strip_numbered_brackets(text);
+    !(numbered > 0 && !rest.chars().any(|c| "。、！？…「」『』!?".contains(c)))
+}
+
+/// Removes `[ 12]` / `[-1]` style button numbers; returns the rest and how many were removed.
+pub(super) fn strip_numbered_brackets(text: &str) -> (String, usize) {
+    let mut rest = String::with_capacity(text.len());
+    let mut count = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '[' && let Some(len) = text[i + 1..].find(']') {
+            let inner = text[i + 1..i + 1 + len].trim();
+            let inner = inner.strip_prefix('-').unwrap_or(inner);
+            if !inner.is_empty() && inner.chars().all(|d| d.is_ascii_digit()) {
+                count += 1;
+                while chars.peek().is_some_and(|&(j, _)| j <= i + 1 + len) { chars.next(); }
+                continue;
+            }
+        }
+        rest.push(c);
+    }
+    (rest, count)
+}
+
+/// `[冠] [単] [袴]`: two or more bracketed non-numeric items and nothing else.
+pub(super) fn is_outfit_line(text: &str) -> bool {
+    let items: Vec<&str> = text.split_whitespace().collect();
+    items.len() >= 2 && items.iter().all(|item| {
+        let inner = item.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+            .or_else(|| item.strip_prefix('［').and_then(|s| s.strip_suffix('］')));
+        inner.is_some_and(|s| !s.is_empty() && !s.trim().chars().all(|c| c.is_ascii_digit() || c == ' '))
+    })
+}
+
+pub(super) fn logical_lines(log: &str) -> Vec<&str> {
+    if log.is_empty() { Vec::new() } else { log.split('\n').collect() }
+}
+
+pub(super) fn active_character(index: i64, count: usize) -> Option<usize> {
+    usize::try_from(index).ok().filter(|&index| index < count)
+}
+
+/// Characters for the AI context with their scene role, main subject first: TARGET, the rest
+/// of the TARGET list (eraTW-style games keep everyone in the room in TARGET:1..), ASSI, MASTER.
+/// A TARGET equal to MASTER means "no target". Up to 6 role-bearing characters; when fewer than
+/// 4, the lowest-numbered characters fill in as `other` so non-training games still get names.
+pub(super) fn scene_roles(vars: &emuera_data::VariableData) -> Vec<(usize, &'static str)> {
+    let count = vars.characters.len();
+    let master = active_character(vars.master(), count);
+    let targets = &vars.data_integer_array[VariableCode::TARGET.slot_index()];
+    let mut out: Vec<(usize, &'static str)> = Vec::new();
+    let push = |out: &mut Vec<(usize, &'static str)>, index: Option<usize>, role| {
+        if let Some(index) = index && !out.iter().any(|(i, _)| *i == index) && out.len() < 6 {
+            out.push((index, role));
+        }
+    };
+    let main = active_character(vars.target(), count).filter(|&t| Some(t) != master);
+    push(&mut out, main, "target");
+    for &t in targets.iter().skip(1).take_while(|&&t| t > 0) {
+        let index = active_character(t, count).filter(|&t| Some(t) != master);
+        push(&mut out, index, if main.is_some() { "companion" } else { "target" });
+    }
+    push(&mut out, active_character(vars.assi(), count).filter(|&a| Some(a) != master), "assistant");
+    push(&mut out, master, "player");
+    for index in 0..count.min(4) {
+        if out.len() >= 4 { break; }
+        push(&mut out, Some(index), "other");
+    }
+    out
+}
+
+pub fn validate_readonly_debug_expr(expr: &str) -> Result<(), String> {
+    let expr = expr.trim();
+    let unsafe_expr = || "Expected a read-only debug expression".to_owned();
+    if expr.is_empty() || expr.len() > 256 || expr.contains(['\r', '\n', ';', '@', '#', '{', '}', '$']) {
+        return Err(unsafe_expr());
+    }
+    let mut chars = expr.chars().peekable();
+    let mut quoted = false;
+    let mut last = None;
+    while let Some(c) = chars.next() {
+        if quoted {
+            match c {
+                '\\' => { chars.next(); }
+                '"' => { quoted = false; last = Some('"'); }
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek().copied()) {
+            ('"', _) => quoted = true,
+            ('+' | '-', Some(next)) if c == next => return Err(unsafe_expr()),
+            ('=' | '!' | '<' | '>', Some('=')) => {
+                if matches!((last, c), (Some('<'), '<') | (Some('>'), '>')) {
+                    return Err(unsafe_expr());
+                }
+                chars.next();
+            }
+            ('=' | '\\', _) => return Err(unsafe_expr()),
+            ('(', _) if last.is_some_and(|prev: char| prev.is_alphanumeric() || prev == '_') => {
+                return Err(unsafe_expr());
+            }
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            last = Some(c);
+        }
+    }
+    if quoted || expr.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word.eq_ignore_ascii_case("RAND")) {
+        return Err(unsafe_expr());
+    }
+    Ok(())
+}
+
+pub fn validate_readonly_debug_expr_with_idents(expr: &str, idents: &IdentifierDictionary) -> Result<(), String> {
+    use emuera_core::{LexEndWith, LexAnalyzeFlag, LexOptions, LexicalAnalyzer, StringStream, Word, lexer::NoMacros};
+    validate_readonly_debug_expr(expr)?;
+    let words = LexicalAnalyzer::analyse(
+        &mut StringStream::new(expr.trim()), LexEndWith::EoL, LexAnalyzeFlag::NONE,
+        &LexOptions::default(), &NoMacros, None,
+    ).map_err(|e| e.to_string())?;
+    for entry in words.collection {
+        if let Word::Identifier(name) = entry.word
+            && matches!(idents.get_defined_name_type(&name), Some(DefinedNameType::UserMacro | DefinedNameType::UserMethod))
+        {
+            return Err("Expected a read-only debug expression without macros or user methods".into());
+        }
+    }
+    Ok(())
+}
+
+impl AppSession {
+    pub fn session_epoch(&self) -> u64 { self.session_epoch }
+
+    pub fn variant_context(&self) -> (u64, Option<PathBuf>, String) {
+        (self.session_epoch, self.game_dir.clone(), self.window_title())
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.process.is_some()
+    }
+
+    /// Names in the loaded game's character CSVs (chara*.csv), sorted by character number (`no`),
+    /// without the player template (No 0) and duplicates. Empty when no game is loaded.
+    pub fn character_template_names(&self) -> Vec<String> {
+        let Some(process) = &self.process else { return Vec::new() };
+        let mut templates: Vec<_> = process.game().constant.character_templates.iter().collect();
+        templates.sort_by_key(|template| template.no);
+        let mut names: Vec<String> = Vec::new();
+        for template in templates {
+            let Some(name) = template.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else { continue };
+            if template.no != 0 && !names.iter().any(|n| n == name) {
+                names.push(name.to_owned());
+            }
+        }
+        names
+    }
+
+    pub(super) fn advance_epoch(&mut self) {
+        self.session_epoch = self.session_epoch.saturating_add(1);
+    }
+
+    pub fn snapshot_diagnostic_context(&self, position: Option<&ScriptPosition>, radius: usize) -> DiagnosticContextSnapshot {
+        let mut snapshot = DiagnosticContextSnapshot {
+            game_dir: self.game_dir.clone(), title: self.window_title(), epoch: self.session_epoch,
+            resolved_file: None, excerpt_start_line: 0, source_excerpt: String::new(),
+        };
+        let Some(pos) = position else { return snapshot };
+        let Some((relative, decoded)) = self.read_game_source_file(&pos.filename) else { return snapshot };
+        let line = pos.line_no.max(1) as usize;
+        let start = line.saturating_sub(radius).max(1);
+        let end = line.saturating_add(radius);
+        snapshot.resolved_file = Some(relative);
+        snapshot.excerpt_start_line = start;
+        snapshot.source_excerpt = decoded.lines().enumerate().skip(start - 1).take(end - start + 1)
+            .map(|(index, text)| format!("{}: {text}", index + 1)).collect::<Vec<_>>().join("\n");
+        snapshot
+    }
+
+    /// Resolves a diagnostic filename and reads a source file inside the current game.
+    pub fn read_game_source_file(&self, relative: &str) -> Option<(String, String)> {
+        let root = self.game_dir.as_ref()?.canonicalize().ok()?;
+        if relative.split(['/', '\\']).any(|part| part == "..") {
+            return None;
+        }
+        let rel = Path::new(relative);
+        for subdir in ["", "erb", "csv"] {
+            let Ok(path) = emuera_core::ci_join(&root, subdir).join(rel).canonicalize() else { continue };
+            let Ok(relative) = path.strip_prefix(&root) else { continue };
+            if !path.is_file() || !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
+                ["erb", "erh", "csv", "txt"].iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
+            {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else { continue };
+            let language = self.process.as_ref().map_or_else(|| Config::default().use_language, |p| p.game().config.use_language);
+            return Some((relative.to_string_lossy().into_owned(), decode_era_bytes(&bytes, language)));
+        }
+        None
+    }
+
+    pub fn analyze_diagnostic(&self, _level: &str, message: &str, position: Option<&ScriptPosition>) -> crate::diag_analysis::DiagnosticAnalysis {
+        crate::diag_analysis::analyze(
+            message, position, self.game_dir.as_deref(), self.process.as_ref().map(Process::game),
+            |file| self.read_game_source_file(file),
+        )
+    }
+
+    pub fn choice_filter_input_sensitive(&self) -> bool {
+        use emuera_runtime::PendingScriptInput;
+        self.process.as_ref().is_some_and(|process| {
+            matches!(process.state().pending_input_kind, Some(
+                PendingScriptInput::TInputInt { .. } | PendingScriptInput::TInputStr { .. } | PendingScriptInput::MouseKey
+            )) || process.pending_input().is_some_and(|pending| {
+                pending.timelimit != -1 || matches!(pending.input_type,
+                    InputType::PrimitiveMouseKey | InputType::EnterKey | InputType::AnyKey | InputType::Void)
+            })
+        })
+    }
+
+    pub fn snapshot_player_context(&self, tail_lines: usize, max_chars: usize) -> PlayerContextSnapshot {
+        let log = self.get_plain_log();
+        let lines = logical_lines(&log);
+        let mut plain_tail = lines[lines.len().saturating_sub(tail_lines)..].join("\n");
+        if let Some((offset, c)) = plain_tail.char_indices().rev().nth(max_chars) {
+            plain_tail.drain(..offset + c.len_utf8());
+        }
+        let mut characters = Vec::new();
+        let mut buttons = Vec::new();
+        let (mut scene_tail, mut outfit_hint) = (String::new(), String::new());
+        if let Some(process) = &self.process {
+            (scene_tail, outfit_hint) = scene_text(process.console().display_lines());
+            let game = process.game();
+            let vars = &game.var_data;
+            let image_tag_slots: Vec<usize> = game.constant.csv_name_list(CsvNameTable::Cstr).iter().enumerate()
+                .filter(|(_, name)| name.as_deref().is_some_and(|n| IMAGE_TAG_CSTR_NAMES.iter().any(|k| n.eq_ignore_ascii_case(k))))
+                .map(|(i, _)| i).collect();
+            for (index, role) in scene_roles(vars) {
+                let chara = &vars.characters[index];
+                let mut attributes = Vec::new();
+                let mut talents = Vec::new();
+                for (code, table) in [
+                    (VariableCode::TALENT, CsvNameTable::Talent), (VariableCode::ABL, CsvNameTable::Abl),
+                    (VariableCode::MARK, CsvNameTable::Mark), (VariableCode::BASE, CsvNameTable::Base),
+                ] {
+                    for (value, name) in chara.data_integer_array[code.slot_index()].iter().zip(game.constant.csv_name_list(table)) {
+                        if *value != 0 && let Some(name) = name {
+                            attributes.push(name.clone());
+                            if code == VariableCode::TALENT { talents.push(name.clone()); }
+                        }
+                    }
+                }
+                let cstr = chara.data_string_array.get(VariableCode::CSTR.slot_index());
+                let image_tags = image_tag_slots.iter()
+                    .filter_map(|&slot| cstr.and_then(|v| v.get(slot)).and_then(|s| s.as_deref()))
+                    .map(str::trim).find(|s| !s.is_empty()).unwrap_or_default().to_owned();
+                characters.push(CharaBriefSnapshot {
+                    name: chara.name().into(), callname: chara.callname().into(), attributes,
+                    role: role.into(), talents, image_tags,
+                });
+            }
+            let display = process.console().display_lines();
+            let last_gen = process.console().last_button_generation();
+            buttons = display[display.len().saturating_sub(tail_lines)..].iter()
+                .flat_map(|line| &line.buttons).filter(|button| button.is_button && button.generation == last_gen)
+                .map(|button| VisibleButtonSnapshot {
+                    label: button.to_plain_text(),
+                    value: if button.is_integer { button.input_int.to_string() } else { button.input_str.clone().unwrap_or_default() },
+                    is_integer: button.is_integer, tooltip: button.title.clone(),
+                }).collect();
+        }
+        PlayerContextSnapshot {
+            loaded: self.process.is_some(), game_dir: self.game_dir.clone(), title: self.window_title(),
+            plain_tail, scene_tail, outfit_hint, total_lines: lines.len(), characters, buttons, pending_input: self.pending(), epoch: self.session_epoch,
+        }
+    }
+
+    /// NAME / CALLNAME / NICKNAME of the MASTER character (for `mask_sensitive`).
+    pub fn player_names(&self) -> Vec<String> {
+        let Some(process) = &self.process else { return Vec::new() };
+        let vars = &process.game().var_data;
+        let Some(index) = active_character(vars.master(), vars.characters.len()) else { return Vec::new() };
+        let chara = &vars.characters[index];
+        [VariableCode::NAME, VariableCode::CALLNAME, VariableCode::NICKNAME].iter()
+            .filter_map(|code| chara.data_string[code.slot_index()].as_deref())
+            .map(str::trim).filter(|name| !name.is_empty())
+            .map(str::to_owned).collect()
+    }
+
+    pub fn snapshot_turn_delta(&self, since_line: usize) -> TurnDeltaSnapshot {
+        let log = self.get_plain_log();
+        let lines = logical_lines(&log);
+        let since_line = since_line.min(lines.len());
+        let glossary_names = self.process.as_ref().map(|process| process.game().var_data.characters.iter().take(16)
+            .flat_map(|ch| [ch.name(), ch.callname()]).filter(|name| !name.is_empty()).map(str::to_owned).collect())
+            .unwrap_or_default();
+        TurnDeltaSnapshot {
+            loaded: self.process.is_some(), game_dir: self.game_dir.clone(), title: self.window_title(),
+            new_lines_text: lines[since_line..].join("\n"), since_line, total_lines: lines.len(),
+            glossary_names, pending_input: self.pending(), epoch: self.session_epoch,
+        }
+    }
+
+    pub fn snapshot_debug_metadata(&self, query: &str, max_defs: usize) -> DebugMetadataSnapshot {
+        let mut snapshot = DebugMetadataSnapshot {
+            loaded: self.process.is_some(), debug_mode: self.debug_mode, title: self.window_title(),
+            trace: String::new(), var_defs: Vec::new(), chara_count: 0, has_target: false, has_master: false,
+            epoch: self.session_epoch,
+        };
+        let Some(process) = &self.process else { return snapshot };
+        let game = process.game();
+        let vars = &game.var_data;
+        snapshot.trace = process.debug_trace_text();
+        snapshot.chara_count = vars.characters.len();
+        snapshot.has_target = active_character(vars.target(), snapshot.chara_count).is_some();
+        snapshot.has_master = active_character(vars.master(), snapshot.chara_count).is_some();
+        let mut defs = Vec::new();
+        for table in [CsvNameTable::Abl, CsvNameTable::Talent, CsvNameTable::Cflag, CsvNameTable::Exp,
+            CsvNameTable::Mark, CsvNameTable::Base, CsvNameTable::Flag, CsvNameTable::Tflag,
+            CsvNameTable::Tcvar, CsvNameTable::Item]
+        {
+            defs.extend(game.constant.csv_name_list(table).iter().enumerate().filter_map(|(index, name)|
+                name.as_ref().map(|name| format!("{table:?}:{index} {name}"))));
+        }
+        defs.extend(vars.user_def_defs.iter().chain(&vars.user_def_chara_defs).map(|def| def.name.clone()));
+        let mut ranked: Vec<_> = defs.into_iter().map(|def| (emuera_llm::keyword_ngram_score(query, &def), def)).collect();
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        snapshot.var_defs = ranked.into_iter().take(max_defs).map(|(_, def)| def).collect();
+        snapshot
+    }
+
+    pub fn dry_run_debug_expressions(&mut self, exprs: &[String]) -> Vec<DryRunExprResult> {
+        exprs.iter().map(|expr| {
+            let validation = self.process.as_ref().map_or_else(
+                || validate_readonly_debug_expr(expr),
+                |process| validate_readonly_debug_expr_with_idents(expr, &process.game().idents),
+            );
+            let safe = validation.is_ok();
+            let value = validation.and_then(|()| self.process.as_mut().ok_or_else(|| "No game loaded".to_owned())?
+                .eval_debug_expr(expr.trim()).map_err(|e| e.to_string()));
+            DryRunExprResult { expr: expr.clone(), safe, ok: value.is_ok(), value_or_error: value.unwrap_or_else(|e| e) }
+        }).collect()
+    }
+}
+
+pub struct SearchChunkSnapshot {
+    pub line_index: usize,
+    pub preview: String,
+    pub text: String,
+}
+
+pub struct SearchLogSnapshot {
+    pub loaded: bool,
+    pub game_dir: Option<PathBuf>,
+    pub title: String,
+    pub chunks: Vec<SearchChunkSnapshot>,
+    pub epoch: u64,
+}
+
+impl AppSession {
+    pub fn snapshot_search_chunks(&self, max_chunks: usize) -> SearchLogSnapshot {
+        let mut chunks = Vec::new();
+        if let Some(process) = &self.process {
+            chunks.extend(process.console().display_lines().chunks(4).enumerate().rev()
+                .filter_map(|(index, lines)| {
+                    let text = lines.iter().map(|line| line.to_plain_text()).collect::<Vec<_>>().join("\n");
+                    let preview = text.trim().chars().take(240).collect();
+                    (!text.trim().is_empty()).then_some(SearchChunkSnapshot { line_index: index * 4, preview, text })
+                }).take(max_chunks));
+        }
+        SearchLogSnapshot { loaded: self.process.is_some(), game_dir: self.game_dir.clone(),
+            title: self.window_title(), chunks, epoch: self.session_epoch }
+    }
+}
+// ---- v0.1.9 Track 1B: diagnostic report summary ----
+
+/// Most recent warnings included in [`DiagnosticSessionSummary::recent_warnings`].
+pub const DIAG_SUMMARY_RECENT_WARNINGS: usize = 5;
+/// Generous pre-redaction ceiling per formatted warning / error; [`crate::diag_report::build_diagnostic_report`]
+/// applies redaction first and then truncates lines to [`crate::diag_report::DIAG_REPORT_LINE_MAX_CHARS`].
+pub(super) const DIAG_SUMMARY_RAW_MAX_CHARS: usize = 16_384;
+
+/// Session state for the redacted diagnostic report (`crate::diag_report`).
+///
+/// The text fields are **not** redacted yet: pass them through
+/// [`crate::diag_report::DiagnosticReportInput`] / `redact_diagnostic_text` together with
+/// `game_dir_secret`, which is never serialized.
+#[derive(Debug, Clone, Serialize)]
+pub struct DiagnosticSessionSummary {
+    pub loaded: bool,
+    pub title: String,
+    pub epoch: u64,
+    pub warning_count: usize,
+    /// Up to [`DIAG_SUMMARY_RECENT_WARNINGS`] newest warnings, oldest first, each truncated.
+    pub recent_warnings: Vec<String>,
+    pub last_error: Option<String>,
+    /// The raw game directory, only for use as a redaction secret. Skipped by serde.
+    #[serde(skip)]
+    pub game_dir_secret: Option<PathBuf>,
+    /// The raw `--save-dir` override, only for use as a redaction secret. Skipped by serde.
+    #[serde(skip)]
+    pub save_dir_secret: Option<PathBuf>,
+}
+
+pub(super) fn truncate_chars(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_owned(),
+    }
+}
+
+impl AppSession {
+    /// A cheap snapshot of what a bug report needs; never panics and never touches the frontend
+    /// warning cursor.
+    pub fn diagnostic_summary(&self) -> DiagnosticSessionSummary {
+        let start = self.warnings.len().saturating_sub(DIAG_SUMMARY_RECENT_WARNINGS);
+        DiagnosticSessionSummary {
+            loaded: self.process.is_some(),
+            title: self.window_title(),
+            epoch: self.session_epoch,
+            warning_count: self.warnings.len(),
+            recent_warnings: self.warnings[start..].iter()
+                .map(|w| truncate_chars(&w.to_string().replace(['\r', '\n'], " "), DIAG_SUMMARY_RAW_MAX_CHARS))
+                .collect(),
+            last_error: self.error.as_deref().map(|e| truncate_chars(e, DIAG_SUMMARY_RAW_MAX_CHARS)),
+            game_dir_secret: self.game_dir.clone(),
+            save_dir_secret: self.save_dir.clone(),
+        }
+    }
+}

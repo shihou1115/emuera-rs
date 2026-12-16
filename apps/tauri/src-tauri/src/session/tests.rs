@@ -1,0 +1,245 @@
+use std::{fs, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+
+use emuera_console::{FrontendEvent, SoundCommand};
+use emuera_core::Warning;
+
+use super::*;
+
+#[cfg(test)]
+mod reboot_sound_tests {
+    use super::*;
+
+    #[test]
+    fn reboot_stops_bgm_and_se_first() {
+        let events = reboot_stop_sound_events();
+        assert!(matches!(events.as_slice(), [FrontendEvent::Sound(SoundCommand::StopSound), FrontendEvent::Sound(SoundCommand::StopBgm)]));
+    }
+}
+
+#[cfg(test)]
+mod scene_text_tests {
+    use super::*;
+
+    fn line(text: &str, button: Option<&str>) -> SceneLine {
+        SceneLine {
+            text: format!("{text}{}", button.unwrap_or("")),
+            plain: text.to_owned(),
+            has_button: button.is_some(),
+        }
+    }
+
+    #[test]
+    fn keeps_story_and_drops_menus_rules_gauges() {
+        let lines = [
+            line(" [冠] [単] [袴] [肌小袖] [足袋]", None),
+            line("体力 ▅▅▅▅▅▅▅▅▅▅ (24950/25000)", None),
+            line("------------------------------", None),
+            line("", Some("                搾乳[  6]            乳首責め[  7]")),
+            line("            調教終了[999]", None),
+            line("歌唱トレーニング", None),
+            line("あなたはタマモに歌の練習をさせた", None),
+            line("<img src='A807_101_1'>", None),
+            line("「それでも聞きたいって、知りませんからね！」", None),
+            line("　", None),
+        ];
+        let (scene, outfit) = scene_text_from(&lines);
+        assert_eq!(scene, "歌唱トレーニング\nあなたはタマモに歌の練習をさせた\n「それでも聞きたいって、知りませんからね！」");
+        assert_eq!(outfit, "[冠] [単] [袴] [肌小袖] [足袋]");
+    }
+
+    #[test]
+    fn numbered_brackets_mark_menus_but_not_dialogue() {
+        assert_eq!(strip_numbered_brackets("歌の練習[ -1] 調教終了[999]"), ("歌の練習 調教終了".to_owned(), 2));
+        assert!(!is_story_line("調教終了[999]", &line("調教終了[999]", None)));
+        assert!(is_story_line("「はい、旦那様」[0]", &line("「はい、旦那様」[0]", None)));
+        assert!(is_story_line("[冠] は外さないでください。", &line("[冠] は外さないでください。", None)));
+    }
+
+    #[test]
+    fn outfit_lines_need_two_non_numeric_items() {
+        assert!(is_outfit_line("[冠] [単]"));
+        assert!(is_outfit_line("［制服］ ［靴下］"));
+        assert!(!is_outfit_line("[冠]"));
+        assert!(!is_outfit_line("[0] [1]"));
+        assert!(!is_outfit_line("[冠] 単"));
+    }
+
+    #[test]
+    fn caps_line_count() {
+        let lines: Vec<_> = (0..40).map(|i| line(&format!("行{i}"), None)).collect();
+        let (scene, _) = scene_text_from(&lines);
+        assert_eq!(scene.lines().count(), SCENE_MAX_LINES);
+        assert!(scene.ends_with("行39"));
+    }
+}
+#[cfg(test)]
+mod macro_parse_tests {
+    use super::*;
+
+    #[test]
+    fn repeat_and_nesting_still_expand() {
+        assert_eq!(parse_input_str("(ab)*3"), "ababab");
+        assert_eq!(parse_input_str("((a)*2b)*2"), "aabaab");
+    }
+
+    #[test]
+    fn exponential_repeat_is_capped() {
+        // 1000^4 copies without the output cap.
+        let out = parse_input_str("((((a)*1000)*1000)*1000)*1000");
+        assert!(out.len() <= MAX_MACRO_OUTPUT_BYTES, "{}", out.len());
+        assert!(out.chars().all(|c| c == 'a'));
+    }
+
+    #[test]
+    fn deep_nesting_does_not_recurse_unbounded() {
+        let input = format!("{}x{}", "(".repeat(100_000), ")".repeat(100_000));
+        let out = parse_input_str(&input);
+        assert!(out.contains('x'));
+        assert!(out.len() <= MAX_MACRO_OUTPUT_BYTES);
+    }
+
+    #[test]
+    fn nested_content_is_not_charged_once_per_level() {
+        // 40 KiB nested 30 levels deep must survive (the cap applies to output, not per copy).
+        let body = "a".repeat(40 * 1024);
+        let input = format!("{}{body}{}", "(".repeat(30), ")".repeat(30));
+        assert_eq!(parse_input_str(&input), body);
+        assert_eq!(parse_input_str("(a)*0b"), "b");
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_summary_tests {
+    use super::*;
+
+    #[test]
+    fn empty_session_summary() {
+        let summary = AppSession::new().diagnostic_summary();
+        assert!(!summary.loaded);
+        assert_eq!(summary.title, "Emuera");
+        assert_eq!(summary.warning_count, 0);
+        assert!(summary.recent_warnings.is_empty() && summary.last_error.is_none() && summary.game_dir_secret.is_none());
+    }
+
+    #[test]
+    fn summary_keeps_five_newest_and_hides_game_dir() {
+        let mut session = AppSession::new();
+        for i in 0..8 {
+            session.warnings.push(Warning { message: format!("w{i}\nnext"), position: None, level: emuera_core::WarningLevel::Warn });
+        }
+        session.set_error("x".repeat(1000));
+        session.game_dir = Some(PathBuf::from("secret-game-dir"));
+        let summary = session.diagnostic_summary();
+        assert_eq!(summary.warning_count, 8);
+        assert_eq!(summary.recent_warnings.len(), DIAG_SUMMARY_RECENT_WARNINGS);
+        assert!(summary.recent_warnings[0].contains("w3 next"), "{:?}", summary.recent_warnings);
+        assert!(summary.recent_warnings[4].contains("w7"));
+        assert_eq!(summary.last_error.as_ref().unwrap().len(), 1000);
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(!json.contains("secret-game-dir") && !json.contains("game_dir"), "{json}");
+    }
+
+    #[test]
+    fn submit_without_process_is_rejected_not_panicking() {
+        let mut session = AppSession::new();
+        let batch = session.submit_text_input("0".into(), false, false);
+        assert!(batch.rejected);
+    }
+}
+
+#[cfg(test)]
+mod sound_asset_tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let root = std::env::temp_dir().join(format!("emuera-sound-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn session_for(game: &Path) -> AppSession {
+        let mut session = AppSession::new();
+        session.game_dir = Some(game.to_path_buf());
+        session
+    }
+
+    #[cfg(unix)]
+    fn symlink_file(src: &Path, dst: &Path) -> bool { std::os::unix::fs::symlink(src, dst).is_ok() }
+    #[cfg(windows)]
+    fn symlink_file(src: &Path, dst: &Path) -> bool { std::os::windows::fs::symlink_file(src, dst).is_ok() }
+    #[cfg(unix)]
+    fn symlink_dir(src: &Path, dst: &Path) -> bool { std::os::unix::fs::symlink(src, dst).is_ok() }
+    /// A real directory symlink, or (Windows without the symlink privilege) an NTFS junction.
+    #[cfg(windows)]
+    fn symlink_dir(src: &Path, dst: &Path) -> bool {
+        std::os::windows::fs::symlink_dir(src, dst).is_ok()
+            || std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(dst).arg(src)
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .status().is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn serves_audio_and_rejects_non_audio_extensions() {
+        let root = temp_root("ext");
+        let game = root.join("game");
+        fs::create_dir_all(game.join("sound")).unwrap();
+        fs::write(game.join("sound").join("bgm.ogg"), b"OggS").unwrap();
+        fs::write(game.join("sound").join("se.MP3"), b"ID3").unwrap();
+        fs::write(game.join("sound").join("notes.txt"), b"secret").unwrap();
+        fs::write(game.join("sound").join("save.sav"), b"secret").unwrap();
+        fs::write(game.join("sound").join("cfg.json"), b"{}").unwrap();
+        fs::write(game.join("sound").join("noext"), b"secret").unwrap();
+        let mut session = session_for(&game);
+        let ok = handle_emuera_asset_request(&mut session, "/sound/bgm.ogg", 0);
+        assert_eq!((ok.status, ok.content_type, ok.body.as_slice()), (200, "audio/ogg", &b"OggS"[..]));
+        let ok = handle_emuera_asset_request(&mut session, "/sound/se.MP3", 0);
+        assert_eq!((ok.status, ok.content_type), (200, "audio/mpeg"));
+        for bad in ["notes.txt", "save.sav", "cfg.json", "noext", "missing.ogg", "..", "a%2Fb.ogg"] {
+            let res = handle_emuera_asset_request(&mut session, &format!("/sound/{bad}"), 0);
+            assert_eq!(res.status, 404, "{bad}");
+            assert_eq!(res.body, b"Not Found".to_vec(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_symlinked_audio_file_inside_sound_dir() {
+        let root = temp_root("file-link");
+        let game = root.join("game");
+        fs::create_dir_all(game.join("sound")).unwrap();
+        let outside = root.join("outside.ogg");
+        fs::write(&outside, b"outside").unwrap();
+        fs::write(game.join("sound").join("inner.ogg"), b"inner").unwrap();
+        let mut session = session_for(&game);
+        let link_ok = symlink_file(&outside, &game.join("sound").join("link.ogg"))
+            && symlink_file(&game.join("sound").join("inner.ogg"), &game.join("sound").join("inner_link.ogg"));
+        if !link_ok {
+            eprintln!("skipping symlink assertions: OS denied symlink creation");
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/link.ogg", 0).status, 404);
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/inner_link.ogg", 0).status, 404);
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/inner.ogg", 0).status, 200);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_symlinked_sound_dir_pointing_outside_game_dir() {
+        let root = temp_root("dir-link");
+        let game = root.join("game");
+        fs::create_dir_all(&game).unwrap();
+        let outside = root.join("outside_sound");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("bgm.ogg"), b"outside").unwrap();
+        if !symlink_dir(&outside, &game.join("sound")) {
+            eprintln!("skipping symlink assertions: OS denied symlink creation");
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        let mut session = session_for(&game);
+        assert_eq!(handle_emuera_asset_request(&mut session, "/sound/bgm.ogg", 0).status, 404);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
