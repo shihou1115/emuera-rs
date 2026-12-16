@@ -1,6 +1,6 @@
 //! `StringStyle.cs`, `DisplayLineAlignment` and the config snapshot used by layout/HTML.
 
-use emuera_core::{Config, ReplaceConfig, RgbColor, UseLanguage};
+use emuera_core::{Config, ReplaceConfig, RgbColor, TextDrawingMode, UseLanguage};
 use serde::{Deserialize, Serialize};
 
 /// `DisplayLineAlignment` (`ConsoleDisplayLine.cs`).
@@ -67,6 +67,8 @@ pub struct ConsoleConfig {
     pub system_save_in_utf8: bool,
     pub draw_line_string: String,
     pub drawing_param_shape_position_shift: i32,
+    #[serde(default = "default_text_drawing_mode")]
+    pub text_drawing_mode: TextDrawingMode,
     /// 1 行の高さ (VVII 版 Emuera.NET の `<div>` の高さ自動計算に使う)。
     pub line_height: i32,
     /// HTML_PRINT を VVII 版 Emuera.NET (AngleSharp ベース) の挙動に合わせる。
@@ -92,6 +94,7 @@ impl ConsoleConfig {
             system_save_in_utf8: config.system_save_in_utf8,
             draw_line_string: replace.draw_line_string.clone(),
             drawing_param_shape_position_shift: config.drawing_param_shape_position_shift,
+            text_drawing_mode: config.text_drawing_mode,
             line_height: config.line_height,
             emuera_net_vvii: config.emuera_net_vvii,
         }
@@ -102,6 +105,10 @@ impl Default for ConsoleConfig {
     fn default() -> Self {
         Self::from_configs(&Config::default(), &ReplaceConfig::default())
     }
+}
+
+fn default_text_drawing_mode() -> TextDrawingMode {
+    TextDrawingMode::TextRenderer
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

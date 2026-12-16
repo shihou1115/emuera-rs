@@ -357,6 +357,7 @@ impl ConsoleQuery for LlmConsoleQuery<'_> {
         fn emit_print(&mut self, text: &str);
         fn emit_print_plain(&mut self, text: &str);
         fn emit_print_single_line(&mut self, text: &str);
+        fn emit_system_line(&mut self, line: &str) -> bool;
         fn emit_print_html(&mut self, html: &str, no_newline: bool) -> Result<(), EmueraError>;
         fn emit_print_img(&mut self, name: &str);
         fn emit_print_html_with_lookup(&mut self, html: &str, no_newline: bool, lookup: Option<&emuera_script::SpriteSizeLookup<'_>>) -> Result<(), EmueraError>;
@@ -1105,6 +1106,12 @@ impl ConsoleQuery for HeadlessConsole {
 
     fn emit_print_single_line(&mut self, text: &str) {
         RuntimeConsole::print_single_line(self, text);
+    }
+
+    fn emit_system_line(&mut self, line: &str) -> bool {
+        RuntimeConsole::set_use_user_style(self, false);
+        RuntimeConsole::print_single_line(self, line);
+        true
     }
 
     fn emit_print_html(&mut self, html: &str, no_newline: bool) -> Result<(), EmueraError> {

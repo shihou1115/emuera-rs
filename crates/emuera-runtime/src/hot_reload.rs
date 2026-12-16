@@ -500,6 +500,7 @@ fn same_signature(a: &FunctionLabel, b: &FunctionLabel) -> bool {
         && a.is_single == b.is_single
         && a.is_overloaded == b.is_overloaded
         && a.is_error == b.is_error
+        && a.is_invalid_label == b.is_invalid_label
         && a.file_order == b.file_order
 }
 

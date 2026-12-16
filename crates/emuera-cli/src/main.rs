@@ -1065,6 +1065,7 @@ impl ConsoleQuery for CapturedConsole {
         emit_print(self: &mut Self, text: &str);
         emit_print_plain(self: &mut Self, text: &str);
         emit_print_single_line(self: &mut Self, text: &str);
+        emit_system_line(self: &mut Self, line: &str) -> bool;
         emit_print_html(self: &mut Self, html: &str, no_newline: bool) -> Result<(), EmueraError>;
         emit_print_img(self: &mut Self, name: &str);
         emit_print_shape(self: &mut Self, kind: &str, params: &[i32]);

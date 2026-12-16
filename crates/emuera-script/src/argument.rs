@@ -450,10 +450,7 @@ pub fn match_ref_type(
         )));
     }
     if arg_var.value_type != expected_type {
-        return Err(EmueraError::code(format!(
-            "参照型引数の型が変数{}と一致しません",
-            arg_var.name()
-        )));
+        return Err(EmueraError::code("型が異なる変数は参照できません"));
     }
     if arg_var.is_chara != expected_is_chara {
         return Err(EmueraError::code(format!(
@@ -462,10 +459,7 @@ pub fn match_ref_type(
         )));
     }
     if arg_var.dimensions != expected_dims {
-        return Err(EmueraError::code(format!(
-            "参照型引数({expected_dims}次元)と変数{}({}次元)の次元数が一致しません",
-            arg_var.name(), arg_var.dimensions
-        )));
+        return Err(EmueraError::code("次元数が異なる変数は参照できません"));
     }
     // C# ReferenceToken.MatchType は変数トークン同士しか比較せず、添字は無視して配列全体を参照させる
     // (eraTW: `TRYCALL F(2, iRand:1)` が `#DIM REF pRand` に iRand 全体を渡す)。
@@ -540,7 +534,10 @@ pub fn call_arg_bindings(
                         param.ref_dims,
                         param.ref_is_chara,
                         arg_var,
-                    )?;
+                    )
+                    .map_err(|e| {
+                        EmueraError::code(format!("\"@{func_name}\"の{}番目の引数:{e}", idx + 1))
+                    })?;
                     Binding::RefVar
                 } else if arg_expr.value_type() == param.value_type() {
                     Binding::Expr
@@ -647,7 +644,10 @@ pub fn convert_user_method_args(
                             idx + 1
                         )));
                     };
-                    match_ref_type(param.value_type, param.ref_dims, param.ref_is_chara, arg_var)?;
+                    match_ref_type(param.value_type, param.ref_dims, param.ref_is_chara, arg_var)
+                        .map_err(|e| {
+                            EmueraError::code(format!("\"@{func_name}\"の{}番目の引数:{e}", idx + 1))
+                        })?;
                     out.push(arg_expr.clone());
                 } else if arg_expr.value_type() == param.value_type {
                     out.push(arg_expr.clone());

@@ -143,12 +143,12 @@
 - **規模**: M（2〜4 ファイル）
 
 ### Task 2.3: バリアント深掘り試験（戦闘・長期経路）と互換サーベイ残件の選別修正
-[VARIANTS_V0_2_1.md](VARIANTS_V0_2_1.md) で対象外・未通過だった実ゲーム経路（`eraFL` 仲間同行・戦闘、各作品の中盤メニュー等）と `compat_survey` の未検証・差分項目から実害のある不具合を優先順に修正する。
+[VARIANTS_V0_2_1.md](VARIANTS_V0_2_1.md) で対象外・未通過だった実ゲーム経路（`eraFL` 仲間同行・戦闘、各作品の中盤メニュー等）と `compat_survey` の未検証・差分項目から実害のある不具合を優先順に修正する（詳細は [VARIANTS_V0_2_2.md](VARIANTS_V0_2_2.md)）。
 
 - **受け入れ条件**:
-  - [ ] 追加確認対象（`eraFL` 仲間同行・戦闘、`era_test` 主要バリアントの未踏分岐）の再現手順・入力列を確定し、`variant_smoke.py` または新規統合テストへ組み込む
-  - [ ] `compat_survey` の残件から本家仕様との差異（実ゲームに影響するもの）を選別し、1〜数件単位の小 PR で修正＋回帰テストを追加する
-  - [ ] 既存の 11 バリアントスモーク（`variant_smoke.py --existing-saves`）と `era紅魔館protoNTR` に回帰が発生しない
+  - [x] 追加確認対象（`eraFL` 仲間同行・戦闘、`era_test` 主要バリアントの未踏分岐）の再現手順・入力列を確定し、`variant_smoke.py` または新規統合テストへ組み込む
+  - [x] `compat_survey` の残件から本家仕様との差異（実ゲームに影響するもの）を選別し、1〜数件単位の小 PR で修正＋回帰テストを追加する
+  - [x] 既存の 11 バリアントスモーク（`variant_smoke.py --existing-saves`）と `era紅魔館protoNTR` に回帰が発生しない
 - **確認コマンド**:
   - `cargo test --locked --workspace`
   - `cargo test --release --locked --workspace`
@@ -160,11 +160,11 @@
 - **規模**: M（小 PR に分割して実施）
 
 ### Checkpoint 2（Phase 2 完了・リリース準備直前基準）
-- [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings` 警告ゼロ
-- [ ] `cargo test --locked --workspace`（デバッグ）全件通過
-- [ ] `cargo test --release --locked --workspace` 全件通過
-- [ ] `node --test`（`apps/tauri/frontend`）および `python -m unittest discover -s scripts -p "test_*.py"` 全件通過
-- [ ] `variant_smoke.py --existing-saves` 11/11 通過
+- [x] `cargo clippy --locked --workspace --all-targets -- -D warnings` 警告ゼロ
+- [x] `cargo test --locked --workspace`（デバッグ）全件通過
+- [x] `cargo test --release --locked --workspace` 全件通過
+- [x] `node --test`（`apps/tauri/frontend`）および `python -m unittest discover -s scripts -p "test_*.py"` 全件通過
+- [x] `variant_smoke.py --existing-saves` 11/11 通過
 
 ---
 

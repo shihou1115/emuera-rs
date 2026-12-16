@@ -200,6 +200,21 @@ pub fn parse_label_line(
     let end = rest.find(|c| matches!(c, '(' | '[' | ',' | ';' | ':' | ' ' | '\t' | '\n' | '\0')
         || (c == '　' && opts.system_allow_full_space)).unwrap_or(rest.len());
     let name = rest[..end].to_owned();
+    // C# LogicalLineParser.ParseLabelLine: first token after `@`/`$` must be an identifier
+    // (empty or digit-leading fails as "関数名が不正であるか存在しません").
+    if name.is_empty() || name.as_bytes()[0].is_ascii_digit() {
+        let msg = "関数名が不正であるか存在しません".to_owned();
+        if is_dollar {
+            return Err(EmueraError::code(msg));
+        }
+        return Ok(ParsedLabel {
+            is_dollar: false,
+            name: if name.is_empty() { "<Error>".to_owned() } else { name },
+            arg_text: String::new(),
+            warn_msg: Some(msg),
+            is_error: true,
+        });
+    }
     let (warn_msg, is_error) = idents.check_user_label_name(&name, is_dollar);
     if is_error && let Some(msg) = warn_msg {
         return Err(EmueraError::code(msg));

@@ -195,6 +195,9 @@ fn table_schema_cells_rows_and_xml() {
             (r#"DT_CELL_GET("t",0,"n")"#, 7),
             (r#"DT_ROW_SET("t",RESULT:0,RESULTS,KEYS,1)"#, 1),
             (r#"DT_CLEAR("t")"#, 1), (r#"DT_ROW_LENGTH("t")"#, 0),
+            (r#"DT_ROW_ADD("t","ID",12345,"n",9)"#, 12345),
+            (r#"DT_CELL_GET("t",12345,"n",1)"#, 9),
+            (r#"DT_CELL_SET("t",12345,"ID",99,1)"#, 0),
             (r#"DT_RELEASE("t")"#, 1), (r#"DT_EXIST("t")"#, 0),
         ]);
     });

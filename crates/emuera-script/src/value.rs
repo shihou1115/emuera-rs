@@ -274,6 +274,11 @@ pub trait ConsoleQuery {
     fn emit_print(&mut self, _text: &str) {}
     fn emit_print_plain(&mut self, _text: &str) {}
     fn emit_print_single_line(&mut self, _text: &str) {}
+    /// Prints a system notice line (`EmueraConsole.PrintSystemLine`). Returns `false` when no
+    /// runtime console is attached (e.g. during load-time restructure).
+    fn emit_system_line(&mut self, _line: &str) -> bool {
+        false
+    }
     fn emit_print_html(&mut self, _html: &str, _no_newline: bool) -> Result<(), EmueraError> {
         Ok(())
     }

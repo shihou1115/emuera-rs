@@ -345,7 +345,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       doc, assetBaseUrl: st.assetBaseUrl, assetVersion: st.assetVersion,
       tickMs: c.animeTimerMs > 0 ? ctrl.tickMs : 0,
       lineHeight: snap.line_height, focusColor: rgbCss(snap.focus_color, "#ff0"),
-      fontSize: snap.font_size,
+      fontSize: snap.font_size, textDrawingMode: snap.text_drawing_mode,
       cbgHit: st.cbgHit,
       // EM+EE MOUSEB: tell the runtime which button is under the mouse.
       onButtonHover: (b, on) => ctrl.updateHostInput({ hovered_button: on ? buttonInputText(b) : "" }),
