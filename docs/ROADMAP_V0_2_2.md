@@ -172,8 +172,8 @@
 
 ### Task 2.4: `v0.2.2` バージョン更新・リリースノート作成・ドラフトリリース
 - **受け入れ条件**:
-  - [ ] `Cargo.toml` / `Cargo.lock`（ワークスペース内 9 クレートのみ）/ `apps/tauri/src-tauri/tauri.conf.json` を `0.2.2` に更新
-  - [ ] `docs/RELEASE_NOTES_V0_2_2.md` を作成し、`python scripts/package-release.py check-version --tag v0.2.2` およびパッケージング／リリースノート予行を通過
+  - [x] `Cargo.toml` / `Cargo.lock`（ワークスペース内 9 クレートのみ）/ `apps/tauri/src-tauri/tauri.conf.json` を `0.2.2` に更新
+  - [x] `docs/RELEASE_NOTES_V0_2_2.md` を作成し、`python scripts/package-release.py check-version --tag v0.2.2` およびパッケージング／リリースノート予行を通過
   - [ ] `master` への PR で `ubuntu-latest` / `windows-latest` CI 通過後にマージし、`v0.2.2` タグからドラフトリリースを生成・確認する
 - **依存**: Checkpoint 2
 - **規模**: S（バージョン定義・リリースノート等）
