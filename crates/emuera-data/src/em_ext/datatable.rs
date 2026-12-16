@@ -210,6 +210,15 @@ impl EmDataTable {
         }
     }
 
+    fn row_writable_column(&self, name: &str) -> Result<usize, DtError> {
+        // C# DataTableRowSetMethod.CheckName rejects exact lowercase "id" while
+        // allowing case variants such as "ID" to populate column 0 before uniqueness checks.
+        if name == "id" {
+            return Err(DtError::ReadOnlyId);
+        }
+        self.column_index(name)
+    }
+
     /// Adds a nullable column and fills its existing cells with null.
     pub fn add_column(&mut self, name: impl Into<String>, col_type: DtColumnType) -> Result<bool, DtError> {
         self.add_column_with_nullable(name, col_type, true)
@@ -291,7 +300,7 @@ impl EmDataTable {
 
     fn apply_pairs(&self, row: &mut [DtCell], pairs: &[(String, Option<DtCell>)]) -> Result<(), DtError> {
         for (name, value) in pairs {
-            let index = self.writable_column(name)?;
+            let index = self.row_writable_column(name)?;
             row[index] = Self::coerce(&self.columns[index], value.clone().unwrap_or(DtCell::Null))?;
         }
         Ok(())
@@ -325,10 +334,14 @@ impl EmDataTable {
         let mut row: Vec<_> = self.columns.iter().map(|col| col.default_value.clone()).collect();
         row[0] = DtCell::Int(id);
         self.apply_pairs(&mut row, pairs)?;
-        self.validate_row_columns(&row, None, 1)?;
+        self.validate_row_columns(&row, None, 0)?;
+        let final_id = match row[0] {
+            DtCell::Int(n) => n,
+            _ => return Err(DtError::Constraint("id requires an integer value".to_owned())),
+        };
         self.rows.push(row);
-        self.last_id = id;
-        Ok(id)
+        self.last_id = self.last_id.max(final_id);
+        Ok(final_id)
     }
 
     /// Applies a row update atomically and returns whether the ID existed.
@@ -338,8 +351,13 @@ impl EmDataTable {
         };
         let mut row = self.rows[index].clone();
         self.apply_pairs(&mut row, pairs)?;
-        self.validate_row_columns(&row, Some(index), 1)?;
+        self.validate_row_columns(&row, Some(index), 0)?;
+        let final_id = match row[0] {
+            DtCell::Int(n) => n,
+            _ => return Err(DtError::Constraint("id requires an integer value".to_owned())),
+        };
         self.rows[index] = row;
+        self.last_id = self.last_id.max(final_id);
         Ok(true)
     }
 
@@ -433,7 +451,7 @@ mod tests {
         table.set_cell(1, "Level", false, DtCell::Int(5)).unwrap();
         assert_eq!(table.get_cell(second, "Level", true), Ok(&DtCell::Int(5)));
         assert_eq!(
-            table.set_row_by_id(second, &[cell("Level", DtCell::Int(1)), cell("ID", DtCell::Int(2))]),
+            table.set_row_by_id(second, &[cell("Level", DtCell::Int(1)), cell("id", DtCell::Int(2))]),
             Err(DtError::ReadOnlyId)
         );
         assert_eq!(table.get_cell(second, "Level", true), Ok(&DtCell::Int(5)));
@@ -655,5 +673,56 @@ mod tests {
             EmDataTable::from_xml_pair("", &schema(""), "<DocumentElement/>"),
             Err(DtError::Xml(_))
         ));
+    }
+
+    #[test]
+    fn row_add_and_set_allow_explicit_uppercase_id_with_constraints() {
+        let mut table = EmDataTable::new("Tokens");
+        table.add_column("Count", DtColumnType::Int32).unwrap();
+
+        assert_eq!(table.add_row(&[cell("id", DtCell::Int(10))]), Err(DtError::ReadOnlyId));
+        assert_eq!(table.row_count(), 0);
+
+        let custom_id = 9_000_000_000_000_000_123i64;
+        assert_eq!(
+            table.add_row(&[cell("ID", DtCell::Int(custom_id)), cell("Count", DtCell::Int(4))]),
+            Ok(custom_id)
+        );
+        assert_eq!(table.get_cell(custom_id, "Count", true), Ok(&DtCell::Int(4)));
+        assert_eq!(table.get_cell(0, "id", false), Ok(&DtCell::Int(custom_id)));
+
+        assert!(matches!(
+            table.add_row(&[cell("ID", DtCell::Int(custom_id))]),
+            Err(DtError::Constraint(_))
+        ));
+        assert!(matches!(
+            table.add_row(&[("ID".to_owned(), None)]),
+            Err(DtError::Constraint(_))
+        ));
+        assert!(matches!(
+            table.add_row(&[cell("ID", DtCell::Str("bad".into()))]),
+            Err(DtError::InvalidType(_))
+        ));
+
+        let next_auto = table.add_row(&[cell("Count", DtCell::Int(7))]).unwrap();
+        assert!(next_auto > custom_id);
+
+        assert_eq!(
+            table.set_row_by_id(next_auto, &[cell("id", DtCell::Int(42))]),
+            Err(DtError::ReadOnlyId)
+        );
+        assert!(matches!(
+            table.set_row_by_id(next_auto, &[cell("ID", DtCell::Int(custom_id))]),
+            Err(DtError::Constraint(_))
+        ));
+        let updated_id = next_auto + 10;
+        assert_eq!(
+            table.set_row_by_id(next_auto, &[cell("ID", DtCell::Int(updated_id))]),
+            Ok(true)
+        );
+        assert_eq!(table.get_cell(updated_id, "Count", true), Ok(&DtCell::Int(7)));
+        assert!(!table.has_row_id(next_auto));
+
+        assert_eq!(table.set_cell(updated_id, "ID", true, DtCell::Int(99)), Err(DtError::ReadOnlyId));
     }
 }

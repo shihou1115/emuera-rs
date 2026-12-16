@@ -1325,3 +1325,60 @@ RETURN
         ("TRYCCALLに対応するCATCHが見つかりません".to_owned(), Some(3)),
     ]);
 }
+
+#[test]
+fn numeric_leading_function_and_dollar_labels_match_csharp_guard() {
+    let mut h = Harness::new();
+    let prog = h.load_sources(
+        &[(
+            "NUM_LABEL.ERB",
+            "@SYSTEM_TITLE\n$1BADGOTO\nRETURN\n@1BADFUNC()\n#FUNCTION\nRETURNF 1\n@1BADFUNCS()\n#FUNCTIONS\nRETURNF \"1\"\n",
+        )],
+        reduce_all(),
+    );
+    assert!(prog.resolve_non_event("1BADFUNC").is_none());
+    assert!(prog.resolve_non_event("1BADFUNCS").is_none());
+    assert!(h.idents.get_user_method_sig("1BADFUNC").is_none());
+    assert!(h.idents.get_user_method_sig("1BADFUNCS").is_none());
+    let errors: Vec<_> = h
+        .diag
+        .drain()
+        .into_iter()
+        .filter(|w| w.level == WarningLevel::Error)
+        .map(|w| (w.message, w.position.map(|p| p.line_no)))
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            ("関数名が不正であるか存在しません".to_owned(), Some(2)),
+            ("関数名が不正であるか存在しません".to_owned(), Some(4)),
+            ("関数名が不正であるか存在しません".to_owned(), Some(7)),
+        ]
+    );
+}
+
+#[test]
+fn dim_ref_type_and_rank_mismatch_match_csharp_diagnostics() {
+    let mut h = Harness::new();
+    let _prog = h.load_sources(
+        &[(
+            "REF_DIAG.ERB",
+            "@SYSTEM_TITLE\n#DIMS S_ARR, 2\n#DIM I_2D, 2, 2\nCALL AUD_WORK, S_ARR\nCALL AUD_WORK, I_2D\nQUIT\n@AUD_WORK(AUD_R)\n#DIM REF AUD_R, 0\nRETURN\n",
+        )],
+        reduce_all(),
+    );
+    let errors: Vec<_> = h
+        .diag
+        .drain()
+        .into_iter()
+        .filter(|w| w.level == WarningLevel::Error)
+        .map(|w| w.message)
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            "\"@AUD_WORK\"の1番目の引数:型が異なる変数は参照できません",
+            "\"@AUD_WORK\"の1番目の引数:次元数が異なる変数は参照できません",
+        ]
+    );
+}

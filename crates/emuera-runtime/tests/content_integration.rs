@@ -54,6 +54,12 @@ impl ConsoleQuery for Capture {
         self.collect();
     }
 
+    fn emit_system_line(&mut self, line: &str) -> bool {
+        let handled = self.inner.emit_system_line(line);
+        self.collect();
+        handled
+    }
+
     fn emit_print_html_with_lookup(
         &mut self,
         html: &str,

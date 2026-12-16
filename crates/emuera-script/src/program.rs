@@ -533,6 +533,8 @@ pub struct FunctionLabel {
     pub is_called: bool,
     pub is_overloaded: bool,
     pub is_error: bool,
+    #[serde(default)]
+    pub is_invalid_label: bool,
 }
 
 impl FunctionLabel {
@@ -573,6 +575,7 @@ impl FunctionLabel {
             is_called: false,
             is_overloaded: false,
             is_error: false,
+            is_invalid_label: false,
         }
     }
 
@@ -1161,6 +1164,7 @@ impl Program {
                 pos,
                 is_event,
                 is_err,
+                is_invalid_label,
                 is_only,
                 is_pri,
                 is_later,
@@ -1174,6 +1178,7 @@ impl Program {
                     l.position.to_position(),
                     l.is_event,
                     l.is_error,
+                    l.is_invalid_label,
                     l.is_only,
                     l.is_pri,
                     l.is_later,
@@ -1181,6 +1186,9 @@ impl Program {
                     l.locals_length(),
                 )
             };
+            if is_invalid_label {
+                continue;
+            }
             if is_event {
                 if is_err {
                     continue;

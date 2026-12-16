@@ -84,7 +84,7 @@ const req = (over = {}) => ({ id: 1, input_type: "IntValue", need_value: true, o
   timelimit: -1, display_time: false, has_def_value: false, def_int_value: 0, def_str_value: "", time_up_mes: "", ...over });
 function snapshot(over = {}) {
   return { loaded: true, game_dir: "g", save_dir: "s", debug_mode: false, title: "t", bg_color: C(0, 0, 0), fore_color: C(192, 192, 192),
-    focus_color: C(255, 255, 0), font_name: "MS Gothic", font_size: 18, line_height: 19, window_x: 760, window_y: 480,
+    focus_color: C(255, 255, 0), font_name: "MS Gothic", font_size: 18, line_height: 19, text_drawing_mode: "TEXTRENDERER", window_x: 760, window_y: 480,
     use_mouse: true, use_menu: true, use_key_macro: true, use_debug_command: false, allow_long_input_by_mouse: false,
     scroll_height: 1, max_log: 5000, tooltip: null, lines: [], cbg: { layers: [], has_button_map: false }, anime_timer_ms: 0,
     asset_version: 3, asset_base_url: "http://emuera.localhost", pending_input: null, running: false, quit: false, error: null,
@@ -253,6 +253,21 @@ test("extractPlainLog: missing image shows alt text, shape error alt text, wrapp
     { Shape: { kind: "Error", alt_text: "<bad>" } },
   ])] });
   assert.equal(extractPlainLog([l, line("tail", { is_logical_line: false }), line("next")]), "A<img src='x'><bad>tail\nnext");
+});
+
+test("createLineRenderer strips tabs in TEXTRENDERER mode and keeps tabs in GRAPHICS mode", () => {
+  const doc = testDocument();
+  const container = doc.createElement("div");
+  container.ownerDocument = doc;
+  const renderer = createLineRenderer(container, {
+    doc, assetBaseUrl: "http://assets", assetVersion: 1, lineHeight: 16, fontSize: 16,
+    textDrawingMode: "TEXTRENDERER",
+  });
+  const rows = [line(" \t\t\t\t[M]")];
+  renderer.render(rows);
+  assert.equal(renderer.rows()[0].textContent, " [M]");
+  renderer.render(rows, { textDrawingMode: "GRAPHICS" });
+  assert.equal(renderer.rows()[0].textContent, " \t\t\t\t[M]");
 });
 
 // ------------------------------------------------------------------ macros

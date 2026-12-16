@@ -263,13 +263,24 @@ pub fn eval(
                 )));
             }
             let u = code as u32;
-            // Private mod v6/v6.1/v6.2: reject control chars other than CR/LF with warning
-            if (u <= 0x001F && u != 0x000A && u != 0x000D) || (0x007F..=0x009F).contains(&u) {
-                ctx.diag.warn(
-                    format!("UNICODE関数に制御文字(0x{u:04X})が指定されました"),
-                    ctx.position.map(emuera_core::PositionRef::to_owned),
-                    WarningLevel::Warn,
-                );
+            // C# Creator.Method.cs:2492-2501: reject control chars (`< 0x001F` except `\n`/`\r`,
+            // plus `0x007F..=0x009F`) with a system line at runtime or a level-1 load warning.
+            if (u < 0x001F && u != 0x000A && u != 0x000D) || (0x007F..=0x009F).contains(&u) {
+                let notice = if let Some(pos) = ctx.position {
+                    format!(
+                        "注意:{}の{}行目でUNICODE関数に制御文字に対応する値(0x{u:X})が渡されました",
+                        pos.filename, pos.line_no
+                    )
+                } else {
+                    format!("注意:UNICODE関数に制御文字に対応する値(0x{u:X})が渡されました")
+                };
+                if !ctx.console.emit_system_line(&notice) {
+                    ctx.diag.warn(
+                        format!("UNICODE関数に制御文字に対応する値(0x{u:X})が渡されました"),
+                        ctx.position.map(emuera_core::PositionRef::to_owned),
+                        WarningLevel::Warn,
+                    );
+                }
                 return Ok(Value::Str(String::new()));
             }
             let Some(ch) = char::from_u32(u) else {

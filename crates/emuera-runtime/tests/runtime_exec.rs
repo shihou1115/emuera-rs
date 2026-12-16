@@ -1514,6 +1514,7 @@ fn phase5_wave4_parity_generation_split_printc_blank_newline_and_tooltip_clamp()
             emit_print(self: &mut Self, text: &str);
             emit_print_plain(self: &mut Self, text: &str);
             emit_print_single_line(self: &mut Self, text: &str);
+            emit_system_line(self: &mut Self, line: &str) -> bool;
             emit_print_html(self: &mut Self, html: &str, no_newline: bool) -> Result<(), emuera_core::EmueraError>;
             emit_print_img(self: &mut Self, name: &str);
             emit_print_shape(self: &mut Self, kind: &str, params: &[i32]);
@@ -3474,4 +3475,79 @@ fn csvbase_accepts_indices_up_to_the_larger_of_base_and_maxbase() {
     process.run(1_000_000).unwrap();
     let lines = printed_lines(&process).join("\n");
     assert!(lines.contains("V=1902"), "{lines}");
+}
+
+#[test]
+fn unicode_control_chars_emit_runtime_system_notice_and_load_warning() {
+    // C# Creator.Method.cs:2492-2501 (Survey UNICODE_METHOD_CONTROL_0/9).
+    let script = "\
+@SYSTEM_TITLE
+UNICODE ZZVAL(0)
+UNICODE ZZVAL(9)
+UNICODE ZZVAL(0x1F)
+PRINTFORML CONST=[%UNICODE(1)%]
+QUIT
+@ZZVAL(V)
+#FUNCTION
+RETURNF V
+";
+    let (_root, game) = parity_game("", &[("erb/unicode_ctrl.erb", script)]);
+    assert!(
+        game.diag
+            .warnings()
+            .iter()
+            .any(|w| w.message == "UNICODE関数に制御文字に対応する値(0x1)が渡されました"),
+        "{:?}",
+        game.diag.warnings()
+    );
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    process.run(1_000_000).unwrap();
+    let lines = printed_lines(&process).join("\n");
+    assert!(
+        lines.contains("注意:unicode_ctrl.erbの2行目でUNICODE関数に制御文字に対応する値(0x0)が渡されました"),
+        "{lines}"
+    );
+    assert!(
+        lines.contains("注意:unicode_ctrl.erbの3行目でUNICODE関数に制御文字に対応する値(0x9)が渡されました"),
+        "{lines}"
+    );
+    assert!(
+        !lines.contains("0x1F"),
+        "0x1F is excluded by C# `< 0x001F` check: {lines}"
+    );
+    assert!(lines.contains("CONST=[]"), "{lines}");
+}
+
+#[test]
+fn numeric_leading_function_and_ref_mismatch_print_csharp_warnings() {
+    let script = "\
+@SYSTEM_TITLE
+#DIMS S_ARR, 2
+CALL AUD_WORK, S_ARR
+QUIT
+@1BADFUNC()
+#FUNCTION
+RETURNF 1
+@AUD_WORK(AUD_R)
+#DIM REF AUD_R, 0
+RETURN
+";
+    let (_root, game) = parity_game("解釈不可能な行があっても実行する:YES\r\n", &[("erb/check_diag.erb", script)]);
+    let mut process = Process::new(game, Box::new(HeadlessConsole::new()));
+    process.begin_title().unwrap();
+    let err = process.run(1_000_000).unwrap_err().to_string();
+    assert!(
+        err.contains("\"@AUD_WORK\"の1番目の引数:型が異なる変数は参照できません"),
+        "{err}"
+    );
+    let lines = process.console().plain_log_text();
+    assert!(
+        lines.contains("警告Lv2:check_diag.erb:5行目:関数名が不正であるか存在しません"),
+        "{lines}"
+    );
+    assert!(
+        lines.contains("警告Lv2:check_diag.erb:3行目:\"@AUD_WORK\"の1番目の引数:型が異なる変数は参照できません"),
+        "{lines}"
+    );
 }

@@ -259,6 +259,7 @@ pub(super) fn apply_parsed_source(
                     );
                     if lbl.is_error {
                         fl.is_error = true;
+                        fl.is_invalid_label = true;
                     }
                     let body = bodies.next().expect("one body size per function");
                     cur_lines.reserve_exact(body.lines);

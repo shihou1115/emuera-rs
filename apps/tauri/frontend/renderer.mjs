@@ -306,6 +306,17 @@ function applyCss(el, css) {
   for (const [k, v] of Object.entries(css)) el.style.setProperty(k, v);
 }
 
+/**
+ * TextRenderer.DrawText runs without ExpandTabs, so `\t` has zero advance width;
+ * Chromium expands `\t` inside `white-space: pre`, so strip tabs in TextRenderer mode.
+ */
+function displayText(text, ctx) {
+  const s = String(text ?? "");
+  return String(ctx?.textDrawingMode ?? "TEXTRENDERER").toUpperCase() === "TEXTRENDERER"
+    ? s.replaceAll("\t", "")
+    : s;
+}
+
 /** Convert a MixedNum value to pixels given a font size. */
 function mixedNumToPx(mixed, fontSize) {
   if (!mixed || typeof mixed.num !== "number") return 0;
@@ -356,7 +367,7 @@ export function buildLineElement(line, ctx) {
         const s = doc.createElement("span");
         const colorChanged = !!(p.color_changed || p.style?.color_changed);
         s.className = colorChanged ? "txt" : "txt use-log-color";
-        s.textContent = p.text;
+        s.textContent = displayText(p.text, ctx);
         const color = rgbCss(p.style?.color);
         s.style.color = color;
         applyCss(s, fontStyleCss(p.style?.font_style, p.style?.font_name, p.style?.font_size));
@@ -830,7 +841,14 @@ export function createLineRenderer(container, baseCtx) {
     render(lines, ctxPatch = {}) {
       const ctx = { ...baseCtx, ...ctxPatch, deferLineSprites: Boolean(spriteObserver) };
       spriteCtx = ctx;
-      const key = [ctx.assetBaseUrl, ctx.assetVersion, ctx.lineHeight, ctx.fontSize, ctx.focusColor].join("|");
+      const key = [
+        ctx.assetBaseUrl,
+        ctx.assetVersion,
+        ctx.lineHeight,
+        ctx.fontSize,
+        ctx.focusColor,
+        String(ctx.textDrawingMode ?? "TEXTRENDERER").toUpperCase(),
+      ].join("|");
       if (key !== lastCtxKey) {
         lastCtxKey = key;
         lastLines = null;

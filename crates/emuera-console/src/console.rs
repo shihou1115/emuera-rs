@@ -83,7 +83,10 @@ impl VirtualConsole {
 
     pub fn with_config(config: ConsoleConfig) -> Self {
         let mut console = Self {
-            measure: Box::new(MonospaceStringMeasure::new(config.use_language)),
+            measure: Box::new(MonospaceStringMeasure::with_drawing_mode(
+                config.use_language,
+                config.text_drawing_mode,
+            )),
             buffer: PrintStringBuffer::new(config.clone()),
             style: StringStyle::from_config(&config),
             config,
@@ -117,7 +120,10 @@ impl VirtualConsole {
     /// Replaces the config snapshot (keeps printed lines; resets the current style).
     pub fn configure(&mut self, config: &Config, replace: &ReplaceConfig) {
         self.config = ConsoleConfig::from_configs(config, replace);
-        self.measure = Box::new(MonospaceStringMeasure::new(self.config.use_language));
+        self.measure = Box::new(MonospaceStringMeasure::with_drawing_mode(
+            self.config.use_language,
+            self.config.text_drawing_mode,
+        ));
         self.buffer.set_config(self.config.clone());
         self.style = StringStyle::from_config(&self.config);
         self.reset_draw_line_str();
