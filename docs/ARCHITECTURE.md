@@ -73,7 +73,7 @@ Display changes reach the frontend as serializable `FrontendEvent` values (print
 
 ### 5.1 Session thread and IPC
 
-All engine state lives on one dedicated `emuera-session` thread. `SessionHost` (`commands.rs`) queues jobs to it over a channel and catches panics there. `session.rs` (`AppSession`) holds the loaded game and builds the `SessionSnapshot` returned to the frontend. Commands are `#[tauri::command]` functions; progress and streaming use events (`llm-stream`, `llm-async-chunk`, `comfyui-progress`, `danbooru-progress`, `updater-progress`, `erb-reloaded`, `menu-action`). Native menus are built in `lib.rs` in five languages.
+All engine state lives on one dedicated `emuera-session` thread. `SessionHost` (`commands/`) queues jobs to it over a channel and catches panics there. `session/` (`AppSession`) holds the loaded game and builds the `SessionSnapshot` returned to the frontend. Commands are `#[tauri::command]` functions; progress and streaming use events (`llm-stream`, `llm-async-chunk`, `comfyui-progress`, `danbooru-progress`, `updater-progress`, `erb-reloaded`, `menu-action`). Native menus are built in `lib.rs` in five languages.
 
 A session *epoch* guards late results: replies produced for an earlier game session are discarded.
 
@@ -81,9 +81,9 @@ A session *epoch* guards late results: replies produced for an earlier game sess
 
 | Module | Responsibility |
 |---|---|
-| `commands.rs` | IPC command layer and `SessionHost`. |
-| `session.rs` | Game session, snapshots, input handling, `emuera://` asset handling. |
-| `ai.rs` | `AiHub`: AI assist features, remote-send confirmation, traces, LLM circuit breaker, generated-image cache. |
+| `commands/` | IPC command layer and `SessionHost`. |
+| `session/` | Game session, snapshots, input handling, `emuera://` asset handling. |
+| `ai/` | `AiHub`: AI assist features, remote-send confirmation, traces, LLM circuit breaker, generated-image cache. |
 | `ui_error.rs` | Structured, localizable errors and recovery actions. |
 | `diag_analysis.rs` | Offline, deterministic ERB diagnostic analysis and quick fixes. |
 | `diag_batch.rs` | Batch analysis for the quick-fix count badges. |
