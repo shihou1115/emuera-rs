@@ -26,6 +26,8 @@ impl AiHub {
     {
         let mut outcome = AiCallOutcome::empty(spec.epoch);
         let profile_name = match spec.feature {
+            "generate_scene_prompt" | "draft_character_appearance"
+                if spec.config.profile_override("image_prompt").is_some() => "image_prompt",
             "explain_diagnostic" | "suggest_debug_watches" | "filter_choices"
             | "draft_key_macro" | "generate_scene_prompt" | "draft_character_appearance" | "danbooru_translate_names" => "structured_json",
             // 原因分析は長い推論が要るため詳細デバッグ用。未設定なら structured_json を使う。
@@ -326,7 +328,8 @@ impl AiHub {
             req.cfg,
             req.seed,
             config.checkpoint,
-            config.workflow_json
+            config.workflow_json,
+            config.loras,
         ])
         .to_string();
         if let Err(mut decision) =
@@ -432,7 +435,15 @@ impl AiHub {
                 .map(|d| d.as_secs())
                 .unwrap_or_default();
             let saved_path = self
-                .save_temp_comfy_image(variant, "panel", img.seed, &img.mime_type, &img.bytes)
+                .save_temp_comfy_image(
+                    variant,
+                    "panel",
+                    img.seed,
+                    &img.mime_type,
+                    &img.bytes,
+                    config.temp_max_files,
+                    config.temp_max_mb,
+                )
                 .map(|p| p.to_string_lossy().into_owned());
             let view = ComfyImageResult {
                 id: String::new(),

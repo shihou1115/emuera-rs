@@ -118,10 +118,13 @@ impl AiHub {
         req: &ComfyGenerateRequest,
         approval: RemoteApproval<'_>,
     ) -> Result<Option<BundledAutoApproval>, RemoteSendDenied> {
-        let profile = llm_cfg
-            .profile_override("structured_json")
-            .is_some()
-            .then_some("structured_json");
+        let profile = if llm_cfg.profile_override("image_prompt").is_some() {
+            Some("image_prompt")
+        } else if llm_cfg.profile_override("structured_json").is_some() {
+            Some("structured_json")
+        } else {
+            None
+        };
         let resolved_llm = llm_cfg.resolve_profile(profile);
         let llm_decision = evaluate_send_policy(&resolved_llm, false, "");
         let comfy_decision = evaluate_comfyui_send_policy(comfy_cfg, false, "");
@@ -169,6 +172,7 @@ impl AiHub {
             comfy_cfg.base_url,
             comfy_cfg.checkpoint,
             comfy_cfg.workflow_json,
+            comfy_cfg.loras,
         ])
         .to_string();
         let combined_model = format!("{}|{}", resolved_llm.model, comfy_cfg.checkpoint);
@@ -286,6 +290,7 @@ impl AiHub {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn save_temp_comfy_image(
         &self,
         variant: &str,
@@ -293,13 +298,15 @@ impl AiHub {
         seed: u64,
         mime_type: &str,
         bytes: &[u8],
+        temp_max_files: u32,
+        temp_max_mb: u32,
     ) -> Option<PathBuf> {
         let (primary, fallback) = self
             .comfy_temp_dirs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        persist_comfy_temp_image(
+        let saved = persist_comfy_temp_image(
             primary.as_deref(),
             fallback.as_deref(),
             variant,
@@ -307,7 +314,42 @@ impl AiHub {
             seed,
             mime_type,
             bytes,
-        )
+        )?;
+        if (temp_max_files > 0 || temp_max_mb > 0)
+            && let Some(dir) = saved.parent()
+        {
+            rotate_comfy_temp_dir(dir, Some(&saved), temp_max_files, temp_max_mb);
+        }
+        Some(saved)
+    }
+
+    /// Creates and returns the active ComfyUI temporary image folder (variant subfolder when
+    /// `variant` is provided), falling back from `primary` to `fallback`.
+    pub fn resolve_active_comfy_temp_dir(&self, variant: Option<&str>) -> Option<PathBuf> {
+        let (primary, fallback) = self
+            .comfy_temp_dirs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut roots = Vec::with_capacity(2);
+        if let Some(p) = primary {
+            roots.push(p);
+        }
+        if let Some(f) = fallback
+            && !roots.contains(&f)
+        {
+            roots.push(f);
+        }
+        for root in roots {
+            let dir = match variant.map(|v| sanitize_path_segment(v, 64)).filter(|s| !s.is_empty()) {
+                Some(safe) => root.join(safe),
+                None => root,
+            };
+            if fs::create_dir_all(&dir).is_ok() {
+                return Some(dir);
+            }
+        }
+        None
     }
 
     pub fn cancel(&self, id: &str) -> bool { self.registry.cancel(id) }

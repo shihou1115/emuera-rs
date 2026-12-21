@@ -9,6 +9,295 @@ use crate::{
     scheduler::cancellable,
 };
 pub(super) const HISTORY_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
+const WS_MAX_FRAME_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum WsComfyEvent {
+    Progress { step: u32, max_steps: u32 },
+    PromptFinished,
+}
+
+pub(super) fn parse_comfy_ws_event(text: &str, expected_prompt_id: &str) -> Option<WsComfyEvent> {
+    let val: Value = serde_json::from_str(text).ok()?;
+    let event_type = val.get("type")?.as_str()?;
+    let data = val.get("data")?;
+    let matches_prompt = |pid: Option<&str>| match pid {
+        Some(p) => !expected_prompt_id.is_empty() && p == expected_prompt_id,
+        None => true,
+    };
+    match event_type {
+        "progress" => {
+            if !matches_prompt(data.get("prompt_id").and_then(Value::as_str)) {
+                return None;
+            }
+            let max_steps = data.get("max").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())?;
+            let step = data.get("value").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())?;
+            (max_steps > 0).then_some(WsComfyEvent::Progress { step: step.min(max_steps), max_steps })
+        }
+        "progress_state" => {
+            let pid = data.get("prompt_id").and_then(Value::as_str)?;
+            if pid != expected_prompt_id {
+                return None;
+            }
+            let nodes = data.get("nodes").and_then(Value::as_object)?;
+            let mut running: Option<(u32, u32)> = None;
+            let mut fallback: Option<(u32, u32)> = None;
+            for node in nodes.values() {
+                let Some(max_steps) = node.get("max").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).filter(|&m| m > 0) else {
+                    continue;
+                };
+                let step = node.get("value").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).unwrap_or(0).min(max_steps);
+                if node.get("state").and_then(Value::as_str) == Some("running") {
+                    if running.is_none_or(|(prev, _)| step >= prev) {
+                        running = Some((step, max_steps));
+                    }
+                } else if fallback.is_none_or(|(prev, _)| step >= prev) {
+                    fallback = Some((step, max_steps));
+                }
+            }
+            let (step, max_steps) = running.or(fallback)?;
+            Some(WsComfyEvent::Progress { step, max_steps })
+        }
+        "executing" => {
+            let pid = data.get("prompt_id").and_then(Value::as_str)?;
+            if pid == expected_prompt_id && data.get("node").is_some_and(Value::is_null) {
+                Some(WsComfyEvent::PromptFinished)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+struct WsProgressGuard {
+    rx: tokio::sync::mpsc::Receiver<String>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for WsProgressGuard {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+struct WsReader {
+    stream: tokio::net::TcpStream,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+impl WsReader {
+    async fn read_exact_bytes(&mut self, needed: usize) -> std::io::Result<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+        while self.buf.len() - self.pos < needed {
+            if self.pos > 0 {
+                self.buf.drain(..self.pos);
+                self.pos = 0;
+            }
+            let mut tmp = [0u8; 4096];
+            let n = self.stream.read(&mut tmp).await?;
+            if n == 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "ws closed"));
+            }
+            self.buf.extend_from_slice(&tmp[..n]);
+        }
+        let start = self.pos;
+        self.pos += needed;
+        Ok(self.buf[start..self.pos].to_vec())
+    }
+
+    async fn read_frame(&mut self) -> Option<(u8, bool, Vec<u8>)> {
+        let head = self.read_exact_bytes(2).await.ok()?;
+        let fin = (head[0] & 0x80) != 0;
+        let opcode = head[0] & 0x0f;
+        let masked = (head[1] & 0x80) != 0;
+        let len7 = head[1] & 0x7f;
+        let payload_len = match len7 {
+            0..=125 => len7 as usize,
+            126 => {
+                let b = self.read_exact_bytes(2).await.ok()?;
+                u16::from_be_bytes([b[0], b[1]]) as usize
+            }
+            127 => {
+                let b = self.read_exact_bytes(8).await.ok()?;
+                let raw = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+                usize::try_from(raw).ok()?
+            }
+            _ => return None,
+        };
+        if payload_len > WS_MAX_FRAME_BYTES {
+            return None;
+        }
+        let mask = if masked {
+            Some(self.read_exact_bytes(4).await.ok()?)
+        } else {
+            None
+        };
+        let mut payload = if payload_len == 0 {
+            Vec::new()
+        } else {
+            self.read_exact_bytes(payload_len).await.ok()?
+        };
+        if let Some(m) = mask {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= m[i & 3];
+            }
+        }
+        Some((opcode, fin, payload))
+    }
+
+    async fn send_pong(&mut self, payload: &[u8]) {
+        use tokio::io::AsyncWriteExt;
+        if payload.len() > 125 {
+            return;
+        }
+        let seed = resolve_seed(None);
+        let mask = (seed as u32).to_be_bytes();
+        let mut frame = Vec::with_capacity(6 + payload.len());
+        frame.push(0x8a);
+        frame.push(0x80 | payload.len() as u8);
+        frame.extend_from_slice(&mask);
+        for (i, b) in payload.iter().enumerate() {
+            frame.push(*b ^ mask[i & 3]);
+        }
+        let _ = self.stream.write_all(&frame).await;
+    }
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+async fn spawn_ws_progress_listener(
+    base_url: &str,
+    api_key: &str,
+    client_id: &str,
+) -> Option<WsProgressGuard> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let parsed = reqwest::Url::parse(base_url).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let port = parsed.port_or_known_default()?;
+    let addr = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let base_path = parsed.path().trim_end_matches('/');
+    let ws_path = format!("{base_path}/ws?clientId={client_id}");
+    let host_header = if parsed.port().is_some() {
+        addr.clone()
+    } else {
+        host.to_owned()
+    };
+    let mut key_bytes = [0u8; 16];
+    key_bytes[..8].copy_from_slice(&resolve_seed(None).to_le_bytes());
+    key_bytes[8..].copy_from_slice(&resolve_seed(None).to_be_bytes());
+    let ws_key = base64_encode(&key_bytes);
+    let auth_header = {
+        let key = api_key.trim();
+        if key.is_empty() {
+            String::new()
+        } else {
+            format!("Authorization: Bearer {key}\r\n")
+        }
+    };
+    let req = format!(
+        "GET {ws_path} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\n{auth_header}\r\n"
+    );
+
+    let (stream, leftover) = tokio::time::timeout(WS_CONNECT_TIMEOUT, async move {
+        let mut stream = tokio::net::TcpStream::connect(&addr).await.ok()?;
+        stream.write_all(req.as_bytes()).await.ok()?;
+        let mut buf = Vec::with_capacity(1024);
+        let mut tmp = [0u8; 1024];
+        let header_end = loop {
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            if buf.len() > 8192 {
+                return None;
+            }
+        };
+        let status_line = std::str::from_utf8(&buf[..header_end]).ok()?.lines().next()?;
+        let is_101 = status_line.split_whitespace().nth(1) == Some("101");
+        if !is_101 {
+            return None;
+        }
+        let leftover = buf.split_off(header_end + 4);
+        Some((stream, leftover))
+    })
+    .await
+    .ok()??;
+
+    let (tx, rx) = tokio::sync::mpsc::channel(32);
+    let task = tokio::spawn(async move {
+        let mut reader = WsReader { stream, buf: leftover, pos: 0 };
+        let mut msg_buf = Vec::new();
+        let mut in_text = false;
+        while let Some((opcode, fin, payload)) = reader.read_frame().await {
+            match opcode {
+                0x1 => {
+                    msg_buf.clear();
+                    msg_buf.extend_from_slice(&payload);
+                    in_text = true;
+                    if fin {
+                        if let Ok(text) = std::str::from_utf8(&msg_buf) {
+                            let _ = tx.try_send(text.to_owned());
+                        }
+                        msg_buf.clear();
+                        in_text = false;
+                    }
+                }
+                0x0 if in_text => {
+                    if msg_buf.len() + payload.len() > WS_MAX_FRAME_BYTES {
+                        msg_buf.clear();
+                        in_text = false;
+                        continue;
+                    }
+                    msg_buf.extend_from_slice(&payload);
+                    if fin {
+                        if let Ok(text) = std::str::from_utf8(&msg_buf) {
+                            let _ = tx.try_send(text.to_owned());
+                        }
+                        msg_buf.clear();
+                        in_text = false;
+                    }
+                }
+                0x9 => reader.send_pong(&payload).await,
+                0x8 => break,
+                _ => {
+                    if opcode != 0x0 {
+                        in_text = false;
+                        msg_buf.clear();
+                    }
+                }
+            }
+        }
+    });
+    Some(WsProgressGuard { rx, task })
+}
 
 #[derive(Clone)]
 pub struct ComfyUiClient {
@@ -174,6 +463,9 @@ impl ComfyUiClient {
         if let Some(v) = self.fetch_object_info("KSampler", true).await? {
             catalog.samplers = extract_object_info_choices(&v, "KSampler", "sampler_name");
             catalog.schedulers = extract_object_info_choices(&v, "KSampler", "scheduler");
+        }
+        if let Some(v) = self.fetch_object_info("LoraLoader", true).await? {
+            catalog.loras = extract_object_info_choices(&v, "LoraLoader", "lora_name");
         }
         Ok(catalog)
     }
@@ -365,6 +657,7 @@ impl ComfyUiClient {
         let seed = resolve_seed(req.seed);
         let workflow = build_workflow_prompt(active_config, req, &resolved_checkpoint, seed)?;
         let client_id = format!("emuera-{}", resolve_seed(None));
+        let mut ws_progress = spawn_ws_progress_listener(&self.base_url, &self.config.api_key, &client_id).await;
 
         let prompt_url = format!("{}/prompt", self.base_url);
         let prompt_resp = cancellable(
@@ -422,10 +715,7 @@ impl ComfyUiClient {
             return Err(LlmError::Parse("ComfyUI /prompt の応答の prompt_id が不正です".into()));
         }
 
-        on_progress(ComfyProgress {
-            stage: "queued".into(),
-            message: "ComfyUI で画像を生成中…".into(),
-        });
+        on_progress(ComfyProgress::stage("queued", "ComfyUI で画像を生成中…"));
 
         let timeout = Duration::from_secs(self.config.timeout_secs);
         let mut history_url = reqwest::Url::parse(&self.base_url)
@@ -436,8 +726,20 @@ impl ComfyUiClient {
             .push("history")
             .push(&prompt_id);
         let mut reported_running = false;
+        let mut last_step: Option<(u32, u32)> = None;
 
         let image_ref = loop {
+            if let Some(ws) = ws_progress.as_mut() {
+                while let Ok(text) = ws.rx.try_recv() {
+                    if let Some(WsComfyEvent::Progress { step, max_steps }) = parse_comfy_ws_event(&text, &prompt_id)
+                        && last_step != Some((step, max_steps))
+                    {
+                        last_step = Some((step, max_steps));
+                        reported_running = true;
+                        on_progress(ComfyProgress::sampling(step, max_steps));
+                    }
+                }
+            }
             if let Some(err) = cancel.and_then(CancelToken::error) {
                 self.best_effort_interrupt().await;
                 return Err(err);
@@ -500,14 +802,39 @@ impl ComfyUiClient {
 
             if !reported_running {
                 reported_running = true;
-                on_progress(ComfyProgress {
-                    stage: "running".into(),
-                    message: "ComfyUI で画像を生成中…".into(),
-                });
+                on_progress(ComfyProgress::stage("running", "ComfyUI で画像を生成中…"));
             }
 
             let wait_res = cancellable(cancel, async {
-                tokio::time::sleep(HISTORY_POLL_INTERVAL).await;
+                if let Some(ws) = ws_progress.as_mut() {
+                    let sleep = tokio::time::sleep(HISTORY_POLL_INTERVAL);
+                    tokio::pin!(sleep);
+                    loop {
+                        tokio::select! {
+                            () = &mut sleep => break,
+                            msg = ws.rx.recv() => match msg {
+                                Some(text) => match parse_comfy_ws_event(&text, &prompt_id) {
+                                    Some(WsComfyEvent::Progress { step, max_steps }) => {
+                                        if last_step != Some((step, max_steps)) {
+                                            last_step = Some((step, max_steps));
+                                            reported_running = true;
+                                            on_progress(ComfyProgress::sampling(step, max_steps));
+                                        }
+                                    }
+                                    Some(WsComfyEvent::PromptFinished) => break,
+                                    None => {}
+                                },
+                                None => {
+                                    ws_progress = None;
+                                    sleep.await;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    tokio::time::sleep(HISTORY_POLL_INTERVAL).await;
+                }
                 Ok(())
             })
             .await;
@@ -516,11 +843,9 @@ impl ComfyUiClient {
                 return Err(err);
             }
         };
+        drop(ws_progress);
 
-        on_progress(ComfyProgress {
-            stage: "fetching".into(),
-            message: "生成画像を取得中…".into(),
-        });
+        on_progress(ComfyProgress::stage("fetching", "生成画像を取得中…"));
 
         let (filename, subfolder, img_type) = image_ref;
         let view_url = reqwest::Url::parse_with_params(

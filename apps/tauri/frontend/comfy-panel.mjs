@@ -1,9 +1,57 @@
 // comfy-panel.mjs — ComfyUI illustration tab, gallery, character appearance tags, and Danbooru panel.
 
 import { appendAiText } from "./ai-panel.mjs";
+import { openModal } from "./dialogs-modal.mjs";
+import { isLoopbackUrl, isUnsafeForAiAuto } from "./ui.mjs";
 
 const ROLE_LABELS = { target: "相手", companion: "同室", assistant: "助手" };
 const STYLE_HINT = { tags: "Danbooru タグ", mixed: "タグ＋短文", natural: "自然文" };
+const DEFAULT_AUTO_ILLUSTRATE_COOLDOWN_MS = 15_000;
+const AUTO_ILLUSTRATE_MIN_LINES = 3;
+
+export function parseImageSize(value) {
+  const m = /^(\d{2,4})x(\d{2,4})$/i.exec(String(value ?? "").trim());
+  if (!m) return { width: null, height: null };
+  const width = Number(m[1]);
+  const height = Number(m[2]);
+  if (width < 64 || width > 4096 || height < 64 || height > 4096) return { width: null, height: null };
+  return { width, height };
+}
+
+export function parseImageSeed(value) {
+  const s = String(value ?? "").trim();
+  if (!s) return null;
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n < 0) return null;
+  return n;
+}
+
+function canSendAutoUrl(url, policy) {
+  return policy === "allow_remote" || isLoopbackUrl(url);
+}
+
+export function canAutoIllustrate(state, config, { paused = false, offline = false } = {}) {
+  if (paused || offline) return false;
+  if (!state?.snapshot?.loaded || !state.pending || state.busy || state.quit) return false;
+  if (isUnsafeForAiAuto(state.pending, state.aiInputSensitive)) return false;
+  if (!config?.enabled || !config?.comfyui?.enabled) return false;
+  const promptProfile = config.profiles?.image_prompt ?? config.profiles?.structured_json;
+  const llmUrl = promptProfile?.base_url ?? config.base_url;
+  if (!canSendAutoUrl(llmUrl, config.remote_policy)) return false;
+  if (!canSendAutoUrl(config.comfyui.base_url, config.comfyui.remote_policy)) return false;
+  return true;
+}
+
+export function sceneChangeSignature(plainText) {
+  const meaningful = String(plainText ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && /[\p{L}\p{N}]/u.test(line));
+  return {
+    meaningfulLines: meaningful.length,
+    tailKey: meaningful.slice(-6).join("\n"),
+  };
+}
 
 export function scenePromptStatus(data) {
   const style = { tags: "Danbooru タグ", mixed: "タグ＋短文", natural: "自然文" }[data.prompt_style];
@@ -22,11 +70,16 @@ export function comfyErrorHint(kind) {
 }
 
 export function createComfyPanel({
-  doc, $, invoke, getAssetBaseUrl, isLoaded, runAi, isChannelRequestActive, guarded, toast,
+  doc, $, invoke, getAssetBaseUrl, isLoaded, runAi, isChannelRequestActive, hasChannelRequest,
+  getPlainLog, guarded, toast, now = () => Date.now(), autoIllustrateCooldownMs = DEFAULT_AUTO_ILLUSTRATE_COOLDOWN_MS,
 }) {
   let comfyImages = [];
   let selectedComfyId = null;
   let comfyRead = 0;
+  let autoIllustrate = false;
+  let autoBaseline = null;
+  let lastAutoAt = 0;
+  let cachedConfig = null;
 
   // ComfyUI の構造化エラー (タイムアウト / 接続拒否 / モデル・ノード未検出) を画像タブ内に表示する。
   let comfyErrorHost = null;
@@ -48,17 +101,42 @@ export function createComfyPanel({
   }
   function clearComfyError() { comfyErrorHost?.replaceChildren(); }
 
+  function setProgressBar(step, maxSteps) {
+    const bar = $("ai-image-progress");
+    if (!bar) return;
+    if (step != null && maxSteps > 0) {
+      bar.max = maxSteps;
+      bar.value = Math.min(Math.max(step, 0), maxSteps);
+      bar.classList?.remove("hidden");
+    } else {
+      bar.value = 0;
+      bar.classList?.add("hidden");
+    }
+  }
+
+  function clearProgressBar() { setProgressBar(null, null); }
+
   function onComfyProgress(payload) {
     if (!payload) return;
     if (!isChannelRequestActive("image", payload.request_id)) return;
-    if (payload.message) $("ai-image-status").textContent = payload.message;
+    const status = $("ai-image-status");
+    if (payload.message && status) status.textContent = payload.message;
+    if (payload.step != null && payload.max_steps > 0) {
+      setProgressBar(payload.step, payload.max_steps);
+    }
   }
 
   function renderComfyGallery() {
     const selected = comfyImages.find((item) => item.id === selectedComfyId) ?? comfyImages[0] ?? null;
     selectedComfyId = selected?.id ?? null;
-    $("ai-image-save").disabled = !selected;
-    $("ai-image-clear").disabled = comfyImages.length === 0;
+    const saveBtn = $("ai-image-save");
+    const clearBtn = $("ai-image-clear");
+    const reuseBtn = $("ai-image-reuse");
+    const zoomBtn = $("ai-image-zoom");
+    if (saveBtn) saveBtn.disabled = !selected;
+    if (clearBtn) clearBtn.disabled = comfyImages.length === 0;
+    if (reuseBtn) reuseBtn.disabled = !selected;
+    if (zoomBtn) zoomBtn.disabled = !selected;
     const preview = $("ai-image-preview");
     preview.classList.toggle("hidden", !selected);
     const assetBaseUrl = getAssetBaseUrl();
@@ -114,8 +192,121 @@ export function createComfyPanel({
     } catch { /* Ignore image history lookup failures outside panel use. */ }
   }
 
+  function currentRequestOptions() {
+    const { width, height } = parseImageSize($("ai-image-size")?.value);
+    const seed = parseImageSeed($("ai-image-seed")?.value);
+    return { width, height, seed };
+  }
+
+  function openLightbox() {
+    const selected = comfyImages.find((item) => item.id === selectedComfyId) ?? comfyImages[0] ?? null;
+    if (!selected) return;
+    let onKey;
+    const m = openModal(doc, selected.summary_ja || "生成画像プレビュー", {
+      wide: true,
+      onClose: () => { if (onKey) doc.removeEventListener?.("keydown", onKey, true); },
+    });
+    const img = doc.createElement("img");
+    img.className = "ai-image-lightbox-img";
+    img.src = `${getAssetBaseUrl()}${selected.asset_path}`;
+    img.alt = selected.summary_ja || selected.prompt || "ComfyUI 生成画像";
+    m.body.appendChild(img);
+    const cap = doc.createElement("p");
+    cap.className = "ai-image-status";
+    cap.textContent = `${selected.width}×${selected.height} / seed=${selected.seed} / ${selected.elapsed_ms} ms${selected.prompt ? `\n${selected.prompt}` : ""}`;
+    m.body.appendChild(cap);
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.textContent = "閉じる";
+    onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        m.close();
+      }
+    };
+    doc.addEventListener?.("keydown", onKey, true);
+    closeBtn.addEventListener("click", () => m.close());
+    m.foot.appendChild(closeBtn);
+  }
+
+  function runAutoGenerate({ automatic = false } = {}) {
+    const hint = $("ai-image-hint")?.value.trim() || null;
+    const { width, height, seed } = currentRequestOptions();
+    return runAi("image", "generate_comfyui_image", "generate_comfyui_image", {
+      prompt: "",
+      negative: null,
+      auto_prompt: true,
+      instruction: hint,
+      width,
+      height,
+      seed: automatic ? null : seed,
+    }, {
+      automatic,
+      output: $("ai-image-status"),
+      onError: (detail, result, renderInto) => {
+        clearProgressBar();
+        return onComfyError(detail, result, renderInto);
+      },
+      onData: (img) => {
+        clearComfyError();
+        clearProgressBar();
+        if (img.prompt && $("ai-image-prompt")) $("ai-image-prompt").value = img.prompt;
+        if (img.negative && $("ai-image-negative")) $("ai-image-negative").value = img.negative;
+        upsertComfyImage(img);
+        if ($("ai-image-status")) $("ai-image-status").textContent = `生成完了 (${img.width}×${img.height}, ${img.elapsed_ms} ms)`;
+      },
+    });
+  }
+
   // The Japanese summary of the last drafted prompt, attached to the image while the prompt is unchanged.
   let draftedPrompt = null;
+  $("ai-image-auto-generate")?.addEventListener("click", () => runAutoGenerate());
+  $("ai-image-seed-random")?.addEventListener("click", () => {
+    const seedIn = $("ai-image-seed");
+    if (seedIn) seedIn.value = "";
+  });
+  $("ai-image-reuse")?.addEventListener("click", () => {
+    const selected = comfyImages.find((item) => item.id === selectedComfyId) ?? comfyImages[0] ?? null;
+    if (!selected) return;
+    if ($("ai-image-prompt")) $("ai-image-prompt").value = selected.prompt ?? "";
+    if ($("ai-image-negative")) $("ai-image-negative").value = selected.negative ?? "";
+    if ($("ai-image-seed")) $("ai-image-seed").value = selected.seed != null ? String(selected.seed) : "";
+    const sizeSel = $("ai-image-size");
+    if (sizeSel) {
+      const candidate = `${selected.width}x${selected.height}`;
+      const hasOption = [...(sizeSel.options ?? [])].some((o) => o.value === candidate);
+      sizeSel.value = hasOption ? candidate : "";
+    }
+    if ($("ai-image-status")) $("ai-image-status").textContent = "選択中の画像の設定を入力欄へ復元しました";
+  });
+  $("ai-image-zoom")?.addEventListener("click", openLightbox);
+  $("ai-image-img")?.addEventListener("click", openLightbox);
+  $("ai-image-open-temp")?.addEventListener("click", () => guarded(async () => {
+    const dir = await invoke("open_comfyui_temp_dir", {});
+    if (dir) toast(`一時保存フォルダを開きました: ${dir}`, 4000);
+  }));
+  $("ai-image-auto-mode")?.addEventListener("change", () => guarded(async () => {
+    const box = $("ai-image-auto-mode");
+    autoIllustrate = !!box?.checked;
+    if (!autoIllustrate) {
+      autoBaseline = null;
+      if ($("ai-image-status")) $("ai-image-status").textContent = "自動挿絵 OFF";
+      return;
+    }
+    if (!cachedConfig) {
+      try { cachedConfig = await invoke("get_llm_config", {}); } catch { /* ignore */ }
+    }
+    if (!cachedConfig?.enabled || !cachedConfig?.comfyui?.enabled) {
+      toast("自動挿絵を使うには LLM と ComfyUI の両方を有効にしてください");
+    } else if (!canSendAutoUrl(
+      (cachedConfig.profiles?.image_prompt ?? cachedConfig.profiles?.structured_json)?.base_url ?? cachedConfig.base_url,
+      cachedConfig.remote_policy,
+    ) || !canSendAutoUrl(cachedConfig.comfyui.base_url, cachedConfig.comfyui.remote_policy)) {
+      toast("自動挿絵はローカル接続または「常に許可」設定時のみ動作します");
+    }
+    autoBaseline = sceneChangeSignature(getPlainLog?.() ?? "");
+    if ($("ai-image-status")) $("ai-image-status").textContent = "自動挿絵 ON（次の場面変化で生成します）";
+  }));
   $("ai-image-draft").addEventListener("click", () => {
     const hint = $("ai-image-hint").value.trim() || null;
     return runAi("image", "generate_scene_prompt", "generate_scene_prompt", { instruction: hint }, {
@@ -137,15 +328,23 @@ export function createComfyPanel({
       return;
     }
     const negative = $("ai-image-negative").value.trim() || null;
+    const { width, height, seed } = currentRequestOptions();
     return runAi("image", "generate_comfyui_image", "generate_comfyui_image", {
       prompt,
       negative,
+      width,
+      height,
+      seed,
       auto_prompt: false,
     }, {
       output: $("ai-image-status"),
-      onError: onComfyError,
+      onError: (detail, result, renderInto) => {
+        clearProgressBar();
+        return onComfyError(detail, result, renderInto);
+      },
       onData: (img) => {
         clearComfyError();
+        clearProgressBar();
         const summary = draftedPrompt?.prompt === prompt ? draftedPrompt.summary_ja : null;
         const item = (!img.summary_ja && summary) ? { ...img, summary_ja: summary } : img;
         upsertComfyImage(item);
@@ -389,8 +588,39 @@ export function createComfyPanel({
     if ($("ai-image-chars").open && isLoaded()) loadSceneCharacters();
   });
 
+  function maybeAutoIllustrate({ state, config, paused = false, offline = false, plainText = "" } = {}) {
+    if (config) cachedConfig = config;
+    if (!autoIllustrate) return false;
+    if (!canAutoIllustrate(state, config ?? cachedConfig, { paused, offline })) return false;
+    if (hasChannelRequest?.("image")) return false;
+    const sig = sceneChangeSignature(plainText);
+    if (!autoBaseline || sig.meaningfulLines < autoBaseline.meaningfulLines) {
+      autoBaseline = sig;
+      return false;
+    }
+    const ts = now();
+    if (ts - lastAutoAt < autoIllustrateCooldownMs) return false;
+    if (sig.meaningfulLines - autoBaseline.meaningfulLines < AUTO_ILLUSTRATE_MIN_LINES || sig.tailKey === autoBaseline.tailKey) {
+      return false;
+    }
+    autoBaseline = sig;
+    lastAutoAt = ts;
+    runAutoGenerate({ automatic: true });
+    return true;
+  }
+
+  function resetAutoScene() {
+    autoBaseline = null;
+    clearProgressBar();
+  }
+
+  function onConfigSaved(config) {
+    cachedConfig = config ?? null;
+  }
+
   function syncLoaded(loaded) {
     $("ai-image-draft").disabled = !loaded;
+    if ($("ai-image-auto-generate")) $("ai-image-auto-generate").disabled = !loaded;
   }
 
   syncLoaded(isLoaded());
@@ -399,5 +629,8 @@ export function createComfyPanel({
     onComfyProgress,
     refreshImages: refreshComfyImages,
     syncLoaded,
+    maybeAutoIllustrate,
+    resetAutoScene,
+    onConfigSaved,
   };
 }

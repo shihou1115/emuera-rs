@@ -352,7 +352,8 @@ pub fn build_workflow_prompt(
             }
         };
 
-        let clip_ref = if clip1.is_empty() { json!(["1", 1]) } else { json!(["8", 0]) };
+        let mut model_ref = json!(["1", 0]);
+        let mut clip_ref = if clip1.is_empty() { json!(["1", 1]) } else { json!(["8", 0]) };
         let vae_ref = if vae.is_empty() { json!(["1", 2]) } else { json!(["9", 0]) };
         let latent_class = match config.latent_type {
             ComfyLatentType::Standard => "EmptyLatentImage",
@@ -369,6 +370,30 @@ pub fn build_workflow_prompt(
 
         let mut graph = serde_json::Map::new();
         graph.insert("1".into(), loader_node);
+        for (idx, lora) in config
+            .loras
+            .iter()
+            .filter(|l| l.enabled && !l.name.trim().is_empty())
+            .take(MAX_COMFY_LORAS)
+            .enumerate()
+        {
+            let node_id = (10 + idx).to_string();
+            graph.insert(
+                node_id.clone(),
+                json!({
+                    "class_type": "LoraLoader",
+                    "inputs": {
+                        "lora_name": lora.name.trim(),
+                        "strength_model": lora.strength_model,
+                        "strength_clip": lora.strength_clip,
+                        "model": model_ref,
+                        "clip": clip_ref
+                    }
+                }),
+            );
+            model_ref = json!([node_id, 0]);
+            clip_ref = json!([node_id, 1]);
+        }
         graph.insert(
             "2".into(),
             json!({
@@ -401,7 +426,7 @@ pub fn build_workflow_prompt(
                     "sampler_name": sampler_name,
                     "scheduler": scheduler,
                     "denoise": 1.0,
-                    "model": ["1", 0],
+                    "model": model_ref,
                     "positive": ["2", 0],
                     "negative": ["3", 0],
                     "latent_image": ["4", 0]

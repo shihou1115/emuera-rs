@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::{client::*, config::*, presets::*, workflow::*};
-use crate::{LlmError, LlmErrorKind};
+use crate::{LlmError, LlmErrorKind, RemotePolicy};
 
 
 #[test]
@@ -427,4 +427,170 @@ fn history_images_accept_windows_subfolders_and_reject_traversal() {
     }
     assert!(is_valid_prompt_id("0f8b6c2e-1a2b-4c3d-9e8f-001122334455"));
     assert!(!is_valid_prompt_id("../queue"));
+}
+
+#[test]
+fn lora_chaining_connects_checkpoint_and_unet_external_clip() {
+    let req = ComfyGenerateRequest { prompt: "portrait".into(), ..Default::default() };
+
+    // 0 active LoRAs leaves graph unchanged (no node 10)
+    let base_cfg = ComfyUiConfig { checkpoint: "ckpt.safetensors".into(), ..Default::default() };
+    let base_graph = build_workflow_prompt(&base_cfg, &req, "ckpt.safetensors", 1).unwrap();
+    assert!(base_graph.get("10").is_none());
+    assert_eq!(base_graph["5"]["inputs"]["model"], json!(["1", 0]));
+    assert_eq!(base_graph["2"]["inputs"]["clip"], json!(["1", 1]));
+
+    // 2 enabled + 1 disabled LoRA chains 1 -> 10 -> 11 -> KSampler / CLIPTextEncode
+    let ckpt_cfg = ComfyUiConfig {
+        checkpoint: "ckpt.safetensors".into(),
+        loras: vec![
+            ComfyLoraConfig { name: "style.safetensors".into(), strength_model: 0.8, strength_clip: 0.6, enabled: true },
+            ComfyLoraConfig { name: "skipped.safetensors".into(), strength_model: 1.0, strength_clip: 1.0, enabled: false },
+            ComfyLoraConfig { name: "detail.safetensors".into(), strength_model: 0.5, strength_clip: 0.4, enabled: true },
+        ],
+        ..Default::default()
+    };
+    let g = build_workflow_prompt(&ckpt_cfg, &req, "ckpt.safetensors", 9).unwrap();
+    assert!(g.get("12").is_none());
+    assert_eq!(g["10"]["class_type"], "LoraLoader");
+    assert_eq!(g["10"]["inputs"]["lora_name"], "style.safetensors");
+    assert_eq!(g["10"]["inputs"]["model"], json!(["1", 0]));
+    assert_eq!(g["10"]["inputs"]["clip"], json!(["1", 1]));
+    assert_eq!(g["11"]["inputs"]["lora_name"], "detail.safetensors");
+    assert_eq!(g["11"]["inputs"]["model"], json!(["10", 0]));
+    assert_eq!(g["11"]["inputs"]["clip"], json!(["10", 1]));
+    assert_eq!(g["5"]["inputs"]["model"], json!(["11", 0]));
+    assert_eq!(g["2"]["inputs"]["clip"], json!(["11", 1]));
+    assert_eq!(g["3"]["inputs"]["clip"], json!(["11", 1]));
+
+    // UNET + external CLIP chains node 8 into node 10
+    let unet_cfg = ComfyUiConfig {
+        loader_mode: ComfyLoaderMode::Unet,
+        unet_name: "unet.safetensors".into(),
+        clip_name: "clip.safetensors".into(),
+        vae_name: "vae.safetensors".into(),
+        loras: vec![ComfyLoraConfig { name: "fx.safetensors".into(), strength_model: 1.0, strength_clip: 0.5, enabled: true }],
+        ..Default::default()
+    };
+    let ug = build_workflow_prompt(&unet_cfg, &req, "unet.safetensors", 3).unwrap();
+    assert_eq!(ug["10"]["inputs"]["model"], json!(["1", 0]));
+    assert_eq!(ug["10"]["inputs"]["clip"], json!(["8", 0]));
+    assert_eq!(ug["5"]["inputs"]["model"], json!(["10", 0]));
+    assert_eq!(ug["2"]["inputs"]["clip"], json!(["10", 1]));
+}
+
+#[test]
+fn comfy_saved_presets_lora_and_temp_limits_validate_and_stay_backward_compatible() {
+    // Legacy JSON without new fields deserializes cleanly
+    let legacy: ComfyUiConfig = serde_json::from_str(r#"{"enabled":true,"checkpoint":"old.safetensors"}"#).unwrap();
+    assert!(legacy.loras.is_empty());
+    assert!(legacy.saved_presets.is_empty());
+    assert_eq!((legacy.temp_max_files, legacy.temp_max_mb), (0, 0));
+
+    let source = ComfyUiConfig {
+        enabled: true,
+        base_url: "https://remote.example/comfy".into(),
+        api_key: "super-secret-key".into(),
+        remote_policy: RemotePolicy::AllowRemote,
+        timeout_secs: 300,
+        temp_max_files: 50,
+        temp_max_mb: 256,
+        checkpoint: "sdxl.safetensors".into(),
+        steps: 28,
+        cfg: 5.5,
+        loras: vec![ComfyLoraConfig { name: "a.safetensors".into(), strength_model: 0.7, strength_clip: 0.7, enabled: true }],
+        ..Default::default()
+    };
+    let preset = ComfySavedPreset::from_config("Portrait", &source);
+    let preset_json = serde_json::to_string(&preset).unwrap();
+    assert!(!preset_json.contains("super-secret-key"));
+    assert!(!preset_json.contains("remote.example"));
+
+    let mut target = ComfyUiConfig {
+        enabled: false,
+        base_url: "http://127.0.0.1:8188".into(),
+        api_key: "keep-me".into(),
+        remote_policy: RemotePolicy::LocalOnly,
+        timeout_secs: 120,
+        temp_max_files: 10,
+        temp_max_mb: 64,
+        ..Default::default()
+    };
+    preset.apply_to(&mut target);
+    assert_eq!(target.checkpoint, "sdxl.safetensors");
+    assert_eq!(target.steps, 28);
+    assert_eq!(target.loras.len(), 1);
+    assert!(!target.enabled);
+    assert_eq!(target.base_url, "http://127.0.0.1:8188");
+    assert_eq!(target.api_key, "keep-me");
+    assert_eq!(target.remote_policy, RemotePolicy::LocalOnly);
+    assert_eq!(target.timeout_secs, 120);
+    assert_eq!((target.temp_max_files, target.temp_max_mb), (10, 64));
+
+    // Debug output redacts api_key and summarizes counts
+    let dbg = format!("{source:?}");
+    assert!(!dbg.contains("super-secret-key"));
+    assert!(dbg.contains("loras_count: 1"));
+
+    // Validation bounds
+    let bad = ComfyUiConfig {
+        loras: (0..=MAX_COMFY_LORAS).map(|i| ComfyLoraConfig { name: format!("l{i}"), ..Default::default() }).collect(),
+        ..Default::default()
+    };
+    assert!(bad.validate().is_err());
+
+    let bad = ComfyUiConfig {
+        loras: vec![ComfyLoraConfig { name: "x".into(), strength_model: 5.5, ..Default::default() }],
+        ..Default::default()
+    };
+    assert!(bad.validate().is_err());
+
+    let bad = ComfyUiConfig {
+        temp_max_files: MAX_COMFY_TEMP_FILES + 1,
+        ..Default::default()
+    };
+    assert!(bad.validate().is_err());
+
+    let bad = ComfyUiConfig {
+        saved_presets: vec![preset.clone(), ComfySavedPreset::from_config("portrait", &source)],
+        ..Default::default()
+    };
+    assert!(bad.validate().is_err());
+
+    let bad = ComfyUiConfig {
+        saved_presets: (0..=MAX_COMFY_SAVED_PRESETS).map(|i| ComfySavedPreset::from_config(format!("p{i}"), &source)).collect(),
+        ..Default::default()
+    };
+    assert!(bad.validate().is_err());
+}
+
+#[test]
+fn parse_comfy_ws_event_handles_progress_state_and_executing() {
+    assert_eq!(
+        parse_comfy_ws_event(r#"{"type":"progress","data":{"value":3,"max":20,"prompt_id":"p1"}}"#, "p1"),
+        Some(WsComfyEvent::Progress { step: 3, max_steps: 20 })
+    );
+    assert_eq!(
+        parse_comfy_ws_event(r#"{"type":"progress","data":{"value":3,"max":20,"prompt_id":"other"}}"#, "p1"),
+        None
+    );
+    assert_eq!(
+        parse_comfy_ws_event(r#"{"type":"progress","data":{"value":5,"max":10}}"#, "p1"),
+        Some(WsComfyEvent::Progress { step: 5, max_steps: 10 })
+    );
+    assert_eq!(
+        parse_comfy_ws_event(
+            r#"{"type":"progress_state","data":{"prompt_id":"p1","nodes":{"5":{"state":"running","value":7,"max":20},"2":{"state":"finished","value":1,"max":1}}}}"#,
+            "p1"
+        ),
+        Some(WsComfyEvent::Progress { step: 7, max_steps: 20 })
+    );
+    assert_eq!(
+        parse_comfy_ws_event(r#"{"type":"executing","data":{"prompt_id":"p1","node":null}}"#, "p1"),
+        Some(WsComfyEvent::PromptFinished)
+    );
+    assert_eq!(
+        parse_comfy_ws_event(r#"{"type":"executing","data":{"prompt_id":"p1","node":"5"}}"#, "p1"),
+        None
+    );
 }

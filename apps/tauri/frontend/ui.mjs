@@ -170,10 +170,10 @@ export function relativeTime(sec, nowSec) {
   return `${dt.getFullYear()}/${String(dt.getMonth() + 1).padStart(2, "0")}/${String(dt.getDate()).padStart(2, "0")}`;
 }
 
-export const LLM_PROFILE_KEYS = ["fast_ui", "translate", "deep_debug", "structured_json", "embedding", "story"];
+export const LLM_PROFILE_KEYS = ["fast_ui", "translate", "deep_debug", "structured_json", "image_prompt", "embedding", "story"];
 export const LLM_PROFILE_LABELS = {
   fast_ui: "軽量 UI", translate: "リアルタイム翻訳", deep_debug: "詳細デバッグ",
-  structured_json: "構造化 JSON", embedding: "意味検索 Embedding", story: "あらすじ要約",
+  structured_json: "構造化 JSON", image_prompt: "挿絵プロンプト", embedding: "意味検索 Embedding", story: "あらすじ要約",
 };
 
 /** 翻訳・字幕の翻訳先 (`translate_lang`)。 */

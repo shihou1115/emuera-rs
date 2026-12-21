@@ -182,12 +182,68 @@ pub fn persist_comfy_temp_image(
     None
 }
 
+/// Deletes oldest regular non-symlink image files in `dir` until `max_files` and `max_mb`
+/// limits are satisfied (0 disables a limit). Never removes `keep_file`.
+pub fn rotate_comfy_temp_dir(dir: &Path, keep_file: Option<&Path>, max_files: u32, max_mb: u32) -> usize {
+    if max_files == 0 && max_mb == 0 {
+        return 0;
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut entries: Vec<(String, PathBuf, u64)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let is_image = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "webp" | "jpg" | "jpeg" | "gif"));
+        if !is_image {
+            continue;
+        }
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+        entries.push((name, path, meta.len()));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let max_bytes = (max_mb as u64).saturating_mul(1024 * 1024);
+    let mut count = entries.len();
+    let mut total_bytes: u64 = entries.iter().map(|(_, _, len)| *len).sum();
+    let mut deleted = 0usize;
+    for (_, path, len) in entries {
+        let over_count = max_files > 0 && count > max_files as usize;
+        let over_bytes = max_mb > 0 && total_bytes > max_bytes;
+        if !over_count && !over_bytes {
+            break;
+        }
+        if keep_file.is_some_and(|k| k == path.as_path()) {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            count = count.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+            deleted += 1;
+        }
+    }
+    deleted
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComfyProgressEvent {
     pub request_id: String,
     pub stage: String,
     pub message: String,
     pub epoch: u64,
+    #[serde(default)]
+    pub step: Option<u32>,
+    #[serde(default)]
+    pub max_steps: Option<u32>,
 }
 
 pub(super) const MAX_COMFY_STORED_IMAGES: usize = 16;

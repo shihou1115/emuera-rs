@@ -290,6 +290,33 @@ fn persist_comfy_temp_image_saves_under_variant_and_avoids_overwrite() {
     assert_eq!(fs::read(&p3).unwrap(), b"jpg-c");
 }
 
+#[test]
+fn rotate_comfy_temp_dir_prunes_oldest_and_respects_keep_file_and_non_images() {
+    let root = make_local_test_dir("rotate");
+    let dir = root.0.join("variant");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let f1 = dir.join("20260101_000001_000_panel_seed1.png");
+    let f2 = dir.join("20260101_000002_000_panel_seed2.png");
+    let f3 = dir.join("20260101_000003_000_panel_seed3.webp");
+    let note = dir.join("notes.txt");
+    fs::write(&f1, vec![1u8; 600_000]).unwrap();
+    fs::write(&f2, vec![2u8; 600_000]).unwrap();
+    fs::write(&f3, vec![3u8; 600_000]).unwrap();
+    fs::write(&note, b"keep-me").unwrap();
+
+    // 0/0 disables rotation
+    assert_eq!(rotate_comfy_temp_dir(&dir, None, 0, 0), 0);
+    assert!(f1.exists() && f2.exists() && f3.exists());
+
+    // Keep-file protection: even if f1 is marked keep, f2 is deleted to reach 2 files
+    assert_eq!(rotate_comfy_temp_dir(&dir, Some(&f1), 2, 0), 1);
+    assert!(f1.exists() && !f2.exists() && f3.exists() && note.exists() && dir.join("sub").is_dir());
+
+    // Size cap: 1 MB allows only 1 of the two 600 KB images
+    assert_eq!(rotate_comfy_temp_dir(&dir, Some(&f3), 0, 1), 1);
+    assert!(!f1.exists() && f3.exists() && note.exists());
+}
+
 fn detail(kind: LlmErrorKind) -> UiErrorDetail {
     UiErrorDetail { kind, message: UiMessage::new("x", Vec::new(), "x"), recovery: None, retryable: true }
 }

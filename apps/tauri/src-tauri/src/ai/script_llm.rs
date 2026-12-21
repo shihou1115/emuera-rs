@@ -78,7 +78,15 @@ impl AiHub {
                     } else {
                         format!("script_{}", sprite_name.trim())
                     };
-                    let _ = self.save_temp_comfy_image(variant, &tag, img.seed, &img.mime_type, &img.bytes);
+                    let _ = self.save_temp_comfy_image(
+                        variant,
+                        &tag,
+                        img.seed,
+                        &img.mime_type,
+                        &img.bytes,
+                        base_config.comfyui.temp_max_files,
+                        base_config.comfyui.temp_max_mb,
+                    );
                     let mut resp = AsyncLlmResponse::ok(id, img.filename);
                     resp.image_bytes = Some(img.bytes);
                     resp

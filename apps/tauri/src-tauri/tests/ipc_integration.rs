@@ -1961,6 +1961,17 @@ WAIT"#);
         (socket, method, path, body)
     }
 
+    async fn receive_comfy_http(listener: &TcpListener) -> (tokio::net::TcpStream, String, String, serde_json::Value) {
+        loop {
+            let (mut socket, method, path, body) = receive_http(listener).await;
+            if method == "GET" && path.starts_with("/ws?") {
+                let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                continue;
+            }
+            return (socket, method, path, body);
+        }
+    }
+
     async fn reply_http(mut socket: tokio::net::TcpStream, content_type: &str, body: &[u8]) {
         use tokio::io::AsyncWriteExt;
         let header = format!(
@@ -2018,7 +2029,7 @@ WAIT"#);
             reply_http(sock, "application/json", ckpts.to_string().as_bytes()).await;
 
             // 2. POST /prompt
-            let (sock, method, path, body) = receive_http(&comfy_listener).await;
+            let (sock, method, path, body) = receive_comfy_http(&comfy_listener).await;
             assert_eq!((method.as_str(), path.as_str()), ("POST", "/prompt"));
             assert_eq!(body["prompt"]["1"]["inputs"]["ckpt_name"], "model_a.safetensors");
             let pos = body["prompt"]["2"]["inputs"]["text"].as_str().unwrap();
@@ -2130,7 +2141,7 @@ WAIT"#,
         let png = make_test_png_1x1();
         let png_for_server = png.clone();
         let server = tokio::spawn(async move {
-            let (sock, method, path, body) = receive_http(&comfy_listener).await;
+            let (sock, method, path, body) = receive_comfy_http(&comfy_listener).await;
             assert_eq!((method.as_str(), path.as_str()), ("POST", "/prompt"));
             assert!(body["prompt"]["2"]["inputs"]["text"].as_str().unwrap().contains("sunny beach"));
             assert_eq!(body["prompt"]["5"]["inputs"]["seed"], 42);
@@ -2235,7 +2246,7 @@ WAIT"#,
         };
         let (started_tx, started_rx) = oneshot::channel::<()>();
         let server = tokio::spawn(async move {
-            let (sock, method, path, _) = receive_http(&comfy_listener).await;
+            let (sock, method, path, _) = receive_comfy_http(&comfy_listener).await;
             assert_eq!((method.as_str(), path.as_str()), ("POST", "/prompt"));
             reply_http(sock, "application/json", br#"{"prompt_id":"p-cancel"}"#).await;
 
@@ -2494,6 +2505,7 @@ WAIT"#,
                 "/object_info/DualCLIPLoader",
                 "/object_info/VAELoader",
                 "/object_info/KSampler",
+                "/object_info/LoraLoader",
             ] {
                 let (sock, method, path, _) = receive_http(&comfy_listener).await;
                 assert_eq!((method.as_str(), path.as_str()), ("GET", expected));
@@ -2526,6 +2538,11 @@ WAIT"#,
                         "KSampler": { "input": { "required": {
                             "sampler_name": [["euler", "er_sde"]],
                             "scheduler": [["normal", "simple"]]
+                        } } }
+                    }),
+                    "/object_info/LoraLoader" => json!({
+                        "LoraLoader": { "input": { "required": {
+                            "lora_name": [["anime_style.safetensors"]]
                         } } }
                     }),
                     _ => unreachable!(),
@@ -2571,6 +2588,7 @@ WAIT"#,
         assert_eq!(cat.vaes, vec!["ae.safetensors"]);
         assert_eq!(cat.samplers, vec!["euler", "er_sde"]);
         assert_eq!(cat.schedulers, vec!["normal", "simple"]);
+        assert_eq!(cat.loras, vec!["anime_style.safetensors"]);
         server.await.unwrap();
     }
 
@@ -2632,7 +2650,7 @@ WAIT"#,
         let png = make_test_png_1x1();
         let png_for_server = png.clone();
         let server = tokio::spawn(async move {
-            let (sock, method, path, body) = receive_http(&comfy_listener).await;
+            let (sock, method, path, body) = receive_comfy_http(&comfy_listener).await;
             assert_eq!((method.as_str(), path.as_str()), ("POST", "/prompt"));
             assert_eq!(body["prompt"]["8"]["class_type"], "CLIPLoader");
             assert_eq!(body["prompt"]["9"]["class_type"], "VAELoader");
@@ -2749,7 +2767,7 @@ WAIT"#,
         let png_srv = png.clone();
         let server = tokio::spawn(async move {
             for (job, fname) in [("p-panel", "panel.png"), ("p-script", "script.png")] {
-                let (sock, method, path, _) = receive_http(&comfy_listener).await;
+                let (sock, method, path, _) = receive_comfy_http(&comfy_listener).await;
                 assert_eq!((method.as_str(), path.as_str()), ("POST", "/prompt"));
                 reply_http(sock, "application/json", json!({ "prompt_id": job }).to_string().as_bytes()).await;
 
@@ -2993,5 +3011,222 @@ WAIT");
         assert!(composed.contains("Related definitions (#DIM / #DIMS / function signatures):"), "{composed}");
         assert!(composed.contains("- var #DIM SHARED_COUNTER\n"), "{composed}");
         assert!(composed.contains("- local #DIM LOCAL_ITEM\n"), "{composed}");
+    }
+
+    #[tokio::test]
+    async fn image_prompt_profile_overrides_structured_json_for_scene_prompt() {
+        use emuera_llm::LlmProfileOverride;
+        use emuera_tauri::commands::generate_scene_prompt_with_config;
+
+        let (game, host, _) = script_host("PRINTL カフェで珈琲を飲んだ\nINPUT");
+        let _ = game;
+        let (structured_listener, mut config) = mock().await;
+        let (image_listener, image_cfg) = mock().await;
+        let seen_models = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+        let seen_s = seen_models.clone();
+        let s_srv = tokio::spawn(async move {
+            let (sock, body) = receive(&structured_listener).await;
+            seen_s.lock().unwrap().push(body["model"].as_str().unwrap().to_owned());
+            let inner = json!({"prompt":"cafe","negative":"","summary_ja":"カフェ"}).to_string();
+            chat_reply(sock, &inner).await;
+        });
+        let seen_i = seen_models.clone();
+        let i_srv = tokio::spawn(async move {
+            let (sock, body) = receive(&image_listener).await;
+            seen_i.lock().unwrap().push(body["model"].as_str().unwrap().to_owned());
+            let inner = json!({"prompt":"cafe, warm light","negative":"","summary_ja":"暖かいカフェ"}).to_string();
+            chat_reply(sock, &inner).await;
+        });
+
+        config.profiles.insert("structured_json".into(), LlmProfileOverride {
+            model: Some("structured-model".into()),
+            ..Default::default()
+        });
+        let hub = AiHub::default();
+        let out_fallback = generate_scene_prompt_with_config(
+            &host, &hub, async { Ok(config.clone()) }, "ip-fallback".into(), None, RemoteApproval::default(),
+        ).await.unwrap();
+        assert!(out_fallback.ok, "{:?}", out_fallback.error);
+        s_srv.await.unwrap();
+
+        config.profiles.insert("image_prompt".into(), LlmProfileOverride {
+            base_url: Some(image_cfg.base_url),
+            model: Some("image-prompt-model".into()),
+            ..Default::default()
+        });
+        let out_override = generate_scene_prompt_with_config(
+            &host, &hub, async { Ok(config) }, "ip-override".into(), None, RemoteApproval::default(),
+        ).await.unwrap();
+        assert!(out_override.ok, "{:?}", out_override.error);
+        i_srv.await.unwrap();
+
+        assert_eq!(*seen_models.lock().unwrap(), vec!["structured-model", "image-prompt-model"]);
+    }
+
+    #[test]
+    fn open_comfyui_temp_dir_creates_variant_dir_and_launches_without_shell() {
+        use emuera_tauri::ai::COMFY_TEMP_DIR_NAME;
+        use emuera_tauri::commands::open_comfyui_temp_dir_with;
+        use emuera_tauri::editor_open::Launcher;
+        use std::path::Path;
+
+        struct Rec(Vec<(PathBuf, Vec<String>, PathBuf)>);
+        impl Launcher for Rec {
+            fn launch(&mut self, program: &Path, args: &[String], cwd: &Path) -> std::io::Result<()> {
+                self.0.push((program.to_path_buf(), args.to_vec(), cwd.to_path_buf()));
+                Ok(())
+            }
+        }
+
+        let (_game, host, _) = script_host("INPUT");
+        let temp_base = TempDir::new();
+        let temp_root = temp_base.0.join(COMFY_TEMP_DIR_NAME);
+        let hub = AiHub::default();
+        hub.set_comfy_temp_dirs(Some(temp_root.clone()), None);
+
+        let mut rec = Rec(Vec::new());
+        let opened = open_comfyui_temp_dir_with(&host, &hub, &mut rec).unwrap();
+        let opened_path = PathBuf::from(&opened);
+        assert!(opened_path.is_dir(), "{opened}");
+        assert!(opened_path.starts_with(&temp_root), "{opened}");
+        assert_eq!(rec.0.len(), 1);
+        assert_eq!(rec.0[0].1, vec![opened]);
+    }
+
+    #[tokio::test]
+    async fn comfyui_ws_progress_events_and_temp_rotation() {
+        use emuera_llm::{ComfyGenerateRequest, ComfyUiConfig};
+        use emuera_tauri::ai::COMFY_TEMP_DIR_NAME;
+        use emuera_tauri::commands::generate_comfyui_image_with_config;
+
+        fn ws_frame(payload: &str) -> Vec<u8> {
+            let b = payload.as_bytes();
+            let mut out = vec![0x81, b.len() as u8];
+            out.extend_from_slice(b);
+            out
+        }
+
+        let (_game, host, _) = script_host("INPUT");
+        let temp_base = TempDir::new();
+        let temp_root = temp_base.0.join(COMFY_TEMP_DIR_NAME);
+        let hub = AiHub::default();
+        hub.set_comfy_temp_dirs(Some(temp_root.clone()), None);
+
+        let comfy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let comfy_addr = comfy_listener.local_addr().unwrap();
+        let png = make_test_png_1x1();
+        let server = tokio::spawn(async move {
+            let ws_slot = std::sync::Arc::new(tokio::sync::Mutex::new(None::<TcpStream>));
+            let sent_ws = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let done_view = std::sync::Arc::new(tokio::sync::Notify::new());
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = comfy_listener.accept().await else { break };
+                let ws_slot = ws_slot.clone();
+                let sent_ws = sent_ws.clone();
+                let png = png.clone();
+                let done_view = done_view.clone();
+                handles.push(tokio::spawn(async move {
+                    use tokio::io::AsyncReadExt;
+                    loop {
+                        let mut buf = Vec::new();
+                        let header_end = loop {
+                            let mut chunk = [0u8; 4096];
+                            let Ok(n) = sock.read(&mut chunk).await else { return };
+                            if n == 0 { return; }
+                            buf.extend_from_slice(&chunk[..n]);
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                        };
+                        let headers = String::from_utf8_lossy(&buf[..header_end]);
+                        let req_line = headers.lines().next().unwrap_or_default().to_owned();
+                        let mut parts = req_line.split_whitespace();
+                        let _method = parts.next().unwrap_or_default();
+                        let path = parts.next().unwrap_or_default().to_owned();
+                        let content_len = headers.lines().find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                        }).unwrap_or(0);
+                        while buf.len() < header_end + content_len {
+                            let mut chunk = [0u8; 4096];
+                            let Ok(n) = sock.read(&mut chunk).await else { return };
+                            if n == 0 { return; }
+                            buf.extend_from_slice(&chunk[..n]);
+                        }
+                        if path.starts_with("/ws?") {
+                            let upgrade = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+                            let _ = sock.write_all(upgrade).await;
+                            *ws_slot.lock().await = Some(sock);
+                            return;
+                        }
+                        if path == "/prompt" {
+                            let body = r#"{"prompt_id":"ws-rot"}"#;
+                            let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n", body.len());
+                            let _ = sock.write_all(hdr.as_bytes()).await;
+                            let _ = sock.write_all(body.as_bytes()).await;
+                        } else if path == "/history/ws-rot" {
+                            let body = if !sent_ws.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                                if let Some(mut ws) = ws_slot.lock().await.take() {
+                                    let _ = ws.write_all(&ws_frame(r#"{"type":"progress","data":{"value":2,"max":5,"prompt_id":"ws-rot"}}"#)).await;
+                                    let _ = ws.write_all(&ws_frame(r#"{"type":"executing","data":{"prompt_id":"ws-rot","node":null}}"#)).await;
+                                    let d = done_view.clone();
+                                    tokio::spawn(async move { d.notified().await; drop(ws); });
+                                }
+                                "{}".to_owned()
+                            } else {
+                                json!({"ws-rot":{"outputs":{"7":{"images":[{"filename":"r.png","subfolder":"","type":"temp"}]}}}}).to_string()
+                            };
+                            let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n", body.len());
+                            let _ = sock.write_all(hdr.as_bytes()).await;
+                            let _ = sock.write_all(body.as_bytes()).await;
+                        } else if path.starts_with("/view?") {
+                            let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", png.len());
+                            let _ = sock.write_all(hdr.as_bytes()).await;
+                            let _ = sock.write_all(&png).await;
+                            done_view.notify_waiters();
+                            return;
+                        }
+                    }
+                }));
+            }
+            for h in handles { let _ = h.await; }
+        });
+
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ev_tx = events.clone();
+        let config = LlmConfig {
+            comfyui: ComfyUiConfig {
+                enabled: true,
+                base_url: format!("http://{comfy_addr}"),
+                checkpoint: "model_a.safetensors".into(),
+                temp_max_files: 1,
+                ..ComfyUiConfig::default()
+            },
+            ..LlmConfig::default()
+        };
+        let old_dir = {
+            let (_, gd, title) = host.call(|s| Ok(s.variant_context())).unwrap();
+            let v = emuera_tauri::ai::variant_folder_name(gd.as_deref(), &title);
+            let d = temp_root.join(v);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("20200101_000001_000_panel_seed1.png"), b"old").unwrap();
+            d
+        };
+
+        let out = generate_comfyui_image_with_config(
+            &host, &hub, async { Ok(config) }, "ws-rot-req".into(),
+            ComfyGenerateRequest { prompt: "night cafe".into(), seed: Some(9), ..Default::default() },
+            false, None, RemoteApproval::default(),
+            move |ev| ev_tx.lock().unwrap().push(ev),
+        ).await.unwrap();
+        assert!(out.ok, "{:?}", out.error);
+        let evs = events.lock().unwrap().clone();
+        assert!(evs.iter().any(|e| e.stage == "sampling" && e.step == Some(2) && e.max_steps == Some(5)), "{evs:?}");
+        let remaining: Vec<_> = fs::read_dir(&old_dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(remaining.len(), 1, "{remaining:?}");
+        assert!(!remaining[0].starts_with("20200101_"), "{remaining:?}");
+        server.abort();
     }
 }

@@ -430,7 +430,8 @@ async fn comfy_list_models_handles_optional_404_and_combo_v2_format() {
     assert_eq!(catalog.vaes, vec!["ae.safetensors", "qwen_image_vae.safetensors"]);
     assert_eq!(catalog.samplers, vec!["euler", "er_sde"]);
     assert_eq!(catalog.schedulers, vec!["normal", "simple"]);
-    assert_eq!(recorded.lock().unwrap().len(), 6);
+    assert!(catalog.loras.is_empty());
+    assert_eq!(recorded.lock().unwrap().len(), 7);
 }
 
 #[tokio::test]
@@ -684,4 +685,131 @@ async fn comfy_generate_auto_fills_external_clip_vae_at_runtime() {
         assert_eq!(sent["prompt"]["9"]["inputs"]["vae_name"], "ae.safetensors");
         assert_eq!(sent["prompt"]["4"]["class_type"], "EmptySD3LatentImage");
     }
+}
+
+#[tokio::test]
+async fn comfy_list_models_includes_loras() {
+    let (url, _) = spawn_comfy_mock(|req| match req.target.as_str() {
+        "/object_info/LoraLoader" => (
+            "200 OK",
+            "application/json",
+            json!({
+                "LoraLoader": { "input": { "required": { "lora_name": [["anime_line.safetensors", "lighting.safetensors"]] } } }
+            })
+            .to_string()
+            .into_bytes(),
+        ),
+        _ => ("404 Not Found", "text/plain", b"".to_vec()),
+    })
+    .await;
+
+    let client = ComfyUiClient::new(ComfyUiConfig { base_url: url, timeout_secs: 10, ..Default::default() }).unwrap();
+    let catalog = client.list_models().await.unwrap();
+    assert_eq!(catalog.loras, vec!["anime_line.safetensors", "lighting.safetensors"]);
+}
+
+fn ws_text_frame(payload: &str) -> Vec<u8> {
+    let bytes = payload.as_bytes();
+    let mut frame = Vec::with_capacity(bytes.len() + 4);
+    frame.push(0x81); // FIN + Text
+    if bytes.len() <= 125 {
+        frame.push(bytes.len() as u8);
+    } else {
+        frame.push(126);
+        frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    }
+    frame.extend_from_slice(bytes);
+    frame
+}
+
+#[tokio::test]
+async fn comfy_generate_streams_ws_step_progress() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let ws_sent = Arc::new(tokio::sync::Notify::new());
+    let ws_sent_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ws_sock = Arc::new(tokio::sync::Mutex::new(None::<TcpStream>));
+
+    let ws_sent_bg = Arc::clone(&ws_sent);
+    let ws_sent_flag_bg = Arc::clone(&ws_sent_flag);
+    let ws_sock_bg = Arc::clone(&ws_sock);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let ws_sent_bg = Arc::clone(&ws_sent_bg);
+            let ws_sent_flag_bg = Arc::clone(&ws_sent_flag_bg);
+            let ws_sock_bg = Arc::clone(&ws_sock_bg);
+            tokio::spawn(async move {
+                while let Some(req) = read_request(&mut socket).await {
+                    if req.target.starts_with("/ws?") {
+                        let upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+                        socket.write_all(upgrade.as_bytes()).await.unwrap();
+                        *ws_sock_bg.lock().await = Some(socket);
+                        return;
+                    }
+                    match req.target.as_str() {
+                        "/prompt" => {
+                            let body = json!({ "prompt_id": "job-ws" }).to_string();
+                            let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n", body.len());
+                            let _ = socket.write_all(hdr.as_bytes()).await;
+                            let _ = socket.write_all(body.as_bytes()).await;
+                        }
+                        "/history/job-ws" => {
+                            let body = if !ws_sent_flag_bg.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                                if let Some(mut ws) = ws_sock_bg.lock().await.take() {
+                                    let _ = ws.write_all(&ws_text_frame(r#"{"type":"progress","data":{"value":1,"max":4,"prompt_id":"job-ws"}}"#)).await;
+                                    let _ = ws.write_all(&ws_text_frame(r#"{"type":"progress","data":{"value":4,"max":4,"prompt_id":"job-ws"}}"#)).await;
+                                    let _ = ws.write_all(&ws_text_frame(r#"{"type":"executing","data":{"prompt_id":"job-ws","node":null}}"#)).await;
+                                    ws_sent_bg.notify_one();
+                                    tokio::spawn(async move {
+                                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                        drop(ws);
+                                    });
+                                }
+                                "{}".to_owned()
+                            } else {
+                                json!({
+                                    "job-ws": {
+                                        "status": { "status_str": "success", "completed": true },
+                                        "outputs": { "7": { "images": [{ "filename": "ws.png", "subfolder": "", "type": "temp" }] } }
+                                    }
+                                }).to_string()
+                            };
+                            let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n", body.len());
+                            let _ = socket.write_all(hdr.as_bytes()).await;
+                            let _ = socket.write_all(body.as_bytes()).await;
+                        }
+                        t if t.starts_with("/view?") => {
+                            send_bytes(socket, "200 OK", "image/png", TINY_PNG).await;
+                            return;
+                        }
+                        _ => {
+                            send_bytes(socket, "404 Not Found", "text/plain", b"").await;
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let client = ComfyUiClient::new(ComfyUiConfig {
+        enabled: true,
+        base_url: url,
+        checkpoint: "ckpt.safetensors".into(),
+        timeout_secs: 10,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut progress = Vec::new();
+    let img = client
+        .generate(
+            &ComfyGenerateRequest { prompt: "ws test".into(), seed: Some(1), ..Default::default() },
+            None,
+            |p| progress.push(p),
+        )
+        .await
+        .unwrap();
+    assert_eq!(img.bytes, TINY_PNG);
+    assert!(progress.iter().any(|p| p.stage == "sampling" && p.step == Some(1) && p.max_steps == Some(4)), "{progress:?}");
+    assert!(progress.iter().any(|p| p.stage == "sampling" && p.step == Some(4) && p.max_steps == Some(4)), "{progress:?}");
 }
