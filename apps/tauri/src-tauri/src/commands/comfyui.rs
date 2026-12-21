@@ -462,6 +462,8 @@ pub async fn generate_comfyui_image_with_config(
             stage: "prompting".into(),
             message: "場面ログから画像プロンプトを生成中…".into(),
             epoch,
+            step: None,
+            max_steps: None,
         });
         let cfg_clone = config.clone();
         let drafted = generate_scene_prompt_inner(
@@ -521,6 +523,8 @@ pub async fn generate_comfyui_image_with_config(
                     stage: progress.stage,
                     message: progress.message,
                     epoch,
+                    step: progress.step,
+                    max_steps: progress.max_steps,
                 });
             },
         )
@@ -537,6 +541,35 @@ pub async fn list_comfyui_images(hub: State<'_, AiHub>) -> SessionResult<Vec<Com
 pub async fn clear_comfyui_images(hub: State<'_, AiHub>) -> SessionResult<()> {
     hub.clear_comfy_images();
     Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_comfyui_temp_dir(
+    host: State<'_, SessionHost>, hub: State<'_, AiHub>,
+) -> SessionResult<String> {
+    let mut launcher = crate::editor_open::SystemLauncher;
+    open_comfyui_temp_dir_with(&host, &hub, &mut launcher)
+}
+
+pub fn open_comfyui_temp_dir_with(
+    host: &SessionHost, hub: &AiHub, launcher: &mut dyn crate::editor_open::Launcher,
+) -> SessionResult<String> {
+    let (loaded, game_dir, title) = host.call(|session| {
+        let (_, dir, title) = session.variant_context();
+        Ok((session.is_loaded(), dir, title))
+    })?;
+    let variant = loaded.then(|| variant_folder_name(game_dir.as_deref(), &title));
+    let dir = hub
+        .resolve_active_comfy_temp_dir(variant.as_deref())
+        .ok_or_else(|| "一時画像保存フォルダの作成または特定に失敗しました。".to_owned())?;
+    let program = crate::editor_open::os_default_program()
+        .ok_or_else(|| "フォルダを開くための OS 既定アプリが見つかりません。".to_owned())?;
+    let dir_str = dir.to_string_lossy().into_owned();
+    let cwd = dir.parent().unwrap_or(dir.as_path());
+    launcher
+        .launch(&program, std::slice::from_ref(&dir_str), cwd)
+        .map_err(|e| format!("一時画像保存フォルダを開けませんでした: {e}"))?;
+    Ok(dir_str)
 }
 
 #[tauri::command(rename_all = "snake_case")]

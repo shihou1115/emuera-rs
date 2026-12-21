@@ -16,8 +16,10 @@ pub use client::{
 };
 pub use comfyui::{
     ComfyConnectionTestResult, ComfyGenerateRequest, ComfyGeneratedImage, ComfyLatentType,
-    ComfyLoaderMode, ComfyModelCatalog, ComfyPresetSuggestion, ComfyProgress, ComfyUiClient,
-    ComfyUiConfig, MAX_COMFY_IMAGE_BYTES, build_workflow_prompt, classify_comfy_error, compose_prompts,
+    ComfyLoaderMode, ComfyLoraConfig, ComfyModelCatalog, ComfyPresetSuggestion, ComfyProgress,
+    ComfySavedPreset, ComfyUiClient, ComfyUiConfig, MAX_COMFY_IMAGE_BYTES, MAX_COMFY_LORAS,
+    MAX_COMFY_SAVED_PRESET_NAME_CHARS, MAX_COMFY_SAVED_PRESETS, MAX_COMFY_TEMP_FILES,
+    MAX_COMFY_TEMP_MB, build_workflow_prompt, classify_comfy_error, compose_prompts,
     evaluate_comfyui_send_policy, needs_external_components, resolve_seed, suggest_comfy_preset,
 };
 pub use comfy_prompt::{

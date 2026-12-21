@@ -588,6 +588,7 @@ pub fn run() {
             generate_comfyui_image,
             list_comfyui_images,
             clear_comfyui_images,
+            open_comfyui_temp_dir,
             save_comfyui_image,
             check_for_updates,
             apply_update,

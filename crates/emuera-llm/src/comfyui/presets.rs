@@ -28,6 +28,8 @@ pub struct ComfyModelCatalog {
     pub vaes: Vec<String>,
     pub samplers: Vec<String>,
     pub schedulers: Vec<String>,
+    #[serde(default)]
+    pub loras: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
