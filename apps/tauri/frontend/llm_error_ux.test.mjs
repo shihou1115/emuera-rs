@@ -594,3 +594,163 @@ test("trace token metrics and summary format and render cleanly in debug dialog"
   assert.match(modal.body.textContent, /2 件 \/ 合計 入力 140・出力 70 tok \/ 平均 60\.0 tok\/s/);
   assert.match(modal.body.textContent, /入力 100 \/ 出力 50 tok \(100\.0 tok\/s\)/);
 });
+
+test("comfy panel helpers parse size/seed, guard auto-illustrate, and detect scene changes", async () => {
+  const { parseImageSize, parseImageSeed, canAutoIllustrate, sceneChangeSignature } = await import("./comfy-panel.mjs");
+  assert.deepEqual(parseImageSize("768x1024"), { width: 768, height: 1024 });
+  assert.deepEqual(parseImageSize("bad"), { width: null, height: null });
+  assert.equal(parseImageSeed("42"), 42);
+  assert.equal(parseImageSeed("-1"), null);
+  assert.equal(parseImageSeed(""), null);
+
+  const state = { snapshot: { loaded: true }, pending: { input_type: "IntValue" }, busy: false, quit: false };
+  const localCfg = {
+    enabled: true,
+    base_url: "http://127.0.0.1:1234/v1",
+    remote_policy: "local_only",
+    comfyui: { enabled: true, base_url: "http://127.0.0.1:8188", remote_policy: "local_only" },
+  };
+  assert.equal(canAutoIllustrate(state, localCfg, {}), true);
+  assert.equal(canAutoIllustrate(state, localCfg, { paused: true }), false);
+  assert.equal(canAutoIllustrate(state, localCfg, { offline: true }), false);
+  assert.equal(canAutoIllustrate(state, { ...localCfg, profiles: { image_prompt: { base_url: "https://api.example/v1" } } }, {}), false);
+  assert.equal(canAutoIllustrate(state, { ...localCfg, remote_policy: "allow_remote", profiles: { image_prompt: { base_url: "https://api.example/v1" } } }, {}), true);
+  assert.equal(canAutoIllustrate(state, { ...localCfg, comfyui: { enabled: true, base_url: "https://comfy.example", remote_policy: "confirm_remote" } }, {}), false);
+
+  const s1 = sceneChangeSignature("-----\n行1\n行2");
+  const s2 = sceneChangeSignature("-----\n行1\n行2\n行3\n行4\n行5");
+  assert.equal(s1.meaningfulLines, 2);
+  assert.equal(s2.meaningfulLines, 5);
+  assert.notEqual(s1.tailKey, s2.tailKey);
+});
+
+test("comfy panel supports one-click generate, reuse, lightbox zoom, progress bar, open temp dir, and auto mode", async () => {
+  const { createComfyPanel } = await import("./comfy-panel.mjs");
+  const doc = testDocument();
+  const els = new Map();
+  const makeEl = (tag, id) => {
+    const e = doc.createElement(tag);
+    e.id = id;
+    els.set(id, e);
+    return e;
+  };
+  const $ = (id) => els.get(id) ?? null;
+  makeEl("input", "ai-image-hint");
+  makeEl("button", "ai-image-auto-generate");
+  makeEl("button", "ai-image-draft");
+  const sizeSel = makeEl("select", "ai-image-size");
+  sizeSel.options = [{ value: "" }, { value: "1024x768" }];
+  sizeSel.value = "1024x768";
+  const seedIn = makeEl("input", "ai-image-seed");
+  seedIn.value = "77";
+  makeEl("button", "ai-image-seed-random");
+  const autoBox = makeEl("input", "ai-image-auto-mode");
+  makeEl("textarea", "ai-image-prompt");
+  makeEl("textarea", "ai-image-negative");
+  makeEl("button", "ai-image-generate");
+  makeEl("button", "ai-image-reuse");
+  makeEl("button", "ai-image-zoom");
+  makeEl("button", "ai-image-save");
+  makeEl("button", "ai-image-open-temp");
+  makeEl("button", "ai-image-clear");
+  makeEl("p", "ai-image-status");
+  makeEl("progress", "ai-image-progress");
+  makeEl("figure", "ai-image-preview");
+  makeEl("img", "ai-image-img");
+  makeEl("figcaption", "ai-image-caption");
+  makeEl("div", "ai-image-gallery");
+  makeEl("details", "ai-image-chars");
+  makeEl("button", "ai-image-chars-reload");
+  makeEl("div", "ai-image-chars-info");
+  makeEl("div", "ai-image-chars-list");
+
+  const runCalls = [];
+  const invokes = [];
+  const toasts = [];
+  let clock = 1000;
+  let plainText = "line1\nline2";
+  const cfg = {
+    enabled: true,
+    base_url: "http://127.0.0.1:1234/v1",
+    remote_policy: "local_only",
+    comfyui: { enabled: true, base_url: "http://127.0.0.1:8188", remote_policy: "local_only" },
+  };
+  const state = { snapshot: { loaded: true }, pending: { input_type: "IntValue" }, busy: false, quit: false };
+  const panel = createComfyPanel({
+    doc, $,
+    invoke: async (cmd, args) => {
+      invokes.push([cmd, args]);
+      if (cmd === "open_comfyui_temp_dir") return "C:\\temp_images\\demo";
+      if (cmd === "get_llm_config") return cfg;
+      return {};
+    },
+    getAssetBaseUrl: () => "http://emuera.localhost",
+    isLoaded: () => true,
+    runAi: async (channel, cmd, feature, args, opts) => {
+      runCalls.push({ channel, cmd, feature, args, automatic: !!opts.automatic });
+      opts.onData?.({
+        id: "img-1",
+        asset_path: "/comfy/img-1",
+        prompt: "cozy cafe, rain",
+        negative: "blurry",
+        width: 1024,
+        height: 768,
+        seed: 77,
+        elapsed_ms: 120,
+        summary_ja: "雨の喫茶店",
+      });
+    },
+    isChannelRequestActive: (_ch, id) => id === "req-ws",
+    hasChannelRequest: () => false,
+    getPlainLog: () => plainText,
+    guarded: (fn) => fn(),
+    toast: (m) => toasts.push(m),
+    now: () => clock,
+    autoIllustrateCooldownMs: 15_000,
+  });
+
+  // 1-click generate sends size & seed and updates inputs + gallery
+  await $("ai-image-auto-generate").click();
+  assert.equal(runCalls[0].args.auto_prompt, true);
+  assert.equal(runCalls[0].args.width, 1024);
+  assert.equal(runCalls[0].args.height, 768);
+  assert.equal(runCalls[0].args.seed, 77);
+  assert.equal($("ai-image-prompt").value, "cozy cafe, rain");
+  assert.equal($("ai-image-reuse").disabled, false);
+  assert.equal($("ai-image-zoom").disabled, false);
+
+  // Random clears seed; reuse restores it
+  await $("ai-image-seed-random").click();
+  assert.equal($("ai-image-seed").value, "");
+  await $("ai-image-reuse").click();
+  assert.equal($("ai-image-seed").value, "77");
+  assert.equal($("ai-image-size").value, "1024x768");
+
+  // Progress bar responds to step/max_steps
+  panel.onComfyProgress({ request_id: "req-ws", step: 3, max_steps: 10, message: "3/10" });
+  assert.equal($("ai-image-progress").value, 3);
+  assert.equal($("ai-image-progress").max, 10);
+  assert.equal($("ai-image-progress").classList.contains("hidden"), false);
+
+  // Open temp dir
+  await $("ai-image-open-temp").click();
+  assert.ok(invokes.some(([c]) => c === "open_comfyui_temp_dir"));
+  assert.ok(toasts.some((m) => m.includes("temp_images")));
+
+  // Lightbox zoom opens modal with enlarged image
+  await $("ai-image-zoom").click();
+  assert.ok(doc.body.querySelector(".ai-image-lightbox-img"));
+
+  // Auto-illustrate triggers only after >= 3 meaningful new lines and respects cooldown
+  autoBox.checked = true;
+  await autoBox.dispatch("change");
+  plainText = "line1\nline2\nline3\nline4";
+  assert.equal(panel.maybeAutoIllustrate({ state, config: cfg, plainText }), false);
+  plainText = "line1\nline2\nline3\nline4\nline5";
+  clock = 20_000;
+  assert.equal(panel.maybeAutoIllustrate({ state, config: cfg, plainText }), true);
+  assert.equal(runCalls.at(-1).automatic, true);
+  plainText = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9";
+  clock = 25_000;
+  assert.equal(panel.maybeAutoIllustrate({ state, config: cfg, plainText }), false, "cooldown suppresses repeat");
+});

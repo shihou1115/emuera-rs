@@ -17,6 +17,13 @@ export const LLM_PRESETS = [
 
 const MAX_SAVED_PRESETS = 32;
 const MAX_SAVED_PRESET_NAME_CHARS = 64;
+const COMFY_SAVED_PRESET_FIELDS = [
+  "loader_mode", "checkpoint", "unet_name", "unet_weight_dtype",
+  "clip_name", "clip_name2", "clip_type", "vae_name", "latent_type",
+  "sampler_name", "scheduler", "default_negative", "style_prefix",
+  "prompt_style", "width", "height", "steps", "cfg",
+  "free_vram_after", "workflow_json", "loras",
+];
 const SAVED_PRESET_FIELDS = [
   "base_url", "api_key", "model", "reasoning_effort",
   "temperature", "max_tokens", "timeout_secs", "system_prompt",
@@ -255,6 +262,59 @@ export function createLlmModel(invoke, confirmRemote) {
       } else {
         draft.saved_presets = next;
       }
+      return true;
+    },
+    comfySavedPresets() {
+      return Array.isArray(draft?.comfyui?.saved_presets) ? draft.comfyui.saved_presets : [];
+    },
+    saveComfyNamedPreset(name) {
+      if (!draft) return { ok: false, error: "LLM設定が読み込まれていません" };
+      const trimmed = String(name ?? "").trim();
+      if (!trimmed || Array.from(trimmed).length > MAX_SAVED_PRESET_NAME_CHARS) {
+        return { ok: false, error: "プリセット名を入力してください（1〜64 文字）" };
+      }
+      const cc = model.comfyDraft();
+      const entry = { name: trimmed };
+      for (const field of COMFY_SAVED_PRESET_FIELDS) {
+        if (field === "loras") entry.loras = structuredClone(Array.isArray(cc.loras) ? cc.loras : []);
+        else if (cc[field] !== undefined) entry[field] = cc[field];
+      }
+      const list = model.comfySavedPresets();
+      const target = trimmed.toLowerCase();
+      const index = list.findIndex((p) => String(p?.name ?? "").trim().toLowerCase() === target);
+      if (index === -1 && list.length >= MAX_SAVED_PRESETS) {
+        return { ok: false, error: "保存済みプリセットは最大 32 件までです" };
+      }
+      const next = list.slice();
+      if (index >= 0) next[index] = entry;
+      else next.push(entry);
+      draft.comfyui = { ...cc, saved_presets: next };
+      return { ok: true, name: trimmed };
+    },
+    applyComfySavedPreset(name) {
+      if (!draft) return false;
+      const target = String(name ?? "").trim().toLowerCase();
+      if (!target) return false;
+      const preset = model.comfySavedPresets().find((p) => String(p?.name ?? "").trim().toLowerCase() === target);
+      if (!preset) return false;
+      const cc = model.comfyDraft();
+      for (const field of COMFY_SAVED_PRESET_FIELDS) {
+        if (!Object.hasOwn(preset, field)) continue;
+        cc[field] = field === "loras" ? structuredClone(Array.isArray(preset.loras) ? preset.loras : []) : preset[field];
+      }
+      draft.comfyui = cc;
+      return true;
+    },
+    deleteComfySavedPreset(name) {
+      if (!draft) return false;
+      const target = String(name ?? "").trim().toLowerCase();
+      if (!target) return false;
+      const list = model.comfySavedPresets();
+      const next = list.filter((p) => String(p?.name ?? "").trim().toLowerCase() !== target);
+      if (next.length === list.length) return false;
+      const cc = model.comfyDraft();
+      cc.saved_presets = next;
+      draft.comfyui = cc;
       return true;
     },
     reset() {

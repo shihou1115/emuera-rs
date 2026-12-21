@@ -180,7 +180,8 @@ LLM 接続が有効なとき、画面右下のステータスバーに接続状�
 |---|---|
 | 軽量 UI（`fast_ui`） | AI アシストパネル「解説」タブ（`explain_term`） |
 | リアルタイム翻訳（`translate`） | AI アシストパネル「解説」タブの「翻訳」ボタン、および「AI ライブ字幕」（`translate_text`） |
-| 構造化 JSON（`structured_json`） | 選択肢フィルタ（`filter_choices`）、警告・エラーの AI 解説（`explain_diagnostic`）、変数ウォッチ AI 提案（`suggest_debug_watches`）、キーボードマクロ AI 下書き（`draft_key_macro`）、トレース AI 原因分析（`deep_debug` が未設定の場合） |
+| 構造化 JSON（`structured_json`） | 選択肢フィルタ（`filter_choices`）、警告・エラーの AI 解説（`explain_diagnostic`）、変数ウォッチ AI 提案（`suggest_debug_watches`）、キーボードマクロ AI 下書き（`draft_key_macro`）、トレース AI 原因分析（`deep_debug` が未設定の場合）、挿絵プロンプト・外見下書き（`image_prompt` が未設定の場合） |
+| 挿絵プロンプト（`image_prompt`） | 挿絵タブの場面プロンプト作成（`generate_scene_prompt`）・キャラ外見タグ下書き（`draft_character_appearance`）。未設定なら `structured_json` を使います |
 | あらすじ要約（`story`） | しおり機能（`update_story_bookmark`） |
 | 意味検索 Embedding（`embedding`） | ログの AI 意味検索（`semantic_search_log`）、スクリプトの `LLM_MEM_SEARCH`、`emuera-cli ai-playtest` の `LLM_MEM_SEARCH`。手書きの設定ファイルなどで使われていた `embeddings`（複数形）も同じ意味として読み込みます |
 | 詳細デバッグ（`deep_debug`） | トレース AI 原因分析（`analyze_debug_trace`）。未設定なら `structured_json` を使います |

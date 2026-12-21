@@ -160,17 +160,38 @@
         </details>
         <div class="ai-prompt">
           <input id="ai-image-hint" type="text" placeholder="場面の補足（任意・日本語可）" aria-label="場面の補足">
-          <button id="ai-image-draft" type="button" class="primary">プロンプト作成</button>
+          <button id="ai-image-auto-generate" type="button" class="primary">場面から一発生成</button>
+          <button id="ai-image-draft" type="button">プロンプト作成</button>
         </div>
+        <div class="ai-image-options">
+          <select id="ai-image-size" aria-label="生成サイズ">
+            <option value="">設定の既定サイズ</option>
+            <option value="768x1024">768×1024</option>
+            <option value="1024x768">1024×768</option>
+            <option value="1024x1024">1024×1024</option>
+            <option value="832x1216">832×1216</option>
+            <option value="1216x832">1216×832</option>
+          </select>
+          <input id="ai-image-seed" type="number" min="0" placeholder="シード（空欄=ランダム）" aria-label="シード">
+          <button id="ai-image-seed-random" type="button">ランダム</button>
+        </div>
+        <label class="ai-image-auto-row" title="ローカル接続または「常に許可」設定時のみ自動実行します（GPU 負荷に注意）">
+          <input id="ai-image-auto-mode" type="checkbox">
+          場面変化で自動挿絵
+        </label>
         <textarea id="ai-image-prompt" class="ai-image-textarea" rows="3" placeholder="英語プロンプト（例: 1girl, cozy cafe, warm sunlight）" aria-label="画像プロンプト"></textarea>
         <textarea id="ai-image-negative" class="ai-image-textarea" rows="2" placeholder="ネガティブプロンプト（空欄時は設定の既定値）" aria-label="ネガティブプロンプト"></textarea>
         <div class="ai-image-actions">
           <button id="ai-image-generate" type="button">このプロンプトで生成</button>
+          <button id="ai-image-reuse" type="button" disabled>設定を再利用</button>
+          <button id="ai-image-zoom" type="button" disabled>拡大表示</button>
           <button id="ai-image-save" type="button" disabled>保存…</button>
+          <button id="ai-image-open-temp" type="button">一時保存フォルダを開く</button>
           <button id="ai-image-clear" type="button" disabled>履歴をクリア</button>
         </div>
       </div>
       <p id="ai-image-status" class="ai-image-status" role="status"></p>
+      <progress id="ai-image-progress" class="ai-image-progress hidden" value="0" max="100"></progress>
       <figure id="ai-image-preview" class="ai-image-preview hidden">
         <img id="ai-image-img" alt="ComfyUI 生成画像">
         <figcaption id="ai-image-caption"></figcaption>

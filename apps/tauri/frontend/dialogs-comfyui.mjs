@@ -37,6 +37,10 @@ export const DEFAULT_COMFYUI_CONFIG = {
   cfg: 7.0,
   free_vram_after: false,
   remote_policy: "local_only",
+  loras: [],
+  saved_presets: [],
+  temp_max_files: 0,
+  temp_max_mb: 0,
 };
 
 const DEFAULT_SINGLE_CLIP_TYPES = [
@@ -51,7 +55,7 @@ const DEFAULT_DUAL_CLIP_TYPES = [
 
 export const EMPTY_COMFY_CATALOG = {
   checkpoints: [], unets: [], unet_weight_dtypes: [], clips: [],
-  clip_types: [], dual_clip_types: [], vaes: [], samplers: [], schedulers: [],
+  clip_types: [], dual_clip_types: [], vaes: [], samplers: [], schedulers: [], loras: [],
 };
 
 export function applyComfyField(target, key, raw) {
@@ -124,6 +128,37 @@ export function applyComfyField(target, key, raw) {
       const n = Number(String(raw).trim());
       if (!Number.isInteger(n) || n < 5 || n > 600) return false;
       target.timeout_secs = n;
+      return true;
+    }
+    case "temp_max_files": {
+      const n = Number(String(raw).trim());
+      if (!Number.isInteger(n) || n < 0 || n > 10000) return false;
+      target.temp_max_files = n;
+      return true;
+    }
+    case "temp_max_mb": {
+      const n = Number(String(raw).trim());
+      if (!Number.isInteger(n) || n < 0 || n > 100000) return false;
+      target.temp_max_mb = n;
+      return true;
+    }
+    case "loras": {
+      if (!Array.isArray(raw) || raw.length > 4) return false;
+      const normalized = [];
+      for (const item of raw) {
+        if (!item || typeof item !== "object") return false;
+        const sm = Number(item.strength_model ?? 1);
+        const sc = Number(item.strength_clip ?? 1);
+        if (!Number.isFinite(sm) || sm < -5 || sm > 5) return false;
+        if (!Number.isFinite(sc) || sc < -5 || sc > 5) return false;
+        normalized.push({
+          name: String(item.name ?? ""),
+          strength_model: sm,
+          strength_clip: sc,
+          enabled: item.enabled !== false,
+        });
+      }
+      target.loras = normalized;
       return true;
     }
     case "workflow_json": {
@@ -362,6 +397,16 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
   );
   const comfyNegIn = el(doc, "textarea", { id: "comfy-default-negative", class: "llm-textarea", rows: "2", placeholder: "既定のネガティブプロンプト" });
   const comfyFreeVramIn = el(doc, "input", { type: "checkbox", id: "comfy-free-vram" });
+  const comfyTempMaxFilesIn = el(doc, "input", { type: "number", id: "comfy-temp-max-files", min: "0", max: "10000" });
+  const comfyTempMaxMbIn = el(doc, "input", { type: "number", id: "comfy-temp-max-mb", min: "0", max: "100000" });
+  const comfySavedPresetSel = el(doc, "select", { id: "comfy-saved-preset-select", "aria-label": "保存済み ComfyUI プリセット" });
+  const comfySavedPresetApplyBtn = el(doc, "button", { type: "button", id: "comfy-saved-preset-apply", text: "適用" });
+  const comfySavedPresetDeleteBtn = el(doc, "button", { type: "button", id: "comfy-saved-preset-delete", text: "削除" });
+  const comfySavedPresetNameIn = el(doc, "input", { type: "text", id: "comfy-saved-preset-name", maxlength: "64", placeholder: "構成名（例: SDXL 高画質）" });
+  const comfySavedPresetSaveBtn = el(doc, "button", { type: "button", id: "comfy-saved-preset-save", text: "構成を保存" });
+  const comfySavedPresetStatus = el(doc, "div", { id: "comfy-saved-preset-status", class: "cfg-meta" });
+  const comfyLorasHost = el(doc, "div", { id: "comfy-loras", class: "comfy-lora-list" });
+  const comfyLoraAddBtn = el(doc, "button", { type: "button", id: "comfy-lora-add", text: "LoRA を追加" });
   const comfyWorkflowIn = el(doc, "textarea", {
     id: "comfy-workflow-json",
     class: "llm-textarea",
@@ -375,8 +420,61 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
     comfyCkptIn, comfyUnetIn, comfyUnetDtypeSel, comfyClipIn, comfyClip2In, comfyClipTypeIn,
     comfyVaeIn, comfyLatentSel, comfySamplerIn, comfySchedulerIn,
     comfyWidthIn, comfyHeightIn, comfyStepsIn, comfyCfgIn, comfyTimeoutIn,
-    comfyStyleIn, comfyPromptStyleSel, comfyNegIn, comfyFreeVramIn, comfyWorkflowIn,
+    comfyStyleIn, comfyPromptStyleSel, comfyNegIn, comfyFreeVramIn,
+    comfyTempMaxFilesIn, comfyTempMaxMbIn, comfyWorkflowIn,
   ];
+  const syncComfySavedPresets = () => {
+    const presets = model.comfySavedPresets();
+    const prev = comfySavedPresetSel.value;
+    const opts = [el(doc, "option", { value: "", text: "（保存済み構成を選択）" }),
+      ...presets.map((p) => el(doc, "option", { value: p.name, text: p.name }))];
+    comfySavedPresetSel.replaceChildren(...opts);
+    comfySavedPresetSel.value = presets.some((p) => p.name === prev) ? prev : "";
+    const hasSel = Boolean(comfySavedPresetSel.value);
+    comfySavedPresetApplyBtn.disabled = !hasSel;
+    comfySavedPresetDeleteBtn.disabled = !hasSel;
+  };
+  const loraPickers = [];
+  const syncComfyLoras = () => {
+    const loras = Array.isArray(model.comfyDraft().loras) ? model.comfyDraft().loras : [];
+    const catalogLoras = Array.isArray(model.comfyCatalog?.loras) ? model.comfyCatalog.loras : [];
+    loraPickers.length = 0;
+    const rows = loras.map((lora, idx) => {
+      const enabledIn = el(doc, "input", { type: "checkbox", "aria-label": `LoRA ${idx + 1} を有効化` });
+      enabledIn.checked = lora.enabled !== false;
+      const nameIn = el(doc, "input", { type: "text", value: lora.name ?? "", placeholder: "LoRA ファイル名（例: style.safetensors）", "aria-label": `LoRA ${idx + 1} 名前` });
+      const picker = listPicker(doc, `comfy-lora-list-${idx}`, () => nameIn);
+      fillDatalist(picker, catalogLoras);
+      loraPickers.push(picker);
+      const modelStrIn = el(doc, "input", { type: "number", step: "0.05", min: "-5", max: "5", value: String(lora.strength_model ?? 1), "aria-label": `LoRA ${idx + 1} モデル強度` });
+      const clipStrIn = el(doc, "input", { type: "number", step: "0.05", min: "-5", max: "5", value: String(lora.strength_clip ?? 1), "aria-label": `LoRA ${idx + 1} CLIP 強度` });
+      const delBtn = el(doc, "button", { type: "button", text: "削除" });
+      const commitRow = () => {
+        const next = (Array.isArray(model.comfyDraft().loras) ? model.comfyDraft().loras : []).slice();
+        next[idx] = {
+          name: nameIn.value,
+          strength_model: modelStrIn.value,
+          strength_clip: clipStrIn.value,
+          enabled: enabledIn.checked,
+        };
+        const ok = model.setComfyField("loras", next);
+        modelStrIn.classList.toggle("invalid", !ok);
+        clipStrIn.classList.toggle("invalid", !ok);
+      };
+      enabledIn.addEventListener("change", commitRow);
+      nameIn.addEventListener("input", commitRow);
+      modelStrIn.addEventListener("input", commitRow);
+      clipStrIn.addEventListener("input", commitRow);
+      delBtn.addEventListener("click", () => {
+        const next = (Array.isArray(model.comfyDraft().loras) ? model.comfyDraft().loras : []).filter((_, i) => i !== idx);
+        model.setComfyField("loras", next);
+        syncComfyLoras();
+      });
+      return el(doc, "div", { class: "comfy-lora-row" }, enabledIn, nameIn, picker, modelStrIn, clipStrIn, delBtn);
+    });
+    comfyLorasHost.replaceChildren(...rows);
+    comfyLoraAddBtn.disabled = loras.length >= 4;
+  };
   const comfyCkptRow = el(doc, "div", { class: "cfg-row" },
     el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-checkpoint", class: "cfg-label", text: "チェックポイント名" })),
     el(doc, "div", { class: "cfg-control" }, comfyCkptIn, comfyCkptList));
@@ -412,6 +510,7 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
     fillDatalist(comfyVaeList, cat.vaes);
     fillDatalist(comfySamplerList, cat.samplers);
     fillDatalist(comfySchedulerList, cat.schedulers);
+    for (const picker of loraPickers) fillDatalist(picker, cat.loras ?? []);
 
     quickModelKeys = new Set();
     const opts = [el(doc, "option", { value: "", text: "（選択すると CLIP / VAE・方式を自動設定）" })];
@@ -482,7 +581,11 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
     comfyPromptStyleSel.value = cc.prompt_style ?? "auto";
     comfyNegIn.value = cc.default_negative ?? "";
     comfyFreeVramIn.checked = !!cc.free_vram_after;
+    comfyTempMaxFilesIn.value = cc.temp_max_files ?? 0;
+    comfyTempMaxMbIn.value = cc.temp_max_mb ?? 0;
     comfyWorkflowIn.value = cc.workflow_json ?? "";
+    syncComfySavedPresets();
+    syncComfyLoras();
     syncComfyEndpoint();
     syncComfyMode();
     syncComfyQuickModel();
@@ -522,7 +625,49 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
   bindComfy(comfyPromptStyleSel, "prompt_style");
   bindComfy(comfyNegIn, "default_negative");
   bindComfy(comfyFreeVramIn, "free_vram_after", () => comfyFreeVramIn.checked);
+  bindComfy(comfyTempMaxFilesIn, "temp_max_files");
+  bindComfy(comfyTempMaxMbIn, "temp_max_mb");
   bindComfy(comfyWorkflowIn, "workflow_json");
+  comfySavedPresetSel.addEventListener("change", () => {
+    const hasSel = Boolean(comfySavedPresetSel.value);
+    comfySavedPresetApplyBtn.disabled = !hasSel;
+    comfySavedPresetDeleteBtn.disabled = !hasSel;
+  });
+  comfySavedPresetApplyBtn.addEventListener("click", () => {
+    const name = comfySavedPresetSel.value;
+    if (!name) return;
+    if (model.applyComfySavedPreset(name)) {
+      syncComfy();
+      comfySavedPresetStatus.textContent = `構成「${name}」を適用しました`;
+    }
+  });
+  comfySavedPresetSaveBtn.addEventListener("click", () => {
+    const res = model.saveComfyNamedPreset(comfySavedPresetNameIn.value);
+    if (!res.ok) {
+      comfySavedPresetStatus.textContent = res.error;
+      return;
+    }
+    comfySavedPresetNameIn.value = "";
+    syncComfySavedPresets();
+    comfySavedPresetSel.value = res.name;
+    comfySavedPresetApplyBtn.disabled = false;
+    comfySavedPresetDeleteBtn.disabled = false;
+    comfySavedPresetStatus.textContent = `構成「${res.name}」を保存しました`;
+  });
+  comfySavedPresetDeleteBtn.addEventListener("click", () => {
+    const name = comfySavedPresetSel.value;
+    if (!name) return;
+    if (model.deleteComfySavedPreset(name)) {
+      syncComfySavedPresets();
+      comfySavedPresetStatus.textContent = `構成「${name}」を削除しました`;
+    }
+  });
+  comfyLoraAddBtn.addEventListener("click", () => {
+    const current = Array.isArray(model.comfyDraft().loras) ? model.comfyDraft().loras.slice() : [];
+    if (current.length >= 4) return;
+    current.push({ name: "", strength_model: 1.0, strength_clip: 1.0, enabled: true });
+    if (model.setComfyField("loras", current)) syncComfyLoras();
+  });
 
   const comfyShowResult = (ok, title, lines = []) => {
     comfyResultBox.className = `llm-test-result ${ok ? "ok" : "err"}`;
@@ -621,7 +766,8 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
       const clips = cat.clips ?? [];
       const vaes = cat.vaes ?? [];
       const samplers = cat.samplers ?? [];
-      if (!ckpts.length && !unets.length && !clips.length && !vaes.length) {
+      const loras = cat.loras ?? [];
+      if (!ckpts.length && !unets.length && !clips.length && !vaes.length && !loras.length) {
         comfyShowResult(false, "モデルが見つかりません（0 件）", ["ComfyUI の models/checkpoints・diffusion_models・text_encoders・vae を確認してください。"]);
       } else {
         const previewLines = [];
@@ -629,9 +775,10 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
         if (unets.length) previewLines.push(`UNET: ${unets.join(", ")}`);
         if (clips.length) previewLines.push(`CLIP: ${clips.join(", ")}`);
         if (vaes.length) previewLines.push(`VAE: ${vaes.join(", ")}`);
+        if (loras.length) previewLines.push(`LoRA: ${loras.join(", ")}`);
         comfyShowResult(
           true,
-          `一覧を取得しました（Checkpoint:${ckpts.length} / UNET:${unets.length} / CLIP:${clips.length} / VAE:${vaes.length} / Sampler:${samplers.length}）`,
+          `一覧を取得しました（Checkpoint:${ckpts.length} / UNET:${unets.length} / CLIP:${clips.length} / VAE:${vaes.length} / Sampler:${samplers.length} / LoRA:${loras.length}）`,
           previewLines,
         );
       }
@@ -744,6 +891,23 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
       el(doc, "div", { class: "cfg-control" }, comfyNegIn)),
     el(doc, "label", { class: "row" }, comfyFreeVramIn, "生成後に ComfyUI の VRAM を解放する (/free)"),
     el(doc, "p", { class: "llm-caution", text: "※ 単一 GPU (VRAM 16GB クラス) でローカル LLM（LM Studio 等）と併用する場合、VRAM 溢れや極端な速度低下を防ぐためオン推奨です。" }),
+    el(doc, "div", { class: "cfg-row" },
+      el(doc, "div", { class: "cfg-text" }, el(doc, "span", { class: "cfg-label", text: "名前付き構成プリセット" }),
+        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "URL・API キー・一時保存上限はそのままに、モデル・LoRA・生成設定を切替（最大 32 件）" }))),
+      el(doc, "div", { class: "cfg-control" },
+        el(doc, "div", { class: "row" }, comfySavedPresetSel, comfySavedPresetApplyBtn, comfySavedPresetDeleteBtn),
+        el(doc, "div", { class: "row" }, comfySavedPresetNameIn, comfySavedPresetSaveBtn),
+        comfySavedPresetStatus)),
+    el(doc, "div", { class: "cfg-row" },
+      el(doc, "div", { class: "cfg-text" }, el(doc, "span", { class: "cfg-label", text: "組み込み LoRA（最大 4 件）" }),
+        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "標準 txt2img 時に LoraLoader を直列接続（有効チェック・ファイル名・モデル強度・CLIP 強度）" }))),
+      el(doc, "div", { class: "cfg-control" }, comfyLorasHost, comfyLoraAddBtn)),
+    el(doc, "div", { class: "cfg-row" },
+      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-temp-max-files", class: "cfg-label", text: "一時保存ファイル数上限（0=無制限）" })),
+      el(doc, "div", { class: "cfg-control" }, comfyTempMaxFilesIn)),
+    el(doc, "div", { class: "cfg-row" },
+      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-temp-max-mb", class: "cfg-label", text: "一時保存容量上限 MB（0=無制限）" })),
+      el(doc, "div", { class: "cfg-control" }, comfyTempMaxMbIn)),
     el(doc, "div", { class: "cfg-row" },
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-workflow-json", class: "cfg-label", text: "カスタムワークフロー JSON" })),
       el(doc, "div", { class: "cfg-control" }, comfyWorkflowIn)),

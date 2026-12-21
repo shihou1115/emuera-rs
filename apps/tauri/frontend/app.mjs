@@ -213,9 +213,12 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     guarded,
     subscribeDanbooru,
     onOpenImageTab: () => comfyPanel.refreshImages(),
+    onConfigSaved: (cfg) => comfyPanel.onConfigSaved(cfg),
+    onAiTurnReady: (ctx) => comfyPanel.maybeAutoIllustrate(ctx),
     onSnapshotChange: (state) => {
       resetSemanticSearch();
       comfyPanel.syncLoaded(!!state.snapshot?.loaded);
+      comfyPanel.resetAutoScene();
     },
   });
   comfyPanel = createComfyPanel({
@@ -226,6 +229,8 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     isLoaded: () => !!ctrl.state.snapshot?.loaded,
     runAi: aiPanel.runAi,
     isChannelRequestActive: aiPanel.isChannelRequestActive,
+    hasChannelRequest: aiPanel.hasChannelRequest,
+    getPlainLog: () => ctrl.plainLog(),
     guarded,
     toast,
   });

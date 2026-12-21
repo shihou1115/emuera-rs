@@ -203,15 +203,15 @@ AI 要約の誤認識を手動修正・ロールバックできるようにし�
 
 ---
 
-## スコープ外（別途検討：ComfyUI 実験機能枠）
+## ComfyUI 連携強化マイルストーン（完了）
 
-以下は実験的機能のため `v0.2.4` には含めず、別マイルストーンまたは個別検討として扱う。
+`v0.2.4` 本体（PR #44・PR #45）マージ後に、`work/comfyui-enhancements` で実装した ComfyUI 拡張群。
 
-- **#1**: 挿絵タブの 1 クリック生成、シード指定／解像度クイック切替、パラメータ復元・拡大プレビュー
-- **#2**: 組み込み LoRA サポート（カスタム JSON 不要）、ComfyUI 名前付きプリセット切替
-- **#3**: ComfyUI 生成ステップ進捗表示、`temp_images/` を開く UI・自動ローテーション
-- **#4 の一部**: `image_prompt` プロファイル分離
-- **#11**: 場面変化連動の自動挿絵モード
+- [x] **#1**: 挿絵タブの 1 クリック生成（`#ai-image-auto-generate`）、サイズ／シード一時上書き＆ランダム解除、選択中画像の設定復元（`#ai-image-reuse`）、拡大プレビューモーダル（`#ai-image-zoom` / 画像クリック）
+- [x] **#2**: 組み込み LoRA サポート（最大 4 件・`LoraLoader` 直列接続・`/object_info/LoraLoader` 取得）、ComfyUI 名前付き構成プリセット（最大 32 件、`enabled` / `base_url` / `api_key` / `remote_policy` / `timeout_secs` / `temp_max_*` 除外）
+- [x] **#3**: ゼロ依存 RFC 6455 WebSocket ステップ進捗表示（`step`/`max_steps`、未対応時は `/history` ポーリングへ自動フォールバック）、`temp_images/` のファイル数・MB 上限ローテーション（`temp_max_files` / `temp_max_mb`）、一時保存フォルダを開く（`open_comfyui_temp_dir`）
+- [x] **#4 の一部**: `image_prompt` プロファイル分離（`generate_scene_prompt` / `draft_character_appearance`、未設定時は `structured_json` へフォールバック）
+- [x] **#11**: 場面変化連動の自動挿絵モード（既定オフ、安全入力・ローカル/`allow_remote`・3 行以上の意味変化・15 秒クールダウン・確認モーダル非割り込みガード付き）
 
 ---
 

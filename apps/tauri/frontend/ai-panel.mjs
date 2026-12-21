@@ -78,7 +78,7 @@ export function llmStatusView(st) {
 
 export function createAiPanel({
   doc, win, $, invoke, viewport, viewportBox, input, getState, plainLog, focusInput, toast, guarded,
-  onOpenImageTab, onSnapshotChange, subscribeDanbooru,
+  onOpenImageTab, onSnapshotChange, onAiTurnReady, onConfigSaved, subscribeDanbooru,
 }) {
   const llmChip = $("llm-chip");
   // LLM の接続状態 (ステータスバー)。有効時だけ表示し、1 分ごとと設定保存時・ゲーム読み込み時に確認する。
@@ -584,6 +584,13 @@ export function createAiPanel({
       selectionChip.classList.add("hidden");
     }
     maybeTranslate();
+    onAiTurnReady?.({
+      state,
+      config: aiConfig,
+      paused: circuitPaused,
+      offline,
+      plainText: typeof plainLog === "function" ? plainLog() : "",
+    });
   }
 
   async function toggleSubtitle() {
@@ -958,6 +965,7 @@ export function createAiPanel({
       try { reset = Promise.resolve(invoke?.("reset_llm_circuit", {})); }
       catch (e) { reset = Promise.reject(e); }
       const done = reset.catch(() => { /* no backend handler (tests / older builds): nothing to reset */ });
+      onConfigSaved?.(config);
       syncAiState();
       refreshLlmStatus();
       return done;
@@ -978,6 +986,10 @@ export function createAiPanel({
     isChannelRequestActive(channel, requestId) {
       const request = aiRequests.get(channel);
       return !!request && request.id === requestId && !request.abort.signal.aborted;
+    },
+    hasChannelRequest(channel) {
+      const request = aiRequests.get(channel);
+      return !!request && !request.abort.signal.aborted;
     },
     handleEscape() {
       if (drawer.contains(doc.activeElement)) {

@@ -1051,7 +1051,7 @@ test("AI helpers identify loopback endpoints and unsafe input modes", async () =
     req({ input_type: "EnterKey" }), req({ input_type: "AnyKey" }), req({ input_type: "Void" })]) {
     assert.equal(isUnsafeForAiAuto(pending), true);
   }
-  assert.deepEqual(LLM_PROFILE_KEYS, ["fast_ui", "translate", "deep_debug", "structured_json", "embedding", "story"]);
+  assert.deepEqual(LLM_PROFILE_KEYS, ["fast_ui", "translate", "deep_debug", "structured_json", "image_prompt", "embedding", "story"]);
   assert.deepEqual(Object.keys(LLM_PROFILE_LABELS), LLM_PROFILE_KEYS);
   const first = nextRequestId("translate");
   const second = nextRequestId("translate");
@@ -2465,4 +2465,60 @@ test("LLM saved presets save, overwrite, apply without touching comfyui, enforce
 
   for (let i = 0; i < 32; i++) assert.equal(m.saveNamedPreset(`p${i}`).ok, true);
   assert.equal(m.saveNamedPreset("overflow").ok, false);
+});
+
+test("ComfyUI model supports LoRA validation, temp rotation limits, and saved presets", async () => {
+  const invoke = mockInvoke({
+    get_llm_config: () => ({
+      enabled: true,
+      base_url: "http://127.0.0.1:1234/v1",
+      model: "m",
+      comfyui: {
+        ...DEFAULT_COMFYUI_CONFIG,
+        enabled: false,
+        base_url: "http://127.0.0.1:8188",
+        api_key: "comfy-secret",
+        remote_policy: "local_only",
+        timeout_secs: 180,
+        temp_max_files: 20,
+        temp_max_mb: 128,
+        checkpoint: "sdxl.safetensors",
+        steps: 24,
+        cfg: 6.5,
+      },
+    }),
+  });
+  const m = createLlmModel(invoke);
+  await m.load();
+
+  assert.equal(m.setComfyField("temp_max_files", "-1"), false);
+  assert.equal(m.setComfyField("temp_max_files", "10001"), false);
+  assert.equal(m.setComfyField("temp_max_files", "25"), true);
+  assert.equal(m.setComfyField("temp_max_mb", "100001"), false);
+  assert.equal(m.setComfyField("temp_max_mb", "512"), true);
+  assert.equal(m.setComfyField("loras", [{ name: "a.safetensors", strength_model: 6, strength_clip: 1, enabled: true }]), false);
+  assert.equal(m.setComfyField("loras", Array.from({ length: 5 }, (_, i) => ({ name: `l${i}`, strength_model: 1, strength_clip: 1, enabled: true }))), false);
+  assert.equal(m.setComfyField("loras", [{ name: "style.safetensors", strength_model: "0.75", strength_clip: "0.5", enabled: true }]), true);
+  assert.equal(m.config.comfyui.loras[0].strength_model, 0.75);
+
+  assert.equal(m.saveComfyNamedPreset("").ok, false);
+  assert.equal(m.saveComfyNamedPreset("SDXL High").ok, true);
+  assert.equal(Object.hasOwn(m.comfySavedPresets()[0], "api_key"), false);
+  assert.equal(Object.hasOwn(m.comfySavedPresets()[0], "base_url"), false);
+  assert.equal(Object.hasOwn(m.comfySavedPresets()[0], "temp_max_files"), false);
+
+  m.setComfyField("checkpoint", "other.safetensors");
+  m.setComfyField("steps", 8);
+  m.setComfyField("loras", []);
+  m.setComfyField("api_key", "updated-secret");
+  m.setComfyField("temp_max_files", 99);
+  assert.equal(m.applyComfySavedPreset("sdxl high"), true);
+  assert.equal(m.config.comfyui.checkpoint, "sdxl.safetensors");
+  assert.equal(m.config.comfyui.steps, 24);
+  assert.equal(m.config.comfyui.loras.length, 1);
+  assert.equal(m.config.comfyui.api_key, "updated-secret");
+  assert.equal(m.config.comfyui.temp_max_files, 99);
+
+  assert.equal(m.deleteComfySavedPreset("SDXL HIGH"), true);
+  assert.equal(m.comfySavedPresets().length, 0);
 });
