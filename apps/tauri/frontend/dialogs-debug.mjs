@@ -177,7 +177,7 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard
       onclick: () => { if (w.valid && model.addWatch(w.expr)) { drawWatch(); return refresh(); } } }));
   const watchAi = aiPrompt(doc, {
     id: "dbg-ai-goal", label: "監視したい変数", action: "AI 提案", onError,
-    request: (goal, signal) => requestAi("suggest_debug_watches", { goal }, { signal }),
+    request: (goal, signal) => requestAi("suggest_debug_watches", { goal, ui_lang: language() }, { signal }),
     render: (out, data) => out.append(el(doc, "p", { text: data.summary }),
       el(doc, "ul", {}, ...(data.suggestions ?? []).map((w) => watchItem(w, "追加")))),
   });
@@ -185,7 +185,7 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard
   const traceAi = aiPrompt(doc, {
     id: "dbg-trace-question", label: "トレースについての質問", action: "AI 原因分析", onError,
     request: (question, signal) => requestAi("analyze_debug_trace",
-      { question, watch_exprs: model.watches.map((w) => w.expr) }, { signal }),
+      { question, watch_exprs: model.watches.map((w) => w.expr), ui_lang: language() }, { signal }),
     render: (out, data) => out.append(el(doc, "p", { text: data.summary }),
       el(doc, "ul", {}, ...(data.hypotheses ?? []).map((h) => el(doc, "li", {},
         el(doc, "strong", { text: h.cause }), el(doc, "span", { text: `確信度: ${h.confidence}` }),
@@ -389,7 +389,7 @@ export function showMacroDialog({ doc, macros, invokeAi, onError }) {
   draw();
   const draft = invokeAi && aiPrompt(doc, {
     id: "macro-ai-goal", label: "マクロで行いたい操作", action: "AI 下書き", onError,
-    request: (goal, signal) => invokeAi("draft_key_macro", { goal }, { signal }),
+    request: (goal, signal) => invokeAi("draft_key_macro", { goal, ui_lang: currentLanguage() }, { signal }),
     render: (out, data) => {
       const key = el(doc, "select", { "aria-label": "反映先のキー" },
         ...Array.from({ length: MAX_FKEY }, (_, f) => el(doc, "option", { value: String(f), text: `F${f + 1}` })));

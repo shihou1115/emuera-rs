@@ -476,6 +476,101 @@ test("warning summary sends parsed group positions as position and related", asy
   assert.equal(button(modal.body, "パッチをコピー").disabled, true);
 });
 
+test("AI panel supports scene Q&A, inline language switching, subtitle overlay, glossary and bookmark history", async () => {
+  const calls = [];
+  const doc = testDocument();
+  const elements = new Map();
+  const $ = (id) => {
+    if (!elements.has(id)) {
+      const node = doc.createElement(id === "ai-drawer" ? "aside" : "div");
+      node.id = id;
+      if (id === "ai-subtitle-overlay-toggle") node.checked = true;
+      elements.set(id, node);
+      doc.body.append(node);
+    }
+    return elements.get(id);
+  };
+  let savedGlossary = [];
+  let bookmark = {
+    game_key: "g", game_title: "Demo", rolling_summary: "Current", last_summarized_lines: 5, updated_at: 10,
+    slots: {}, last_source: "ai",
+    history: [{ summary: "Older", last_summarized_lines: 2, updated_at: 5, source: "manual" }],
+  };
+  const state = { snapshot: { loaded: true, epoch: 1 }, pending: { input_type: "IntValue" }, busy: false, console: { version: 2 } };
+  const invoke = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === "get_llm_config") return { enabled: true, base_url: "http://127.0.0.1:1234/v1", translate_lang: "ja" };
+    if (cmd === "ask_scene_question") return { ok: true, epoch: 1, data: { text: "Scene answer" } };
+    if (cmd === "translate_text") return { ok: true, epoch: 1, data: { translated_text: "Hello!", total_lines: 1, unchanged: false } };
+    if (cmd === "get_translation_glossary") return { entries: savedGlossary };
+    if (cmd === "save_translation_glossary") { savedGlossary = args.entries; return { entries: savedGlossary }; }
+    if (cmd === "get_story_bookmarks") return bookmark;
+    if (cmd === "save_story_bookmark") {
+      bookmark = { ...bookmark, rolling_summary: args.summary, history: [{ summary: "Current", source: "ai" }, ...bookmark.history] };
+      return bookmark;
+    }
+    if (cmd === "restore_story_bookmark") {
+      bookmark = { ...bookmark, rolling_summary: "Older", last_source: "restore" };
+      return bookmark;
+    }
+    return {};
+  };
+  const panel = createAiPanel({
+    doc, win: null, $, invoke, viewport: doc.createElement("div"), viewportBox: doc.createElement("div"),
+    input: doc.createElement("input"), getState: () => state, plainLog: () => "こんにちは", focusInput() {},
+    toast() {}, guarded: (fn) => fn(),
+  });
+
+  // Scene Q&A
+  $("ai-scene-question").value = "誰がいますか？";
+  await panel.askSceneQuestion();
+  assert.equal($("ai-term-result").textContent, "Scene answer");
+  const askCall = calls.find(([cmd]) => cmd === "ask_scene_question");
+  assert.equal(askCall[1].question, "誰がいますか？");
+  assert.equal(askCall[1].ui_lang, "ja");
+
+  // Live subtitles + inline language switch + overlay visibility
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await panel.toggleSubtitle();
+  await flush();
+  assert.equal($("ai-subtitle-overlay").classList.contains("hidden"), true, "overlay stays hidden while drawer is open");
+  assert.equal($("ai-subtitle-overlay-text").textContent, "Hello!");
+  $("ai-drawer").classList.add("hidden");
+  panel.syncSubtitleOverlay();
+  assert.equal($("ai-subtitle-overlay").classList.contains("hidden"), false, "overlay shows when drawer closes");
+  await $("ai-subtitle-overlay-hide").click();
+  assert.equal($("ai-subtitle-overlay").classList.contains("hidden"), true);
+  assert.equal($("ai-subtitle-overlay-toggle").checked, false);
+
+  panel.setTranslateLang("en", true);
+  await flush();
+  assert.equal($("ai-term-lang").value, "en");
+  assert.equal($("ai-subtitle-lang").value, "en");
+  assert.equal(calls.filter(([cmd]) => cmd === "translate_text").at(-1)[1].target_lang, "en");
+
+  // Custom glossary add & delete
+  $("ai-glossary-source").value = "Cafe";
+  $("ai-glossary-target").value = "喫茶";
+  $("ai-glossary-note").value = "店";
+  await $("ai-glossary-add").click();
+  assert.deepEqual(savedGlossary, [{ source: "Cafe", target: "喫茶", note: "店" }]);
+  assert.match($("ai-glossary-list").textContent, /Cafe => 喫茶 \(店\)/);
+  await button($("ai-glossary-list"), "削除").click();
+  assert.deepEqual(savedGlossary, []);
+
+  // Bookmark manual edit & history restore
+  await panel.refreshBookmarks();
+  await $("ai-story-edit").click();
+  assert.equal($("ai-story-editor").value, "Current");
+  $("ai-story-editor").value = "Manual summary";
+  await $("ai-story-save").click();
+  assert.equal($("ai-story-summary").textContent, "Manual summary");
+  assert.match($("ai-story-history").textContent, /Current/);
+  await button($("ai-story-history"), "この版を復元").click();
+  assert.equal($("ai-story-summary").textContent, "Older");
+  assert.match($("ai-story-status").textContent, /復元しました/);
+});
+
 test("trace token metrics and summary format and render cleanly in debug dialog", async () => {
   const traces = [
     { feature: "explain_term", elapsed_ms: 500, prompt_tokens: 100, completion_tokens: 50, tokens_per_sec: 100.0 },

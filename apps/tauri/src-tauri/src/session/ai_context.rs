@@ -1,4 +1,4 @@
-use std::{fs, path::{Path, PathBuf}};
+use std::{collections::HashSet, fs, path::{Path, PathBuf}};
 
 use emuera_console::DisplayLine;
 use emuera_core::{Config, ScriptPosition, decode_era_bytes};
@@ -15,6 +15,8 @@ pub struct DiagnosticContextSnapshot {
     pub resolved_file: Option<String>,
     pub excerpt_start_line: usize,
     pub source_excerpt: String,
+    #[serde(default)]
+    pub related_definitions: Vec<String>,
     pub epoch: u64,
 }
 
@@ -360,6 +362,7 @@ impl AppSession {
         let mut snapshot = DiagnosticContextSnapshot {
             game_dir: self.game_dir.clone(), title: self.window_title(), epoch: self.session_epoch,
             resolved_file: None, excerpt_start_line: 0, source_excerpt: String::new(),
+            related_definitions: Vec::new(),
         };
         let Some(pos) = position else { return snapshot };
         let Some((relative, decoded)) = self.read_game_source_file(&pos.filename) else { return snapshot };
@@ -371,6 +374,100 @@ impl AppSession {
         snapshot.source_excerpt = decoded.lines().enumerate().skip(start - 1).take(end - start + 1)
             .map(|(index, text)| format!("{}: {text}", index + 1)).collect::<Vec<_>>().join("\n");
         snapshot
+    }
+
+    /// Collects related `#DIM`/`#DIMS` variable definitions and function signatures referenced in
+    /// `message` or `excerpt`, capped at `max_defs` entries and 600 estimated tokens.
+    pub fn collect_related_definitions(
+        &self, message: &str, position: Option<&ScriptPosition>, excerpt: &str, max_defs: usize,
+    ) -> Vec<String> {
+        let Some(process) = &self.process else { return Vec::new() };
+        if max_defs == 0 {
+            return Vec::new();
+        }
+        let game = process.game();
+        let candidates = extract_candidate_identifiers(message, excerpt);
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let norm_rel = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
+        let enclosing = position.and_then(|pos| {
+            let target = self.read_game_source_file(&pos.filename)
+                .map(|(rel, _)| norm_rel(&rel))
+                .unwrap_or_else(|| norm_rel(&pos.filename));
+            game.program.labels.iter()
+                .filter(|label| {
+                    if label.position.line_no > pos.line_no {
+                        return false;
+                    }
+                    let file = norm_rel(label.position.filename());
+                    file == target
+                        || target.ends_with(&format!("/{file}"))
+                        || file.ends_with(&format!("/{target}"))
+                })
+                .max_by_key(|label| label.position.line_no)
+        });
+        let private_vars = enclosing.and_then(|label| label.cold.as_ref().map(|c| &c.private_vars));
+
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut used_tokens = 0usize;
+        let mut push_def = |entry: String| -> bool {
+            if out.len() >= max_defs || used_tokens >= 600 {
+                return false;
+            }
+            if !seen.insert(entry.clone()) {
+                return true;
+            }
+            let tokens = emuera_llm::estimate_tokens(&entry);
+            if used_tokens + tokens > 600 && !out.is_empty() {
+                return true;
+            }
+            used_tokens = used_tokens.saturating_add(tokens);
+            out.push(entry);
+            out.len() < max_defs && used_tokens < 600
+        };
+
+        for ident in &candidates {
+            let key = game.idents.norm_func(ident);
+            if let Some(id) = game.program.resolve_non_event(&key) {
+                let label = game.program.get_label(id);
+                let line_no = label.position.line_no.max(1) as usize;
+                let ret_tag = match label.method_return_type {
+                    Some(emuera_runtime::ValueType::Str) => " [#FUNCTIONS]",
+                    Some(emuera_runtime::ValueType::Int) => " [#FUNCTION]",
+                    None => "",
+                };
+                let entry = match self.read_game_source_file(label.position.filename()) {
+                    Some((rel, decoded)) => {
+                        let line_text = decoded.lines().nth(line_no - 1).map(str::trim).filter(|s| !s.is_empty());
+                        let header = line_text.map_or_else(
+                            || format!("@{}({} args)", label.name, label.params.len()),
+                            str::to_owned,
+                        );
+                        format!("func {}:{line_no} {}{ret_tag}", rel.replace('\\', "/"), truncate_chars(&header, 160))
+                    }
+                    None => format!("func @{}({} args){ret_tag}", label.name, label.params.len()),
+                };
+                if !push_def(entry) {
+                    break;
+                }
+            }
+            if let Some(pvars) = private_vars
+                && let Some(def) = pvars.values().find(|def| def.name.eq_ignore_ascii_case(ident))
+                && !push_def(format!("local {}", format_user_var_def(def)))
+            {
+                break;
+            }
+            if let Some(def) = game.var_data.user_def_defs.iter()
+                .chain(&game.var_data.user_def_chara_defs)
+                .find(|def| def.name.eq_ignore_ascii_case(ident))
+                && !push_def(format!("var {}", format_user_var_def(def)))
+            {
+                break;
+            }
+        }
+        out
     }
 
     /// Resolves a diagnostic filename and reads a source file inside the current game.
@@ -603,6 +700,99 @@ pub(super) fn truncate_chars(text: &str, max: usize) -> String {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_owned(),
     }
+}
+
+pub(super) fn extract_candidate_identifiers(message: &str, excerpt: &str) -> Vec<String> {
+    const SKIP: &[&str] = &[
+        "IF", "ENDIF", "SIF", "ELSE", "ELSEIF", "SELECTCASE", "CASE", "CASEELSE", "ENDSELECT",
+        "FOR", "NEXT", "REPEAT", "REND", "WHILE", "WEND", "RETURN", "RETURNF", "CALL", "GOTO",
+        "PRINT", "PRINTL", "PRINTW", "PRINTFORM", "PRINTFORML", "PRINTFORMW",
+        "LOCAL", "LOCALS", "RESULT", "RESULTS", "ARG", "ARGS", "COUNT",
+    ];
+    fn strip_leading_line_no(line: &str) -> &str {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i > 0 && i < bytes.len() && bytes[i] == b':' {
+            let rest = &line[i + 1..];
+            rest.strip_prefix(' ').unwrap_or(rest)
+        } else {
+            line
+        }
+    }
+    let strip_comments_and_strings = |line: &str| -> String {
+        let mut out = String::with_capacity(line.len());
+        let mut in_string = false;
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if in_string {
+                match c {
+                    '\\' => { chars.next(); }
+                    '"' => { in_string = false; out.push(' '); }
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                ';' => break,
+                '"' => { in_string = true; out.push(' '); }
+                _ => out.push(c),
+            }
+        }
+        out
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (text, strip_line_no) in [(message, false), (excerpt, true)] {
+        for raw_line in text.lines() {
+            let line = if strip_line_no { strip_leading_line_no(raw_line) } else { raw_line };
+            let cleaned = if strip_line_no {
+                strip_comments_and_strings(line)
+            } else {
+                line.to_owned()
+            };
+            let mut token = String::new();
+            let mut flush = |tok: &mut String| {
+                if tok.is_empty() {
+                    return;
+                }
+                let first = tok.chars().next().unwrap();
+                let valid_len = tok.chars().count() >= 2 || !first.is_ascii();
+                let upper = tok.to_ascii_uppercase();
+                if !first.is_ascii_digit() && valid_len && !SKIP.contains(&upper.as_str()) && seen.insert(upper) {
+                    out.push(tok.clone());
+                }
+                tok.clear();
+            };
+            for c in cleaned.chars() {
+                if c.is_alphanumeric() || c == '_' {
+                    token.push(c);
+                } else {
+                    flush(&mut token);
+                }
+            }
+            flush(&mut token);
+        }
+    }
+    out
+}
+
+pub(super) fn format_user_var_def(def: &emuera_data::UserDefinedVarDef) -> String {
+    let mut parts = vec![if def.is_str { "#DIMS" } else { "#DIM" }];
+    if def.chara_data { parts.push("CHARADATA"); }
+    if def.is_global { parts.push("GLOBAL"); }
+    if def.is_savedata { parts.push("SAVEDATA"); }
+    if def.is_const { parts.push("CONST"); }
+    if def.is_ref { parts.push("REF"); }
+    let mut out = format!("{} {}", parts.join(" "), def.name);
+    if def.lengths.len() > 1 || def.lengths.first().is_some_and(|&n| n > 1) {
+        let dims = def.lengths.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+        out.push_str(", ");
+        out.push_str(&dims);
+    }
+    out
 }
 
 impl AppSession {

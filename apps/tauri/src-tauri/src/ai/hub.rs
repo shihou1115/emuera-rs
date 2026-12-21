@@ -98,6 +98,7 @@ pub struct AiHub {
     pub(super) confirmations: Mutex<VecDeque<PendingConfirmation>>,
     pub(super) confirmation_hasher: RandomState,
     pub(crate) bookmarks: Mutex<()>,
+    pub(crate) glossary: Mutex<()>,
     /// MASTER の名前 (`mask_sensitive` で伏せる)。AI 機能のコマンドごとに更新する。
     pub(super) player_names: Mutex<Vec<String>>,
     pub(crate) subtitles: Mutex<SubtitleMemory>,

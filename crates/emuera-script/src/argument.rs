@@ -322,6 +322,16 @@ pub struct LlmMemAddArg {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LlmMemDeleteArg {
+    pub key: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LlmMemClearArg {
+    pub scope: Option<Expr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LlmMemSearchArg {
     pub query: Expr,
     pub top_k: Option<Expr>,
@@ -424,6 +434,8 @@ pub enum InstructionArg {
     LlmHistoryClear(Box<LlmHistoryClearArg>),
     LlmHistoryPop(Box<LlmHistoryPopArg>),
     LlmMemAdd(Box<LlmMemAddArg>),
+    LlmMemDelete(Box<LlmMemDeleteArg>),
+    LlmMemClear(Box<LlmMemClearArg>),
     LlmMemSearch(Box<LlmMemSearchArg>),
     LlmImage(Box<LlmImageArg>),
     DtColumnOptions(Box<DtColumnOptionsArg>),

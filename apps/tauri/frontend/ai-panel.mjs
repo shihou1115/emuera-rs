@@ -7,7 +7,7 @@ import {
   QUICK_FIX_FILTER_LABEL, createBadgeStore, createPatchControls, createSourceOpener, diagnosticKey,
   explanationPatchEdits, hasApplicableEdits, quickFixBadgeText, quickFixToPatchEdit, renderExplanation, renderQuickFixes,
 } from "./diag-explain.mjs";
-import { isLoopbackUrl, isUnsafeForAiAuto, nextRequestId, callWithRemoteConfirm } from "./ui.mjs";
+import { isLoopbackUrl, isUnsafeForAiAuto, LLM_TRANSLATE_LANGS, nextRequestId, callWithRemoteConfirm } from "./ui.mjs";
 
 function canSendAutoSubtitle(config) {
   if (config?.remote_policy === "allow_remote") return true;
@@ -132,10 +132,97 @@ export function createAiPanel({
   let subtitleToggleVersion = 0;
   let configGeneration = 0;
   let liveSubtitle = false;
+  let subtitleOverlayEnabled = true;
+  let subtitleOverlayText = "";
+  let translateLang = null;
+  let translateLangPinned = false;
   let lastTranslatedLine = 0;
   let lastSubtitleAttempt = null;
   let aiSnapshot = null;
   let bookmarkRead = 0;
+  let currentBookmarks = null;
+  let glossaryRead = 0;
+  let glossaryEntries = [];
+  const BOOKMARK_SOURCE_LABELS = { ai: "AI", manual: "手動", restore: "復元" };
+  const termLangSel = $("ai-term-lang");
+  const subtitleLangSel = $("ai-subtitle-lang");
+  const overlayEl = $("ai-subtitle-overlay");
+  const overlayTextEl = $("ai-subtitle-overlay-text");
+  const overlayToggle = $("ai-subtitle-overlay-toggle");
+  const overlayHideBtn = $("ai-subtitle-overlay-hide");
+  const sceneQuestionIn = $("ai-scene-question");
+  const sceneAskBtn = $("ai-scene-ask");
+  const glossarySourceIn = $("ai-glossary-source");
+  const glossaryTargetIn = $("ai-glossary-target");
+  const glossaryNoteIn = $("ai-glossary-note");
+  const glossaryAddBtn = $("ai-glossary-add");
+  const glossaryStatusEl = $("ai-glossary-status");
+  const glossaryListEl = $("ai-glossary-list");
+  const storyEditBox = $("ai-story-edit-box");
+  const storyEditor = $("ai-story-editor");
+  const storyEditBtn = $("ai-story-edit");
+  const storySaveBtn = $("ai-story-save");
+  const storyEditCancelBtn = $("ai-story-edit-cancel");
+  const storyStatusEl = $("ai-story-status");
+  const storyHistoryEl = $("ai-story-history");
+
+  function populateLangSelect(sel) {
+    if (!sel?.replaceChildren) return;
+    sel.replaceChildren(...LLM_TRANSLATE_LANGS.map(([code, label]) => {
+      const opt = doc.createElement("option");
+      opt.value = code;
+      opt.textContent = label;
+      return opt;
+    }));
+  }
+  populateLangSelect(termLangSel);
+  populateLangSelect(subtitleLangSel);
+
+  function syncLangSelects() {
+    const value = translateLang || "ja";
+    if (termLangSel) termLangSel.value = value;
+    if (subtitleLangSel) subtitleLangSel.value = value;
+  }
+  syncLangSelects();
+
+  function setTranslateLang(lang, fromUser = false) {
+    if (!LLM_TRANSLATE_LANGS.some(([code]) => code === lang)) return false;
+    const changed = translateLang !== lang;
+    translateLang = lang;
+    if (fromUser) translateLangPinned = true;
+    syncLangSelects();
+    if (fromUser && changed) {
+      lastTranslatedLine = 0;
+      lastSubtitleAttempt = null;
+      cancelAi("subtitle");
+      maybeTranslate();
+    }
+    return true;
+  }
+
+  function syncSubtitleOverlay() {
+    if (!overlayEl?.classList) return;
+    const show = liveSubtitle && subtitleOverlayEnabled
+      && drawer.classList.contains("hidden")
+      && Boolean(String(subtitleOverlayText ?? "").trim());
+    overlayEl.classList.toggle("hidden", !show);
+    if (overlayTextEl) overlayTextEl.textContent = subtitleOverlayText;
+  }
+
+  let configLoadPromise = null;
+  function ensureAiConfigLoaded() {
+    if (aiConfig != null || configLoadPromise) return;
+    configLoadPromise = Promise.resolve()
+      .then(() => invoke("get_llm_config", {}))
+      .then((cfg) => {
+        if (cfg && typeof cfg === "object") {
+          aiConfig = cfg;
+          if (!translateLangPinned && cfg.translate_lang) setTranslateLang(cfg.translate_lang, false);
+        }
+      })
+      .catch(() => {})
+      .finally(() => { configLoadPromise = null; });
+  }
   // 構造化エラー・警告・サーキットブレーカーの表示領域 (index.html を変えずにドロワー先頭へ追加する)。
   let circuitPaused = false;
   let offline = false;
@@ -287,23 +374,81 @@ export function createAiPanel({
     if (!request?.output || streamFeature !== request.feature || request.done) return;
     if (request.epoch != null && request.epoch !== epoch) return;
     request.epoch = epoch;
-    if (delta_content) request.output.textContent += delta_content;
+    if (delta_content) {
+      request.output.textContent += delta_content;
+      if (request === aiRequests.get("subtitle")) {
+        subtitleOverlayText = request.output.textContent;
+        syncSubtitleOverlay();
+      }
+    }
     request.done = done;
   }
 
   function openAiTab(tab = activeTab) {
     activeTab = tab;
     drawer.classList.remove("hidden");
+    ensureAiConfigLoaded();
     for (const button of tabButtons) {
       const key = button.dataset.aiTab;
       button.setAttribute("aria-pressed", String(tab === key));
       $("ai-" + key).hidden = tab !== key;
     }
     if (tab === "story") refreshBookmarks();
+    if (tab === "subtitle") refreshGlossary();
+    syncSubtitleOverlay();
     if (tab === "image") onOpenImageTab?.();
   }
 
+  function renderGlossary() {
+    if (!glossaryListEl?.replaceChildren) return;
+    if (!glossaryEntries.length) {
+      glossaryListEl.replaceChildren();
+      glossaryListEl.textContent = "翻訳辞書はまだありません。";
+      return;
+    }
+    glossaryListEl.replaceChildren(...glossaryEntries.map((entry, idx) => {
+      const li = doc.createElement("li");
+      const label = doc.createElement("span");
+      label.textContent = `${entry.source} => ${entry.target}${entry.note ? ` (${entry.note})` : ""}`;
+      const del = doc.createElement("button");
+      del.type = "button";
+      del.textContent = "削除";
+      del.addEventListener("click", () => guarded(() => saveGlossary(glossaryEntries.filter((_, i) => i !== idx))));
+      li.append(label, del);
+      return li;
+    }));
+  }
+
+  async function refreshGlossary() {
+    const read = ++glossaryRead;
+    try {
+      const res = await invoke("get_translation_glossary", {});
+      if (read !== glossaryRead) return;
+      glossaryEntries = Array.isArray(res?.entries) ? res.entries : [];
+      renderGlossary();
+    } catch { /* Glossary command may be absent in legacy test mocks. */ }
+  }
+
+  async function saveGlossary(nextEntries) {
+    try {
+      const saved = await invoke("save_translation_glossary", { entries: nextEntries });
+      glossaryEntries = Array.isArray(saved?.entries) ? saved.entries : nextEntries;
+      renderGlossary();
+      if (glossaryStatusEl) glossaryStatusEl.textContent = "翻訳辞書を保存しました";
+      lastTranslatedLine = 0;
+      lastSubtitleAttempt = null;
+      maybeTranslate();
+      return true;
+    } catch (e) {
+      const msg = String(e?.message ?? e);
+      if (glossaryStatusEl) glossaryStatusEl.textContent = msg;
+      toast(msg);
+      return false;
+    }
+  }
+
   function renderBookmarks(bookmarks) {
+    currentBookmarks = bookmarks;
     const summary = bookmarks?.rolling_summary ?? "";
     $("ai-story-summary").textContent = summary || "あらすじはまだありません。";
     $("ai-story-slots").replaceChildren(...Object.entries(bookmarks?.slots ?? {}).map(([key, slot]) => {
@@ -312,6 +457,34 @@ export function createAiPanel({
       item.textContent = (slot.slot_key ?? key) + " " + (slot.summary ?? "");
       return item;
     }));
+    if (storyHistoryEl?.replaceChildren) {
+      const history = Array.isArray(bookmarks?.history) ? bookmarks.history : [];
+      if (!history.length) {
+        storyHistoryEl.replaceChildren();
+        storyHistoryEl.textContent = "履歴はまだありません。";
+      } else {
+        storyHistoryEl.replaceChildren(...history.map((rev, index) => {
+          const item = doc.createElement("li");
+          const source = doc.createElement("span");
+          source.className = "ai-story-history-source";
+          source.textContent = BOOKMARK_SOURCE_LABELS[rev?.source] ?? "AI";
+          const preview = doc.createElement("span");
+          preview.className = "ai-story-history-text";
+          preview.textContent = String(rev?.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+          const restore = doc.createElement("button");
+          restore.type = "button";
+          restore.textContent = "この版を復元";
+          restore.addEventListener("click", () => guarded(async () => {
+            const restored = await invoke("restore_story_bookmark", { index });
+            ++bookmarkRead;
+            renderBookmarks(restored);
+            if (storyStatusEl) storyStatusEl.textContent = "履歴から復元しました";
+          }));
+          item.append(source, preview, restore);
+          return item;
+        }));
+      }
+    }
     const banner = $("ai-launcher-bookmark");
     banner.classList.toggle("hidden", !summary);
     banner.textContent = summary ? (bookmarks.game_title || "あらすじ") + "\n" + summary : "";
@@ -338,12 +511,17 @@ export function createAiPanel({
     lastSubtitleAttempt = version;
     runAi("subtitle", "translate_text", "translate", {
       since_line: lastTranslatedLine,
+      ...(translateLang ? { target_lang: translateLang } : {}),
     }, {
       output, automatic: true,
       onData: (data) => {
         lastTranslatedLine = data.total_lines ?? count;
         // 新しい行がすべて訳済み (画面の再描画など) なら、前の字幕をそのまま残す。
-        if (!data.unchanged) output.textContent = data.translated_text ?? "";
+        if (!data.unchanged) {
+          output.textContent = data.translated_text ?? "";
+          subtitleOverlayText = output.textContent;
+          syncSubtitleOverlay();
+        }
       },
     });
   }
@@ -360,7 +538,7 @@ export function createAiPanel({
     const goal = $("ai-choice-goal").value.trim();
     if (!goal) return;
     const output = $("ai-choice-results");
-    return runAi("choices", "filter_choices", undefined, { goal }, {
+    return runAi("choices", "filter_choices", undefined, { goal, ui_lang: currentLanguage() }, {
       output,
       onData: (data) => renderChoiceMatches(doc, output, data, input, focusInput),
     });
@@ -380,15 +558,24 @@ export function createAiPanel({
       $("ai-choice-results").replaceChildren();
       lastTranslatedLine = 0;
       lastSubtitleAttempt = null;
+      subtitleOverlayText = "";
+      syncSubtitleOverlay();
       selectedText = "";
       chipText = "";
       $("ai-explain").disabled = $("ai-translate").disabled = true;
+      if (sceneAskBtn) sceneAskBtn.disabled = !state.snapshot?.loaded;
       $("ai-story-update").disabled = !state.snapshot?.loaded;
+      if (storyEditBtn) storyEditBtn.disabled = !state.snapshot?.loaded;
+      if (storyEditBox?.classList) storyEditBox.classList.add("hidden");
+      if (storyStatusEl) storyStatusEl.textContent = "";
+      if (glossaryStatusEl) glossaryStatusEl.textContent = "";
       $("ai-term-source").textContent = "ゲーム画面で文字を選択してください。";
       $("ai-term-result").textContent = $("ai-subtitle-result").textContent = "";
       selectionChip.classList.add("hidden");
       renderBookmarks(null);
       refreshBookmarks();
+      glossaryEntries = [];
+      renderGlossary();
     }
     if (!canAutoSubtitle(state, aiConfig)) {
       cancelAi("subtitle");
@@ -405,15 +592,22 @@ export function createAiPanel({
     const button = $("ai-subtitle-toggle");
     button.textContent = "リアルタイム字幕 " + (liveSubtitle ? "ON" : "OFF");
     button.setAttribute("aria-pressed", String(liveSubtitle));
-    if (!liveSubtitle) { cancelAi("subtitle"); return; }
+    if (!liveSubtitle) {
+      subtitleOverlayText = "";
+      syncSubtitleOverlay();
+      cancelAi("subtitle");
+      return;
+    }
     openAiTab("subtitle");
     lastSubtitleAttempt = null;
     aiConfig = null;
     const config = await invoke("get_llm_config", {});
     if (version !== subtitleToggleVersion) return;
     aiConfig = config;
+    if (!translateLangPinned && config?.translate_lang) setTranslateLang(config.translate_lang, false);
     if (!aiConfig.enabled) toast("LLM 接続設定で AI を有効にしてください");
     else if (!canSendAutoSubtitle(aiConfig)) toast("字幕の外部送信には設定画面での許可が必要です");
+    syncSubtitleOverlay();
     maybeTranslate();
   }
 
@@ -438,14 +632,37 @@ export function createAiPanel({
     if (!selectedText) return;
     const output = $("ai-term-result");
     if (translate) {
-      runAi("term", "translate_text", "translate", { text_override: selectedText }, {
+      runAi("term", "translate_text", "translate", {
+        text_override: selectedText,
+        ...(translateLang ? { target_lang: translateLang } : {}),
+      }, {
         output, onData: (data) => { output.textContent = data.translated_text ?? ""; },
       });
     } else {
-      runAi("term", "explain_term", "explain_term", { selected_text: selectedText }, {
+      runAi("term", "explain_term", "explain_term", {
+        selected_text: selectedText,
+        ui_lang: currentLanguage(),
+      }, {
         output, onData: (data) => { output.textContent = data.text ?? ""; },
       });
     }
+  }
+
+  function askSceneQuestion() {
+    const state = getState();
+    if (!state.snapshot?.loaded) return;
+    const question = String(sceneQuestionIn?.value ?? "").trim();
+    if (!question) {
+      toast("質問を入力してください");
+      return;
+    }
+    const output = $("ai-term-result");
+    return runAi("term", "ask_scene_question", "ask_scene_question", {
+      question,
+      ui_lang: currentLanguage(),
+    }, {
+      output, onData: (data) => { output.textContent = data.text ?? ""; },
+    });
   }
 
   viewportBox.addEventListener("mouseup", updateSelectionChip);
@@ -466,12 +683,63 @@ export function createAiPanel({
     explainSelection();
   });
   for (const button of tabButtons) button.addEventListener("click", () => openAiTab(button.dataset.aiTab));
-  $("ai-close").addEventListener("click", () => drawer.classList.add("hidden"));
+  $("ai-close").addEventListener("click", () => { drawer.classList.add("hidden"); syncSubtitleOverlay(); });
   $("ai-cancel").addEventListener("click", () => { for (const channel of aiRequests.keys()) cancelAi(channel); });
   $("ai-explain").addEventListener("click", () => explainSelection());
   $("ai-translate").addEventListener("click", () => explainSelection(true));
+  termLangSel?.addEventListener?.("change", () => setTranslateLang(termLangSel.value, true));
+  subtitleLangSel?.addEventListener?.("change", () => setTranslateLang(subtitleLangSel.value, true));
+  sceneAskBtn?.addEventListener?.("click", () => askSceneQuestion());
+  sceneQuestionIn?.addEventListener?.("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) askSceneQuestion();
+  });
+  overlayToggle?.addEventListener?.("change", () => {
+    subtitleOverlayEnabled = !!overlayToggle.checked;
+    syncSubtitleOverlay();
+  });
+  overlayHideBtn?.addEventListener?.("click", () => {
+    subtitleOverlayEnabled = false;
+    if (overlayToggle) overlayToggle.checked = false;
+    syncSubtitleOverlay();
+  });
+  glossaryAddBtn?.addEventListener?.("click", () => guarded(async () => {
+    const source = String(glossarySourceIn?.value ?? "").trim();
+    const target = String(glossaryTargetIn?.value ?? "").trim();
+    const note = String(glossaryNoteIn?.value ?? "").trim();
+    if (!source || !target) {
+      if (glossaryStatusEl) glossaryStatusEl.textContent = "用語と訳語はどちらも入力してください";
+      return;
+    }
+    const ok = await saveGlossary([...glossaryEntries, { source, target, note }]);
+    if (ok) {
+      if (glossarySourceIn) glossarySourceIn.value = "";
+      if (glossaryTargetIn) glossaryTargetIn.value = "";
+      if (glossaryNoteIn) glossaryNoteIn.value = "";
+    }
+  }));
+  storyEditBtn?.addEventListener?.("click", () => {
+    if (storyEditor) storyEditor.value = currentBookmarks?.rolling_summary ?? "";
+    if (storyEditBox?.classList) storyEditBox.classList.remove("hidden");
+    if (storyStatusEl) storyStatusEl.textContent = "";
+  });
+  storyEditCancelBtn?.addEventListener?.("click", () => {
+    if (storyEditBox?.classList) storyEditBox.classList.add("hidden");
+  });
+  storySaveBtn?.addEventListener?.("click", () => guarded(async () => {
+    try {
+      const saved = await invoke("save_story_bookmark", { summary: String(storyEditor?.value ?? "") });
+      ++bookmarkRead;
+      if (storyEditBox?.classList) storyEditBox.classList.add("hidden");
+      renderBookmarks(saved);
+      if (storyStatusEl) storyStatusEl.textContent = "しおりを保存しました";
+    } catch (e) {
+      const msg = String(e?.message ?? e);
+      if (storyStatusEl) storyStatusEl.textContent = msg;
+      toast(msg);
+    }
+  }));
   $("ai-subtitle-toggle").addEventListener("click", () => guarded(toggleSubtitle));
-  $("ai-story-update").addEventListener("click", () => runAi("story", "update_story_bookmark", null, {}, {
+  $("ai-story-update").addEventListener("click", () => runAi("story", "update_story_bookmark", null, { ui_lang: currentLanguage() }, {
     onData: (data) => { ++bookmarkRead; renderBookmarks(data); },
   }));
 
@@ -660,10 +928,14 @@ export function createAiPanel({
       if (statusDir !== llmStatusDir) { llmStatusDir = statusDir; refreshLlmStatus(statusDir != null); }
     },
     refreshBookmarks,
+    refreshGlossary,
+    setTranslateLang,
+    syncSubtitleOverlay,
+    askSceneQuestion,
     toggleSubtitle,
     toggleDrawer() {
       if (drawer.classList.contains("hidden")) openAiTab();
-      else drawer.classList.add("hidden");
+      else { drawer.classList.add("hidden"); syncSubtitleOverlay(); }
     },
     /**
      * New LLM settings: forget the circuit breaker's failure streak (the old endpoint's failures say
@@ -675,6 +947,8 @@ export function createAiPanel({
       ++configGeneration;
       for (const channel of [...aiRequests.keys()]) cancelAi(channel);
       aiConfig = config;
+      translateLangPinned = false;
+      if (config?.translate_lang) setTranslateLang(config.translate_lang, false);
       lastSubtitleAttempt = null;
       circuitPaused = false;
       circuitFailures = 0;
@@ -708,6 +982,7 @@ export function createAiPanel({
     handleEscape() {
       if (drawer.contains(doc.activeElement)) {
         drawer.classList.add("hidden");
+        syncSubtitleOverlay();
         return true;
       }
       if (!selectionChip.classList.contains("hidden")) {
@@ -717,7 +992,7 @@ export function createAiPanel({
       return false;
     },
     containsTarget(target) {
-      return drawer.contains(target) || target === selectionChip;
+      return drawer.contains(target) || target === selectionChip || Boolean(overlayEl?.contains?.(target));
     },
     /** Circuit-breaker / offline state of background requests (for tests and the status bar). */
     llmPauseState() {

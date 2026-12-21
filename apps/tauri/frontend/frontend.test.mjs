@@ -1221,7 +1221,7 @@ test("debug AI previews validated watches and adds them without executing debug 
   } });
   doc.getElementById("dbg-ai-goal").value = "条件を調べたい";
   await buttonByText(modal.body, "AI 提案").click();
-  assert.deepEqual(calls.find(([cmd]) => cmd === "suggest_debug_watches")[1], { goal: "条件を調べたい" });
+  assert.deepEqual(calls.find(([cmd]) => cmd === "suggest_debug_watches")[1], { goal: "条件を調べたい", ui_lang: "ja" });
   assert.match(modal.body.textContent, /FLAG:0進行状況条件分岐0/);
   assert.match(modal.body.textContent, /無効: 未定義/);
   const buttons = modal.body.findAll((n) => n.tagName === "BUTTON" && n.textContent === "追加");
@@ -1258,7 +1258,7 @@ test("debug cause analysis and LLM traces render structured fields", async () =>
   await buttonByText(modal.body, "AI 原因分析").click();
   const [, args] = calls.find(([cmd]) => cmd === "analyze_debug_trace");
   assert.deepEqual({ ...args, request_id: undefined }, {
-    question: "なぜ止まった？", watch_exprs: ["FLAG:0"], allow_remote: false, request_id: undefined,
+    question: "なぜ止まった？", watch_exprs: ["FLAG:0"], ui_lang: "ja", allow_remote: false, request_id: undefined,
   });
   assert.ok(args.request_id);
   assert.match(modal.body.textContent, /調査結果条件分岐確信度: 0.8記録の根拠要確認/);
@@ -1281,7 +1281,7 @@ test("macro draft only writes the explicitly selected key", async () => {
   const macros = { groups: [], activeGroup: 0, getMacro: () => "", setMacro: (...args) => calls.push(args) };
   const { modal } = showMacroDialog({ doc, macros, invokeAi: async (cmd, args) => {
     assert.equal(cmd, "draft_key_macro");
-    assert.deepEqual(args, { goal: "二つの操作" });
+    assert.deepEqual(args, { goal: "二つの操作", ui_lang: "ja" });
     return { ok: true, data: { summary: "下書き", sequence: "1\\n2", explanation: "順に入力", cautions: ["順序を確認"] } };
   } });
   doc.getElementById("macro-ai-goal").value = "二つの操作";

@@ -303,6 +303,8 @@ pub enum FunctionCode {
     LLM_JSON,
     LLM_CANCEL,
     LLM_MEM_ADD,
+    LLM_MEM_DELETE,
+    LLM_MEM_CLEAR,
     LLM_MEM_SEARCH,
     LLM_HISTORY_ADD,
     LLM_HISTORY_CLEAR,

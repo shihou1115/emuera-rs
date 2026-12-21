@@ -476,6 +476,32 @@ table.watch th, table.watch td { border: 1px solid var(--line); padding: 4px 6px
 .llm-trace-summary:empty { display: none; }
 .llm-trace-metrics { display: inline-block; margin-inline-start: 6px; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .llm-trace-status, .warning-summary-status { color: var(--text-2); font-size: 12px; }
+
+/* v0.2.4 Phase 2: AI panel Q&A, language selectors, subtitle overlay, glossary, bookmark history. */
+.ai-term-actions, .ai-subtitle-controls, .ai-story-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block: 6px; }
+.ai-lang-select { min-width: 7em; }
+.ai-scene-qa { margin-block: 6px; }
+.ai-inline-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); margin-block: 4px; }
+.ai-subtitle-overlay {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px;
+  max-width: min(820px, calc(100% - 24px)); display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px 12px; background: rgba(12, 14, 18, 0.82); color: #f4f6fa;
+  border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 8px; pointer-events: none; z-index: 15;
+}
+.ai-subtitle-overlay.hidden { display: none; }
+.ai-subtitle-overlay-text { white-space: pre-wrap; max-height: 4.5em; overflow: hidden; font-size: 13px; line-height: 1.45; }
+.ai-subtitle-overlay > button { pointer-events: auto; flex: none; }
+.ai-glossary, .ai-story-history-section { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; }
+.ai-glossary > summary, .ai-story-history-section > summary { cursor: pointer; font-size: 12px; color: var(--text-2); }
+.ai-glossary-form { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.ai-glossary-list, .ai-story-history { list-style: none; padding: 0; margin: 6px 0 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.ai-glossary-list > li, .ai-story-history > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 6px; border: 1px solid var(--line); border-radius: var(--radius); }
+.ai-glossary-status, .ai-story-status { color: var(--text-2); font-size: 12px; margin: 4px 0; }
+.ai-glossary-status:empty, .ai-story-status:empty { display: none; }
+.ai-story-edit-box { margin-block: 6px; }
+.ai-story-editor { width: 100%; box-sizing: border-box; resize: vertical; }
+.ai-story-history-source { font-weight: 600; color: var(--accent); margin-inline-end: 4px; }
+.ai-story-history-text { flex: 1 1 12em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .llm-trace-cause { color: var(--error); overflow-wrap: anywhere; }
 .ai-details > li { padding: 4px 0; border-bottom: 1px solid var(--line); }
 .ai-details > li:last-child { border-bottom: 0; }

@@ -20,7 +20,7 @@ pub use console::{
     ButtonValue, ConsoleAlign, ConsoleStyleState, HeadlessConsole, InputRequest, InputResponse,
     InputType, OutputEvent, RuntimeConsole,
 };
-pub use emuera_script::{DefinedNameType, IdentifierDictionary};
+pub use emuera_script::{DefinedNameType, IdentifierDictionary, ValueType};
 pub use emuera_content::{CbgState, ContentStore};
 pub use emuera_console::{
     BackgroundImageLayer,

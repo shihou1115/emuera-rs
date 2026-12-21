@@ -314,6 +314,8 @@ pub fn lookup_instruction(name_upper: &str) -> Option<FunctionCode> {
         "LLM_CANCEL" => FunctionCode::LLM_CANCEL,
         "DT_COLUMN_OPTIONS" => FunctionCode::DT_COLUMN_OPTIONS,
         "LLM_MEM_ADD" => FunctionCode::LLM_MEM_ADD,
+        "LLM_MEM_DELETE" => FunctionCode::LLM_MEM_DELETE,
+        "LLM_MEM_CLEAR" => FunctionCode::LLM_MEM_CLEAR,
         "LLM_MEM_SEARCH" => FunctionCode::LLM_MEM_SEARCH,
         "LLM_HISTORY_ADD" => FunctionCode::LLM_HISTORY_ADD,
         "LLM_HISTORY_CLEAR" => FunctionCode::LLM_HISTORY_CLEAR,

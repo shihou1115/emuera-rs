@@ -3,7 +3,8 @@ use emuera_data::{ConstantData, GameBase, VariableData};
 use emuera_script::{
     ConsoleQuery, ErbLoadOptions, ErbLoader, ErbSourceFile, EvalContext, Expr, FunctionCode,
     HeaderFileLoader, HeaderLoadResult, HeadlessConsoleQuery, IdentifierDictionary, InstructionArg,
-    LlmHistoryAddArg, LlmHistoryClearArg, LlmHistoryPopArg, LlmMemAddArg, LlmMemSearchArg,
+    LlmHistoryAddArg, LlmHistoryClearArg, LlmHistoryPopArg, LlmMemAddArg, LlmMemClearArg,
+    LlmMemDeleteArg, LlmMemSearchArg,
     LlmRequestArg, ParseContext, ParsedLine, Program, UserCallExpr, Value, ValueType, VarsRef,
     build_instruction_arg, eval_expr, parse_expression_str, parse_line,
 };
@@ -257,13 +258,34 @@ fn header_directives_validate_order_and_entries() {
     assert!(fixture.idents.check_user_label_name("LLM_HISTORY_POP", false).0.is_some());
     assert!(fixture.idents.check_user_label_name("LLM_IMAGE", false).0.is_some());
     assert!(fixture.idents.check_user_label_name("LLM_IMAGE_READY", false).0.is_some());
+    assert!(fixture.idents.check_user_label_name("LLM_MEM_DELETE", false).0.is_some());
+    assert!(fixture.idents.check_user_label_name("LLM_MEM_CLEAR", false).0.is_some());
+}
+
+#[test]
+fn disabled_mem_delete_and_clear_remain_normal_identifiers() {
+    let (mut fixture, result) = Fixture::load("#DIM LLM_MEM_DELETE\n#DIMS LLM_MEM_CLEAR\n");
+    assert!(!result.had_error);
+    let mut console = HeadlessConsoleQuery::default();
+    let mut ctx = fixture.eval_context(&mut console);
+    assert!(build_instruction_arg(FunctionCode::LLM_MEM_DELETE, r#""k""#, &mut ctx, false).is_err());
+    assert!(build_instruction_arg(FunctionCode::LLM_MEM_CLEAR, r#""scope""#, &mut ctx, false).is_err());
+    assert!(matches!(
+        fixture.parse_line(r#"LLM_MEM_DELETE "k""#),
+        ParsedLine::Instruction { code: FunctionCode::Set, .. }
+    ));
+    assert!(matches!(
+        fixture.parse_line(r#"LLM_MEM_CLEAR "scope""#),
+        ParsedLine::Instruction { code: FunctionCode::Set, .. }
+    ));
+    fixture.assert_no_warnings();
 }
 
 #[test]
 fn enabled_instructions_build_typed_arguments() {
     use FunctionCode::{
         LLM_CANCEL, LLM_CHAT, LLM_HISTORY_ADD, LLM_HISTORY_CLEAR, LLM_HISTORY_POP, LLM_IMAGE,
-        LLM_JSON, LLM_MEM_ADD, LLM_MEM_SEARCH, LLM_STREAM,
+        LLM_JSON, LLM_MEM_ADD, LLM_MEM_CLEAR, LLM_MEM_DELETE, LLM_MEM_SEARCH, LLM_STREAM,
     };
 
     let (mut fixture, result) = Fixture::load("#LLM_ENABLE\n");
@@ -275,6 +297,9 @@ LLM_STREAM "配信", "設定", 50, "profile", "npc"
 LLM_JSON "質問", "schema", , 64, GET_PROFILE()
 LLM_CANCEL ; 中止
 LLM_MEM_ADD "key", "記憶", 3
+LLM_MEM_DELETE "key"
+LLM_MEM_CLEAR "scope"
+LLM_MEM_CLEAR
 LLM_MEM_SEARCH "探す", 5, "scope"
 LLM_HISTORY_ADD "npc", "assistant", "こんにちは"
 LLM_HISTORY_POP "npc", 2
@@ -303,6 +328,9 @@ RETURNF "json"
             LLM_JSON,
             LLM_CANCEL,
             LLM_MEM_ADD,
+            LLM_MEM_DELETE,
+            LLM_MEM_CLEAR,
+            LLM_MEM_CLEAR,
             LLM_MEM_SEARCH,
             LLM_HISTORY_ADD,
             LLM_HISTORY_POP,
@@ -351,6 +379,13 @@ RETURNF "json"
             text: string("記憶"),
             importance: Some(Expr::Int(3)),
         })),
+        InstructionArg::LlmMemDelete(Box::new(LlmMemDeleteArg {
+            key: string("key"),
+        })),
+        InstructionArg::LlmMemClear(Box::new(LlmMemClearArg {
+            scope: Some(string("scope")),
+        })),
+        InstructionArg::LlmMemClear(Box::new(LlmMemClearArg { scope: None })),
         InstructionArg::LlmMemSearch(Box::new(LlmMemSearchArg {
             query: string("探す"),
             top_k: Some(Expr::Int(5)),
@@ -401,6 +436,11 @@ RETURNF "json"
         (LLM_CANCEL, "1"),
         (LLM_MEM_ADD, r#""key""#),
         (LLM_MEM_ADD, r#""key", "text", "importance""#),
+        (LLM_MEM_DELETE, ""),
+        (LLM_MEM_DELETE, "1"),
+        (LLM_MEM_DELETE, r#""a", "b""#),
+        (LLM_MEM_CLEAR, "1"),
+        (LLM_MEM_CLEAR, r#""a", "b""#),
         (LLM_MEM_SEARCH, r#""query", "top_k""#),
         (LLM_MEM_SEARCH, r#""query", 1, 2"#),
         (LLM_HISTORY_POP, ""),
