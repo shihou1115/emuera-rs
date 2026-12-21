@@ -8,7 +8,9 @@ import {
   MAX_RELATED, createPatchControls, explanationPatchEdits, hasApplicableEdits, makeFileLink, parsePosition,
   quickFixBadgeText, renderExplanation,
 } from "./diag-explain.mjs";
-import { filterTraces, redactSecrets, renderWarningBadges, tracesToText, uiMessageText } from "./dialogs-llm.mjs";
+import {
+  filterTraces, formatTraceMetrics, redactSecrets, renderWarningBadges, summarizeTraces, tracesToText, uiMessageText,
+} from "./dialogs-llm.mjs";
 
 const TRACE_FILTERS = [["all", "すべて"], ["error", "エラーのみ"], ["warning", "警告のみ"]];
 const LEVEL_NAMES = { Error: "エラー", Warn: "警告", Info: "情報", Fatal: "致命的" };
@@ -192,6 +194,7 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard
       el(doc, "ul", {}, ...(data.suggested_watches ?? []).map((w) => watchItem(w, "ウォッチに追加")))),
   });
   const llmRows = el(doc, "ul", { class: "ai-details", role: "status" });
+  const llmSummary = el(doc, "p", { class: "llm-trace-summary", role: "status" });
   const llmStatus = el(doc, "p", { class: "llm-trace-status", role: "status" });
   let traceRead = 0;
   let traceEntries = [];
@@ -200,12 +203,23 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard
     ...TRACE_FILTERS.map(([value, label]) => el(doc, "option", { value, text: label })));
   const drawTraces = () => {
     const entries = filterTraces(traceEntries, traceFilter);
+    const s = summarizeTraces(entries);
+    if (!entries.length) llmSummary.textContent = "";
+    else if (s.hasTokens && s.avgTokensPerSec != null) {
+      llmSummary.textContent = `${s.count} 件 / 合計 入力 ${s.totalPromptTokens}・出力 ${s.totalCompletionTokens} tok / 平均 ${s.avgTokensPerSec.toFixed(1)} tok/s`;
+    } else if (s.hasTokens) {
+      llmSummary.textContent = `${s.count} 件 / 合計 入力 ${s.totalPromptTokens}・出力 ${s.totalCompletionTokens} tok`;
+    } else {
+      llmSummary.textContent = `${s.count} 件 / 平均 ${Math.round(s.avgElapsedMs ?? 0)} ms`;
+    }
     llmRows.replaceChildren(...entries.map((t) => {
       const badges = el(doc, "div", { class: "llm-warning-badges" });
       renderWarningBadges(doc, badges, t.warnings);
+      const metrics = formatTraceMetrics(t);
       return el(doc, "li", { class: t.error ? "llm-trace llm-trace-error" : "llm-trace" },
         el(doc, "strong", { text: [t.feature, t.profile, t.model, `${t.elapsed_ms} ms`].join(" / ") }),
         el(doc, "span", { class: "ai-origin", text: t.is_remote ? "リモート" : "ローカル" }),
+        metrics ? el(doc, "span", { class: "llm-trace-metrics", text: metrics }) : null,
         t.fallback_reason && el(doc, "p", { text: t.fallback_reason }),
         t.error && el(doc, "p", { text: t.error }),
         t.error_detail && el(doc, "p", { class: "llm-trace-cause",
@@ -325,7 +339,7 @@ export function showDebugDialog({ doc, invoke, invokeAi, onError, writeClipboard
       el(doc, "div", { class: "row" }, filterSel,
         el(doc, "button", { type: "button", text: "トレースをコピー", onclick: copyTraces }),
         el(doc, "button", { type: "button", text: "更新", onclick: readTraces })),
-      llmStatus, llmRows), onShow: readTraces },
+      llmStatus, llmSummary, llmRows), onShow: readTraces },
     { title: "警告サマリー", content: el(doc, "div", {},
       el(doc, "button", { type: "button", text: "再集計", onclick: readSummary }), summaryStatus, summaryRows),
       onShow: readSummary },

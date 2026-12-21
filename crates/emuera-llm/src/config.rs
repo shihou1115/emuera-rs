@@ -1,6 +1,6 @@
 //! Persistent configuration for OpenAI-compatible LLM endpoints.
 
-use std::{collections::BTreeMap, fmt, fs, io::{self, Write}, path::Path, sync::atomic::{AtomicU64, Ordering}};
+use std::{collections::{BTreeMap, HashSet}, fmt, fs, io::{self, Write}, path::Path, sync::atomic::{AtomicU64, Ordering}};
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::client::LlmError;
 
 pub const LLM_CONFIG_FILE_NAME: &str = "llm_config.json";
+pub const MAX_SAVED_PRESETS: usize = 32;
+pub const MAX_SAVED_PRESET_NAME_CHARS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -64,6 +66,94 @@ impl fmt::Debug for LlmProfileOverride {
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct LlmSavedPreset {
+    pub name: String,
+    #[serde(default = "default_base_url")]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default = "default_reasoning_effort")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default = "default_temperature")]
+    pub temperature: Option<f32>,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: Option<u32>,
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default)]
+    pub system_prompt: String,
+    #[serde(default)]
+    pub remote_policy: RemotePolicy,
+    #[serde(default)]
+    pub profiles: BTreeMap<String, LlmProfileOverride>,
+}
+
+impl fmt::Debug for LlmSavedPreset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LlmSavedPreset")
+            .field("name", &self.name)
+            .field("base_url", &self.base_url)
+            .field("api_key", &if self.api_key.is_empty() { "" } else { "<redacted>" })
+            .field("model", &self.model)
+            .field("reasoning_effort", &self.reasoning_effort)
+            .field("temperature", &self.temperature)
+            .field("max_tokens", &self.max_tokens)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("system_prompt", &self.system_prompt)
+            .field("remote_policy", &self.remote_policy)
+            .field("profiles", &self.profiles)
+            .finish()
+    }
+}
+
+impl LlmSavedPreset {
+    pub fn from_config(name: impl Into<String>, config: &LlmConfig) -> Self {
+        Self {
+            name: name.into(),
+            base_url: config.base_url.clone(),
+            api_key: config.api_key.clone(),
+            model: config.model.clone(),
+            reasoning_effort: config.reasoning_effort,
+            temperature: config.temperature,
+            max_tokens: config.max_tokens,
+            timeout_secs: config.timeout_secs,
+            system_prompt: config.system_prompt.clone(),
+            remote_policy: config.remote_policy,
+            profiles: config.profiles.clone(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), LlmError> {
+        let trimmed = self.name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > MAX_SAVED_PRESET_NAME_CHARS {
+            return Err(LlmError::InvalidConfig(
+                "プリセット名は 1〜64 文字で指定してください".into(),
+            ));
+        }
+        let tmp = LlmConfig {
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+            model: self.model.clone(),
+            reasoning_effort: self.reasoning_effort,
+            temperature: self.temperature,
+            max_tokens: self.max_tokens,
+            timeout_secs: self.timeout_secs,
+            system_prompt: self.system_prompt.clone(),
+            remote_policy: self.remote_policy,
+            profiles: self.profiles.clone(),
+            ..LlmConfig::default()
+        };
+        tmp.validate_endpoint()?;
+        for name in tmp.profiles.keys() {
+            tmp.resolve_profile(Some(name)).validate_endpoint()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct LlmConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -98,6 +188,8 @@ pub struct LlmConfig {
     pub warmup_on_load: bool,
     #[serde(default)]
     pub comfyui: crate::comfyui::ComfyUiConfig,
+    #[serde(default)]
+    pub saved_presets: Vec<LlmSavedPreset>,
 }
 
 fn default_mask_sensitive() -> bool { true }
@@ -148,6 +240,7 @@ impl Default for LlmConfig {
             translate_lang: default_translate_lang(),
             warmup_on_load: false,
             comfyui: crate::comfyui::ComfyUiConfig::default(),
+            saved_presets: Vec::new(),
         }
     }
 }
@@ -162,6 +255,7 @@ impl fmt::Debug for LlmConfig {
             .field("translate_lang", &self.translate_lang)
             .field("warmup_on_load", &self.warmup_on_load)
             .field("comfyui", &self.comfyui)
+            .field("saved_presets", &self.saved_presets)
             .field("base_url", &self.base_url)
             .field("api_key", &if self.api_key.is_empty() { "" } else { "<redacted>" })
             .field("model", &self.model)
@@ -253,7 +347,45 @@ impl LlmConfig {
             self.resolve_profile(Some(name)).validate_endpoint()?;
         }
         self.comfyui.validate()?;
+        if self.saved_presets.len() > MAX_SAVED_PRESETS {
+            return Err(LlmError::InvalidConfig(
+                "保存済みプリセットは最大 32 件までです".into(),
+            ));
+        }
+        let mut seen = HashSet::new();
+        for preset in &self.saved_presets {
+            preset.validate()?;
+            let trimmed = preset.name.trim();
+            if !seen.insert(trimmed.to_lowercase()) {
+                return Err(LlmError::InvalidConfig(format!(
+                    "同じ名前のプリセットが既に存在します: {trimmed}"
+                )));
+            }
+        }
         Ok(())
+    }
+
+    /// Copies only the 10 LLM connection fields from the named saved preset, preserving
+    /// `comfyui`, `saved_presets`, `enabled`, `mask_sensitive`, `translate_lang`, and `warmup_on_load`.
+    pub fn apply_saved_preset(&mut self, name: &str) -> bool {
+        let target = name.trim().to_lowercase();
+        if target.is_empty() {
+            return false;
+        }
+        let Some(preset) = self.saved_presets.iter().find(|p| p.name.trim().to_lowercase() == target) else {
+            return false;
+        };
+        self.base_url = preset.base_url.clone();
+        self.api_key = preset.api_key.clone();
+        self.model = preset.model.clone();
+        self.reasoning_effort = preset.reasoning_effort;
+        self.temperature = preset.temperature;
+        self.max_tokens = preset.max_tokens;
+        self.timeout_secs = preset.timeout_secs;
+        self.system_prompt = preset.system_prompt.clone();
+        self.remote_policy = preset.remote_policy;
+        self.profiles = preset.profiles.clone();
+        true
     }
 
     /// The override for `name`, accepting the aliases in [`PROFILE_ALIASES`].
@@ -504,5 +636,122 @@ mod tests {
         for bad in ["http://u:p@host/v1", "http://@host/v1", "http://host/v1?key=x", "http://host/v1#x"] {
             assert!(normalize_http_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn saved_presets_default_empty_apply_without_touching_comfyui_and_redact_debug() {
+        let legacy: LlmConfig = serde_json::from_str(r#"{"enabled": true}"#).unwrap();
+        assert!(legacy.saved_presets.is_empty());
+
+        let mut profiles = BTreeMap::new();
+        profiles.insert("translate".into(), LlmProfileOverride {
+            base_url: Some("https://other.example/v1".into()),
+            api_key: Some("sk-profile-secret-999".into()),
+            model: Some("translator".into()),
+            ..LlmProfileOverride::default()
+        });
+        let source = LlmConfig {
+            base_url: "https://api.openai.com/v1".into(),
+            api_key: "sk-preset-secret-123".into(),
+            model: "gpt-test".into(),
+            reasoning_effort: Some(ReasoningEffort::High),
+            temperature: Some(0.3),
+            max_tokens: Some(1024),
+            timeout_secs: 90,
+            system_prompt: "preset system".into(),
+            remote_policy: RemotePolicy::ConfirmRemote,
+            profiles,
+            ..LlmConfig::default()
+        };
+        let preset = LlmSavedPreset::from_config("クラウド", &source);
+        let mut cfg = LlmConfig {
+            enabled: true,
+            mask_sensitive: false,
+            translate_lang: "en".into(),
+            warmup_on_load: true,
+            saved_presets: vec![preset],
+            ..LlmConfig::default()
+        };
+        cfg.comfyui.enabled = true;
+        cfg.comfyui.checkpoint = "my_model.safetensors".into();
+        let saved_comfy = cfg.comfyui.clone();
+        cfg.validate().unwrap();
+
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("sk-preset-secret-123"));
+        assert!(!dbg.contains("sk-profile-secret-999"));
+        assert!(dbg.contains("<redacted>"));
+
+        assert!(cfg.apply_saved_preset("  クラウド  "));
+        assert_eq!(cfg.base_url, "https://api.openai.com/v1");
+        assert_eq!(cfg.api_key, "sk-preset-secret-123");
+        assert_eq!(cfg.model, "gpt-test");
+        assert_eq!(cfg.reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(cfg.temperature, Some(0.3));
+        assert_eq!(cfg.max_tokens, Some(1024));
+        assert_eq!(cfg.timeout_secs, 90);
+        assert_eq!(cfg.system_prompt, "preset system");
+        assert_eq!(cfg.remote_policy, RemotePolicy::ConfirmRemote);
+        assert_eq!(cfg.profiles, source.profiles);
+        assert_eq!(cfg.comfyui, saved_comfy);
+        assert!(cfg.enabled);
+        assert!(!cfg.mask_sensitive);
+        assert_eq!(cfg.translate_lang, "en");
+        assert!(cfg.warmup_on_load);
+        assert_eq!(cfg.saved_presets.len(), 1);
+        assert!(!cfg.apply_saved_preset("missing"));
+        assert!(!cfg.apply_saved_preset("   "));
+    }
+
+    #[test]
+    fn saved_presets_validation_enforces_name_count_uniqueness_and_endpoints() {
+        let base = LlmConfig::default();
+
+        // Blank name
+        let mut cfg = LlmConfig { saved_presets: vec![LlmSavedPreset::from_config("   ", &base)], ..LlmConfig::default() };
+        assert!(cfg.validate().unwrap_err().to_string().contains("1〜64 文字"));
+
+        // 64 multi-byte Japanese characters accepted; 65 rejected
+        let name_64 = "あ".repeat(64);
+        cfg.saved_presets = vec![LlmSavedPreset::from_config(&name_64, &base)];
+        assert!(cfg.validate().is_ok());
+        let name_65 = "あ".repeat(65);
+        cfg.saved_presets = vec![LlmSavedPreset::from_config(&name_65, &base)];
+        assert!(cfg.validate().is_err());
+
+        // Duplicate name (case- and whitespace-insensitive)
+        cfg.saved_presets = vec![
+            LlmSavedPreset::from_config("Local", &base),
+            LlmSavedPreset::from_config("  local  ", &base),
+        ];
+        let dup_err = cfg.validate().unwrap_err().to_string();
+        assert!(dup_err.contains("同じ名前のプリセットが既に存在します"), "{dup_err}");
+
+        // Over MAX_SAVED_PRESETS (33)
+        cfg.saved_presets = (0..=MAX_SAVED_PRESETS)
+            .map(|i| LlmSavedPreset::from_config(format!("p{i}"), &base))
+            .collect();
+        let count_err = cfg.validate().unwrap_err().to_string();
+        assert!(count_err.contains("最大 32 件まで"), "{count_err}");
+
+        // Invalid preset endpoint URL and timeout
+        let mut bad_url = LlmSavedPreset::from_config("bad-url", &base);
+        bad_url.base_url = "ftp://localhost/v1".into();
+        cfg.saved_presets = vec![bad_url];
+        assert!(cfg.validate().is_err());
+
+        let mut bad_timeout = LlmSavedPreset::from_config("bad-timeout", &base);
+        bad_timeout.timeout_secs = 0;
+        cfg.saved_presets = vec![bad_timeout];
+        assert!(cfg.validate().is_err());
+
+        // Invalid profile override endpoint URL inside saved preset
+        let mut bad_profile = LlmSavedPreset::from_config("bad-profile", &base);
+        bad_profile.profiles.insert("translate".into(), LlmProfileOverride {
+            base_url: Some("http://u:p@example.com/v1".into()),
+            ..LlmProfileOverride::default()
+        });
+        cfg.saved_presets = vec![bad_profile];
+        assert!(cfg.validate().is_err());
     }
 }

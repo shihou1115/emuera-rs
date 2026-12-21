@@ -228,6 +228,7 @@ pub(super) struct Inference<T> {
     pub(super) validated: String,
     pub(super) fallback_reason: Option<String>,
     pub(super) warnings: Vec<LlmWarning>,
+    pub(super) usage: Option<emuera_llm::ChatUsage>,
 }
 
 /// A failed inference together with the warnings raised before it failed (for example a

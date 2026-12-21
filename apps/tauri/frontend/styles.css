@@ -467,7 +467,14 @@ table.watch th, table.watch td { border: 1px solid var(--line); padding: 4px 6px
 .comfy-error-area > .llm-error-banner { margin: 0; }
 
 /* Debug window: LLM trace viewer and warning summary. */
+.llm-saved-presets { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); }
+.llm-saved-preset-status { color: var(--text-2); font-size: 12px; }
+.llm-saved-preset-status:empty { display: none; }
+.llm-profile-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .llm-trace-filter { min-width: 9em; }
+.llm-trace-summary { color: var(--text-2); font-size: 12px; margin: 4px 0; }
+.llm-trace-summary:empty { display: none; }
+.llm-trace-metrics { display: inline-block; margin-inline-start: 6px; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .llm-trace-status, .warning-summary-status { color: var(--text-2); font-size: 12px; }
 .llm-trace-cause { color: var(--error); overflow-wrap: anywhere; }
 .ai-details > li { padding: 4px 0; border-bottom: 1px solid var(--line); }

@@ -34,13 +34,13 @@
 よく利用されるローカル／クラウド互換エンドポイントを 1 クリックで設定できるようにし、用途別プロファイルごとに別サーバーを向けた際の疎通確認を完結させる。
 
 - **受け入れ条件**:
-  - [ ] `LLM_PRESETS` に以下を追加する：
+  - [x] `LLM_PRESETS` に以下を追加する：
     - `Ollama`（`http://localhost:11434/v1`）
     - `llama.cpp / Strata`（`http://127.0.0.1:8080/v1`）
     - `OpenRouter`（`https://openrouter.ai/api/v1`）
     - `Gemini (OpenAI 互換)`（`https://generativelanguage.googleapis.com/v1beta/openai`）
-  - [ ] `list_llm_models` / `test_llm_connection` に `profile: Option<String>` を追加し、用途別プロファイル欄から解決済み設定（オリジン隔離・保存済みと下書きの厳格側 `remote_policy` 適用）で個別のモデル取得・接続テストを実行できる
-  - [ ] 5 言語 i18n と単体・統合テストを更新し、全件通過する
+  - [x] `list_llm_models` / `test_llm_connection` に `profile: Option<String>` を追加し、用途別プロファイル欄から解決済み設定（オリジン隔離・保存済みと下書きの厳格側 `remote_policy` 適用）で個別のモデル取得・接続テストを実行できる
+  - [x] 5 言語 i18n と単体・統合テストを更新し、全件通過する
 - **確認コマンド**:
   - `cargo test --locked -p emuera-tauri --test ipc_integration`
   - `Push-Location apps/tauri/frontend; node --test frontend.test.mjs i18n.test.mjs; Pop-Location`
@@ -57,11 +57,11 @@
 「ローカル軽量」「ローカル高品質」「クラウド併用」などの設定セットを切り替え可能にし、VRAM 溢れ等による推論速度低下をトレース画面で即座に検知できるようにする。
 
 - **受け入れ条件**:
-  - [ ] `LlmConfig` に `#[serde(default)] pub saved_presets: Vec<LlmSavedPreset>` を追加し、名前付き LLM 接続構成＋`profiles` の保存・適用・削除ができる（ComfyUI 設定は独立維持、`api_key` は `Debug`/エラー/ログで `<redacted>`）
-  - [ ] `LlmTraceEntry` に `prompt_tokens`・`completion_tokens`・`tokens_per_sec`（すべて `Option`＋`#[serde(default)]`）を追加する
-  - [ ] `chat_once` の `ChatUsage` を記録し、`chat_stream` でも SSE 最終チャンクの `usage` を安全に取り込む（`usage` を返さないサーバーでもエラーにならない）
-  - [ ] デバッグウィンドウの LLM トレースタブへトークン数・`tok/s`・直近集計サマリーを表示する
-  - [ ] 旧形式の `llm_config.json` 読み込み互換テスト・SSE `usage` パーステスト・API キー伏せ字テストを通過する
+  - [x] `LlmConfig` に `#[serde(default)] pub saved_presets: Vec<LlmSavedPreset>` を追加し、名前付き LLM 接続構成＋`profiles` の保存・適用・削除ができる（ComfyUI 設定は独立維持、`api_key` は `Debug`/エラー/ログで `<redacted>`）
+  - [x] `LlmTraceEntry` に `prompt_tokens`・`completion_tokens`・`tokens_per_sec`（すべて `Option`＋`#[serde(default)]`）を追加する
+  - [x] `chat_once` の `ChatUsage` を記録し、`chat_stream` でも SSE 最終チャンクの `usage` を安全に取り込む（`usage` を返さないサーバーでもエラーにならない）
+  - [x] デバッグウィンドウの LLM トレースタブへトークン数・`tok/s`・直近集計サマリーを表示する
+  - [x] 旧形式の `llm_config.json` 読み込み互換テスト・SSE `usage` パーステスト・API キー伏せ字テストを通過する
 - **確認コマンド**:
   - `cargo test --locked -p emuera-llm`
   - `cargo test --locked -p emuera-tauri`
@@ -76,10 +76,10 @@
 - **規模**: M
 
 ### Checkpoint 1（Phase 1 完了基準）
-- [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings` 警告ゼロ
-- [ ] `cargo test --locked --workspace`（デバッグ）失敗ゼロ
-- [ ] `node --test`（`apps/tauri/frontend`、`i18n.test.mjs` 含む）全件通過
-- [ ] `python -B -m unittest discover -s scripts -p "test_*.py"` 通過
+- [x] `cargo clippy --locked --workspace --all-targets -- -D warnings` 警告ゼロ
+- [x] `cargo test --locked --workspace`（デバッグ）失敗ゼロ
+- [x] `node --test`（`apps/tauri/frontend`、`i18n.test.mjs` 含む）全件通過
+- [x] `python -B -m unittest discover -s scripts -p "test_*.py"` 通過
 
 ---
 

@@ -8,7 +8,19 @@ import {
 
 export const LLM_PRESETS = [
   { id: "lmstudio", label: "LM Studio", base_url: "http://localhost:1234/v1", api_key: "", reasoning_effort: "none" },
+  { id: "ollama", label: "Ollama", base_url: "http://localhost:11434/v1", api_key: "", reasoning_effort: null },
+  { id: "llamacpp", label: "llama.cpp / Strata", base_url: "http://127.0.0.1:8080/v1", api_key: "", reasoning_effort: "none" },
   { id: "openai", label: "OpenAI", base_url: "https://api.openai.com/v1", api_key: null, reasoning_effort: null },
+  { id: "openrouter", label: "OpenRouter", base_url: "https://openrouter.ai/api/v1", api_key: null, reasoning_effort: null },
+  { id: "gemini", label: "Gemini (OpenAI 互換)", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", api_key: null, reasoning_effort: null },
+];
+
+const MAX_SAVED_PRESETS = 32;
+const MAX_SAVED_PRESET_NAME_CHARS = 64;
+const SAVED_PRESET_FIELDS = [
+  "base_url", "api_key", "model", "reasoning_effort",
+  "temperature", "max_tokens", "timeout_secs", "system_prompt",
+  "remote_policy",
 ];
 
 const PROFILE_FIELDS = ["base_url", "api_key", "model", "reasoning_effort",
@@ -125,9 +137,11 @@ export function createLlmModel(invoke, confirmRemote) {
   let draft = null;
   const model = {
     models: [],
+    profileModels: {},
     comfyCheckpoints: [],
     comfyCatalog: null,
     lastTest: null,
+    lastProfileTest: null,
     lastComfyTest: null,
     busy: false,
     get config() { return draft; },
@@ -140,6 +154,7 @@ export function createLlmModel(invoke, confirmRemote) {
       original = JSON.parse(JSON.stringify(cfg));
       draft = JSON.parse(JSON.stringify(cfg));
       model.lastTest = null;
+      model.lastProfileTest = null;
       model.lastComfyTest = null;
       return model;
     },
@@ -190,35 +205,96 @@ export function createLlmModel(invoke, confirmRemote) {
       draft.reasoning_effort = preset.reasoning_effort;
       return true;
     },
+    savedPresets() {
+      return Array.isArray(draft?.saved_presets) ? draft.saved_presets : [];
+    },
+    saveNamedPreset(name) {
+      if (!draft) return { ok: false, error: "LLM設定が読み込まれていません" };
+      const trimmed = String(name ?? "").trim();
+      if (!trimmed || Array.from(trimmed).length > MAX_SAVED_PRESET_NAME_CHARS) {
+        return { ok: false, error: "プリセット名を入力してください（1〜64 文字）" };
+      }
+      const entry = { name: trimmed };
+      for (const field of SAVED_PRESET_FIELDS) {
+        if (draft[field] !== undefined) entry[field] = draft[field];
+      }
+      entry.profiles = structuredClone(draft.profiles ?? {});
+      const list = model.savedPresets();
+      const target = trimmed.toLowerCase();
+      const index = list.findIndex((p) => String(p?.name ?? "").trim().toLowerCase() === target);
+      if (index === -1 && list.length >= MAX_SAVED_PRESETS) {
+        return { ok: false, error: "保存済みプリセットは最大 32 件までです" };
+      }
+      const next = list.slice();
+      if (index >= 0) next[index] = entry;
+      else next.push(entry);
+      draft.saved_presets = next;
+      return { ok: true, name: trimmed };
+    },
+    applySavedPreset(name) {
+      if (!draft) return false;
+      const target = String(name ?? "").trim().toLowerCase();
+      if (!target) return false;
+      const preset = model.savedPresets().find((p) => String(p?.name ?? "").trim().toLowerCase() === target);
+      if (!preset) return false;
+      for (const field of SAVED_PRESET_FIELDS) {
+        if (Object.hasOwn(preset, field)) draft[field] = preset[field];
+      }
+      draft.profiles = structuredClone(preset.profiles ?? {});
+      return true;
+    },
+    deleteSavedPreset(name) {
+      if (!draft) return false;
+      const target = String(name ?? "").trim().toLowerCase();
+      if (!target) return false;
+      const list = model.savedPresets();
+      const next = list.filter((p) => String(p?.name ?? "").trim().toLowerCase() !== target);
+      if (next.length === list.length) return false;
+      if (next.length === 0 && !Object.hasOwn(original ?? {}, "saved_presets")) {
+        delete draft.saved_presets;
+      } else {
+        draft.saved_presets = next;
+      }
+      return true;
+    },
     reset() {
       if (!original) return;
       draft = JSON.parse(JSON.stringify(original));
       model.lastTest = null;
+      model.lastProfileTest = null;
       model.lastComfyTest = null;
     },
-    async fetchModels(allowRemote = false) {
+    async fetchModels(allowRemote = false, profile = null) {
       if (!draft) throw new Error("LLM設定が読み込まれていません");
+      const profileKey = typeof profile === "string" && profile.trim() ? profile.trim() : null;
       model.busy = true;
       try {
-        const list = await connectionRequest("list_llm_models", { config: structuredClone(draft) }, allowRemote);
+        const args = { config: structuredClone(draft), ...(profileKey ? { profile: profileKey } : {}) };
+        const list = await connectionRequest("list_llm_models", args, allowRemote);
         if (list === null) return null;
         const data = unwrapLlmOutcome(list);
-        model.models = Array.isArray(data) ? data : [];
-        return model.models;
+        const items = Array.isArray(data) ? data : [];
+        if (profileKey) model.profileModels[profileKey] = items;
+        else model.models = items;
+        return items;
       } finally {
         model.busy = false;
       }
     },
-    async testConnection(prompt = "", allowRemote = false) {
+    async testConnection(prompt = "", allowRemote = false, profile = null) {
       if (!draft) throw new Error("LLM設定が読み込まれていません");
+      const profileKey = typeof profile === "string" && profile.trim() ? profile.trim() : null;
       model.busy = true;
       try {
-        const res = await connectionRequest("test_llm_connection", {
+        const args = {
           config: structuredClone(draft),
           prompt: String(prompt ?? "").trim() || null,
-        }, allowRemote);
+          ...(profileKey ? { profile: profileKey } : {}),
+        };
+        const res = await connectionRequest("test_llm_connection", args, allowRemote);
         if (res === null) return null;
         model.lastTest = unwrapLlmOutcome(res);
+        if (profileKey) model.lastProfileTest = { profile: profileKey, result: model.lastTest };
         return model.lastTest;
       } finally {
         model.busy = false;
@@ -362,6 +438,11 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
   );
   const embeddingNote = el(doc, "p", { class: "llm-caution",
     text: "単一 GPU で大規模なローカル LLM と Embedding モデルを同時に使うと、VRAM が不足する場合があります。" });
+  let profileModelCtrl;
+  const profileModelList = listPicker(doc, "llm-profile-model-list", () => profileModelCtrl);
+  const profileFetchBtn = el(doc, "button", { type: "button", id: "llm-profile-fetch-models", text: "モデル取得" });
+  const profileTestBtn = el(doc, "button", { type: "button", id: "llm-profile-test-btn", text: "接続テスト" });
+  const profileResultBox = el(doc, "div", { id: "llm-profile-test-result", class: "llm-test-result hidden" });
   const profileControls = [
     ["model", "モデル", "text"], ["reasoning_effort", "推論レベル", "select"],
     ["max_tokens", "最大トークン数", "number"], ["temperature", "Temperature", "number"],
@@ -372,11 +453,15 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
       ? el(doc, "select", {}, ...["", "none", "low", "medium", "high"].map((v) =>
         el(doc, "option", { value: v, text: v || "共通設定を使用" })))
       : el(doc, "input", { type, step: key === "temperature" ? "any" : undefined, placeholder: "共通設定を使用" });
+    if (key === "model") profileModelCtrl = control;
     control.addEventListener(type === "select" ? "change" : "input", () => {
       control.classList.toggle("invalid", control.validity.badInput
         || !model.setProfileField(profileSelect.value, key, control.value));
     });
-    return { key, control, row: el(doc, "label", { class: "llm-profile-field", text: label }, control) };
+    const row = key === "model"
+      ? el(doc, "label", { class: "llm-profile-field", text: label }, control, profileModelList)
+      : el(doc, "label", { class: "llm-profile-field", text: label }, control);
+    return { key, control, row };
   });
   const syncProfile = () => {
     for (const { key, control } of profileControls) {
@@ -384,16 +469,47 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
       control.classList.remove("invalid");
     }
     embeddingNote.hidden = profileSelect.value !== "embedding";
+    fillPicker(doc, profileModelList, (model.profileModels[profileSelect.value] ?? []).map((item) => item.id));
   };
-  profileSelect.addEventListener("change", syncProfile);
+  profileSelect.addEventListener("change", () => {
+    profileResultBox.classList.add("hidden");
+    syncProfile();
+  });
   const profiles = el(doc, "details", { class: "llm-profiles" },
     el(doc, "summary", { text: "用途別プロファイル設定" }), profileSelect,
     ...profileControls.map(({ row }) => row), embeddingNote,
-    el(doc, "button", { type: "button", text: "上書きをクリア", onclick: () => {
-      model.clearProfile(profileSelect.value);
-      syncProfile();
-    } }),
+    el(doc, "div", { class: "row llm-profile-actions" },
+      profileFetchBtn,
+      profileTestBtn,
+      el(doc, "button", { type: "button", text: "上書きをクリア", onclick: () => {
+        model.clearProfile(profileSelect.value);
+        syncProfile();
+      } }),
+    ),
+    profileResultBox,
   );
+  const savedPresetSel = el(doc, "select", { id: "llm-saved-preset-select", "aria-label": "保存済みプリセット" });
+  const savedPresetApplyBtn = el(doc, "button", { type: "button", id: "llm-saved-preset-apply", text: "適用する" });
+  const savedPresetDeleteBtn = el(doc, "button", { type: "button", id: "llm-saved-preset-delete", text: "削除" });
+  const savedPresetNameIn = el(doc, "input", { type: "text", id: "llm-saved-preset-name", placeholder: "プリセット名（例: ローカル通常）" });
+  const savedPresetSaveBtn = el(doc, "button", { type: "button", id: "llm-saved-preset-save", text: "現在の設定を保存" });
+  const savedPresetStatus = el(doc, "div", { id: "llm-saved-preset-status", class: "llm-saved-preset-status" });
+  const syncSavedPresets = (selectedName = savedPresetSel.value) => {
+    const presets = model.savedPresets();
+    if (presets.length === 0) {
+      savedPresetSel.replaceChildren(el(doc, "option", { value: "", text: "（なし）", disabled: true }));
+      savedPresetSel.value = "";
+      savedPresetSel.disabled = true;
+      savedPresetApplyBtn.disabled = true;
+      savedPresetDeleteBtn.disabled = true;
+      return;
+    }
+    savedPresetSel.replaceChildren(...presets.map((p) => el(doc, "option", { value: p.name, text: p.name })));
+    savedPresetSel.disabled = false;
+    savedPresetApplyBtn.disabled = false;
+    savedPresetDeleteBtn.disabled = false;
+    savedPresetSel.value = presets.some((p) => p.name === selectedName) ? selectedName : presets[0].name;
+  };
   const syncEndpoint = () => {
     const local = isLoopbackUrl(cfg().base_url);
     badge.textContent = local ? "LOCAL" : "REMOTE";
@@ -405,6 +521,8 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
   const setBusy = (on) => {
     fetchBtn.disabled = on;
     testBtn.disabled = on;
+    profileFetchBtn.disabled = on;
+    profileTestBtn.disabled = on;
     comfy?.setBusy(on);
     saveBtn.disabled = on;
   };
@@ -427,6 +545,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
     translateLang.value = c.translate_lang ?? "ja";
     syncEndpoint();
     syncProfile();
+    syncSavedPresets();
     comfy.sync();
     tracked.forEach((ctrl) => ctrl.classList.remove("invalid"));
   };
@@ -454,12 +573,24 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
   bind(timeoutIn, "timeout_secs");
   bind(sysPromptIn, "system_prompt");
 
-  const showResult = (ok, title, lines = []) => {
-    resultBox.className = `llm-test-result ${ok ? "ok" : "err"}`;
-    resultBox.replaceChildren(el(doc, "div", { class: "llm-meta", text: title }));
+  const renderTestResult = (box, ok, title, lines = []) => {
+    box.className = `llm-test-result ${ok ? "ok" : "err"}`;
+    box.replaceChildren(el(doc, "div", { class: "llm-meta", text: title }));
     for (const line of lines) {
-      if (line) resultBox.appendChild(el(doc, "div", { class: "llm-reply", text: line }));
+      if (line) box.appendChild(el(doc, "div", { class: "llm-reply", text: line }));
     }
+  };
+  const showResult = (ok, title, lines = []) => renderTestResult(resultBox, ok, title, lines);
+  const formatConnectionTestOutcome = (res) => {
+    if (res.ok) {
+      const tok = res.usage ? ` / トークン: ${res.usage.total_tokens} (入力 ${res.usage.prompt_tokens}, 出力 ${res.usage.completion_tokens})` : "";
+      const cnt = res.models_count != null ? ` / 公開モデル数: ${res.models_count}` : "";
+      const meta = `成功 (${res.elapsed_ms} ms) — モデル: ${res.model}${tok}${cnt}`;
+      const lines = [res.reply ? `応答: ${res.reply}` : "応答: (空文字)"];
+      if (res.reasoning_content) lines.push(`推論: ${res.reasoning_content}`);
+      return { ok: true, title: meta, lines };
+    }
+    return { ok: false, title: `失敗 (${res.elapsed_ms} ms)`, lines: [res.error ?? "不明なエラー"] };
   };
 
   const presetRow = el(doc, "div", { class: "llm-presets" }, el(doc, "span", { class: "llm-preset-label", text: "プリセット:" }));
@@ -470,6 +601,36 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
       onclick: () => { model.applyPreset(p.id); syncFromDraft(); },
     }));
   }
+
+  savedPresetSaveBtn.addEventListener("click", () => {
+    const res = model.saveNamedPreset(savedPresetNameIn.value);
+    if (!res.ok) {
+      savedPresetStatus.textContent = res.error;
+      return;
+    }
+    savedPresetNameIn.value = "";
+    syncSavedPresets(res.name);
+    savedPresetStatus.textContent = `プリセット「${res.name}」を保存候補に追加しました（「保存」で確定）`;
+  });
+  savedPresetApplyBtn.addEventListener("click", () => {
+    const name = savedPresetSel.value;
+    if (!name || !model.applySavedPreset(name)) return;
+    syncFromDraft();
+    savedPresetStatus.textContent = `プリセット「${name}」を適用しました`;
+  });
+  savedPresetDeleteBtn.addEventListener("click", () => {
+    const name = savedPresetSel.value;
+    if (!name || !model.deleteSavedPreset(name)) return;
+    syncSavedPresets("");
+    savedPresetStatus.textContent = `プリセット「${name}」を削除しました`;
+  });
+  const savedPresetBox = el(doc, "div", { class: "llm-saved-presets" },
+    el(doc, "div", { class: "row" },
+      el(doc, "span", { class: "llm-preset-label", text: "保存済みプリセット:" }),
+      savedPresetSel, savedPresetApplyBtn, savedPresetDeleteBtn),
+    el(doc, "div", { class: "row" }, savedPresetNameIn, savedPresetSaveBtn),
+    savedPresetStatus,
+  );
 
   fetchBtn.addEventListener("click", async () => {
     setBusy(true);
@@ -497,18 +658,47 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
       const prompt = testPromptIn.value;
       const res = await model.testConnection(prompt);
       if (res === null) { resultBox.classList.add("hidden"); return; }
-      if (res.ok) {
-        const tok = res.usage ? ` / トークン: ${res.usage.total_tokens} (入力 ${res.usage.prompt_tokens}, 出力 ${res.usage.completion_tokens})` : "";
-        const cnt = res.models_count != null ? ` / 公開モデル数: ${res.models_count}` : "";
-        const meta = `成功 (${res.elapsed_ms} ms) — モデル: ${res.model}${tok}${cnt}`;
-        const lines = [res.reply ? `応答: ${res.reply}` : "応答: (空文字)"];
-        if (res.reasoning_content) lines.push(`推論: ${res.reasoning_content}`);
-        showResult(true, meta, lines);
-      } else {
-        showResult(false, `失敗 (${res.elapsed_ms} ms)`, [res.error ?? "不明なエラー"]);
-      }
+      const formatted = formatConnectionTestOutcome(res);
+      showResult(formatted.ok, formatted.title, formatted.lines);
     } catch (e) {
       showResult(false, "接続テストに失敗しました", [String(e)]);
+      onError?.(e);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  profileFetchBtn.addEventListener("click", async () => {
+    const profileKey = profileSelect.value;
+    setBusy(true);
+    try {
+      const list = await model.fetchModels(false, profileKey);
+      if (list === null) return;
+      fillPicker(doc, profileModelList, list.map((item) => item.id));
+      if (list.length === 0) {
+        renderTestResult(profileResultBox, false, "モデルが見つかりません（0 件）", ["LM Studio 等でモデルをロードしてから再度取得してください。"]);
+      } else {
+        renderTestResult(profileResultBox, true, `モデル一覧を取得しました（${list.length} 件）`, [list.map((x) => x.id).join(", ")]);
+      }
+    } catch (e) {
+      renderTestResult(profileResultBox, false, "モデル取得に失敗しました", [String(e)]);
+      onError?.(e);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  profileTestBtn.addEventListener("click", async () => {
+    const profileKey = profileSelect.value;
+    setBusy(true);
+    renderTestResult(profileResultBox, true, "接続テスト実行中…");
+    try {
+      const res = await model.testConnection(testPromptIn.value, false, profileKey);
+      if (res === null) { profileResultBox.classList.add("hidden"); return; }
+      const formatted = formatConnectionTestOutcome(res);
+      renderTestResult(profileResultBox, formatted.ok, formatted.title, formatted.lines);
+    } catch (e) {
+      renderTestResult(profileResultBox, false, "接続テストに失敗しました", [String(e)]);
       onError?.(e);
     } finally {
       setBusy(false);
@@ -553,7 +743,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
     el(doc, "div", { class: "row" }, testPromptIn, testBtn),
     resultBox);
 
-  m.body.append(presetRow, grid,
+  m.body.append(presetRow, savedPresetBox, grid,
     el(doc, "label", { class: "llm-profile-field", text: "外部送信ポリシー" }, policy),
     el(doc, "label", { class: "row" }, mask, "プレイヤー名（主人公の名前）・ユーザーパスを送信前にマスク"),
     el(doc, "label", { class: "llm-profile-field", text: "翻訳・字幕の翻訳先" }, translateLang),
@@ -735,16 +925,64 @@ export function filterTraces(traces, filter = "all") {
   return list;
 }
 
+/** Formats token counts and throughput for a single trace entry. */
+export function formatTraceMetrics(trace) {
+  const hasPrompt = Number.isFinite(trace?.prompt_tokens);
+  const hasCompletion = Number.isFinite(trace?.completion_tokens);
+  const hasTokens = hasPrompt || hasCompletion;
+  const hasTps = Number.isFinite(trace?.tokens_per_sec) && trace.tokens_per_sec > 0;
+  if (hasTokens && hasTps) {
+    return `入力 ${trace.prompt_tokens ?? 0} / 出力 ${trace.completion_tokens ?? 0} tok (${Number(trace.tokens_per_sec).toFixed(1)} tok/s)`;
+  }
+  if (hasTokens) return `入力 ${trace.prompt_tokens ?? 0} / 出力 ${trace.completion_tokens ?? 0} tok`;
+  if (hasTps) return `${Number(trace.tokens_per_sec).toFixed(1)} tok/s`;
+  return "";
+}
+
+/** Aggregates token counts, average tok/s and average latency across trace entries. */
+export function summarizeTraces(traces) {
+  const list = Array.isArray(traces) ? traces : [];
+  let totalPromptTokens = 0;
+  let totalCompletionTokens = 0;
+  let hasTokens = false;
+  let tpsSum = 0;
+  let tpsCount = 0;
+  let elapsedSum = 0;
+  let elapsedCount = 0;
+  for (const t of list) {
+    if (Number.isFinite(t?.prompt_tokens)) { totalPromptTokens += t.prompt_tokens; hasTokens = true; }
+    if (Number.isFinite(t?.completion_tokens)) { totalCompletionTokens += t.completion_tokens; hasTokens = true; }
+    if (Number.isFinite(t?.tokens_per_sec) && t.tokens_per_sec > 0) { tpsSum += t.tokens_per_sec; tpsCount++; }
+    if (Number.isFinite(t?.elapsed_ms)) { elapsedSum += t.elapsed_ms; elapsedCount++; }
+  }
+  return {
+    count: list.length,
+    hasTokens,
+    totalPromptTokens,
+    totalCompletionTokens,
+    avgTokensPerSec: tpsCount > 0 ? tpsSum / tpsCount : null,
+    avgElapsedMs: elapsedCount > 0 ? elapsedSum / elapsedCount : null,
+  };
+}
+
 /** Plain-text, redacted rendering of traces for the clipboard. */
 export function tracesToText(traces, secrets = []) {
-  return redactSecrets(filterTraces(traces).map((t) => [
-    `[${t.feature ?? ""}] ${[t.profile, t.model].filter(Boolean).join(" / ")} ${t.elapsed_ms ?? 0} ms ${t.is_remote ? "remote" : "local"}`,
-    t.error_detail && `error_kind: ${t.error_detail.kind}`,
-    t.error && `error: ${t.error}`,
-    t.fallback_reason && `fallback: ${t.fallback_reason}`,
-    ...(t.warnings ?? []).map((w) => `warning: ${uiMessageText(w)}`),
-    t.prompt_summary && `prompt: ${t.prompt_summary}`,
-    t.raw_snippet && `raw: ${t.raw_snippet}`,
-    t.validated_snippet && `validated: ${t.validated_snippet}`,
-  ].filter(Boolean).join("\n")).join("\n\n"), secrets);
+  return redactSecrets(filterTraces(traces).map((t) => {
+    const hasTokens = t.prompt_tokens != null || t.completion_tokens != null;
+    const hasTps = Number.isFinite(t.tokens_per_sec) && t.tokens_per_sec > 0;
+    const tokenLine = hasTokens || hasTps
+      ? `tokens: in=${t.prompt_tokens ?? 0} out=${t.completion_tokens ?? 0}${hasTps ? ` (${Number(t.tokens_per_sec).toFixed(1)} tok/s)` : ""}`
+      : null;
+    return [
+      `[${t.feature ?? ""}] ${[t.profile, t.model].filter(Boolean).join(" / ")} ${t.elapsed_ms ?? 0} ms ${t.is_remote ? "remote" : "local"}`,
+      tokenLine,
+      t.error_detail && `error_kind: ${t.error_detail.kind}`,
+      t.error && `error: ${t.error}`,
+      t.fallback_reason && `fallback: ${t.fallback_reason}`,
+      ...(t.warnings ?? []).map((w) => `warning: ${uiMessageText(w)}`),
+      t.prompt_summary && `prompt: ${t.prompt_summary}`,
+      t.raw_snippet && `raw: ${t.raw_snippet}`,
+      t.validated_snippet && `validated: ${t.validated_snippet}`,
+    ].filter(Boolean).join("\n");
+  }).join("\n\n"), secrets);
 }

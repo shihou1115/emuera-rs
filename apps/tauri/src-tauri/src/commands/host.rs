@@ -70,6 +70,20 @@ pub(super) fn collect_llm_config_secrets(llm_cfg: &LlmConfig) -> Vec<String> {
             push_url_credentials(&mut secrets, url);
         }
     }
+    for preset in &llm_cfg.saved_presets {
+        if !preset.api_key.trim().is_empty() {
+            secrets.push(preset.api_key.clone());
+        }
+        push_url_credentials(&mut secrets, &preset.base_url);
+        for profile in preset.profiles.values() {
+            if let Some(key) = profile.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                secrets.push(key.to_owned());
+            }
+            if let Some(url) = profile.base_url.as_deref() {
+                push_url_credentials(&mut secrets, url);
+            }
+        }
+    }
     secrets
 }
 

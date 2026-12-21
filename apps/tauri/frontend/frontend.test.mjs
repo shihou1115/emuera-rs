@@ -978,8 +978,8 @@ test("LlmDialog model: load, validation/coercion, presets, fetchModels, testConn
   });
 
   const m = createLlmModel(invoke);
-  assert.equal(LLM_PRESETS.length, 2);
-  assert.deepEqual(LLM_PRESETS.map((p) => p.id), ["lmstudio", "openai"]);
+  assert.equal(LLM_PRESETS.length, 6);
+  assert.deepEqual(LLM_PRESETS.map((p) => p.id), ["lmstudio", "ollama", "llamacpp", "openai", "openrouter", "gemini"]);
   await m.load();
   assert.equal(m.dirty, false);
 
@@ -991,6 +991,21 @@ test("LlmDialog model: load, validation/coercion, presets, fetchModels, testConn
   assert.ok(m.applyPreset("openai"));
   assert.equal(m.config.base_url, "https://api.openai.com/v1");
   assert.equal(m.config.reasoning_effort, null);
+  assert.ok(m.set("api_key", "sk-secret"));
+  assert.ok(m.applyPreset("openrouter"));
+  assert.equal(m.config.base_url, "https://openrouter.ai/api/v1");
+  assert.equal(m.config.api_key, "sk-secret", "remote preset preserves api_key");
+  assert.ok(m.applyPreset("gemini"));
+  assert.equal(m.config.base_url, "https://generativelanguage.googleapis.com/v1beta/openai");
+  assert.equal(m.config.api_key, "sk-secret", "remote preset preserves api_key");
+  assert.ok(m.applyPreset("ollama"));
+  assert.equal(m.config.base_url, "http://localhost:11434/v1");
+  assert.equal(m.config.api_key, "", "local preset clears cloud api_key");
+  assert.ok(m.set("api_key", "sk-secret"));
+  assert.ok(m.applyPreset("llamacpp"));
+  assert.equal(m.config.base_url, "http://127.0.0.1:8080/v1");
+  assert.equal(m.config.api_key, "", "local preset clears cloud api_key");
+  assert.equal(m.config.reasoning_effort, "none");
   assert.ok(m.set("api_key", "sk-secret"));
   assert.ok(m.applyPreset("lmstudio"));
   assert.equal(m.config.base_url, "http://localhost:1234/v1");
@@ -2385,4 +2400,69 @@ test("LLM model picker lists every fetched model, not only ones matching the cur
   assert.equal(picker.value, "", "picker resets to its placeholder after a pick");
   await doc.getElementById("llm-save").click();
   assert.equal(invoke.of("save_llm_config").at(-1).config.model, ids[1]);
+});
+
+test("LLM per-profile fetchModels/testConnection pass profile only when set", async () => {
+  const invoke = mockInvoke({
+    get_llm_config: { enabled: true, base_url: "http://localhost:1234/v1", model: "base" },
+    list_llm_models: (args) => [{ id: args.profile ? `${args.profile}-model` : "base-model" }],
+    test_llm_connection: (args) => ({ ok: true, model: args.profile ? "deep-model" : "base", reply: "ok", elapsed_ms: 12 }),
+  });
+  const m = await createLlmModel(invoke).load();
+  assert.deepEqual(await m.fetchModels(), [{ id: "base-model" }]);
+  assert.equal(Object.hasOwn(invoke.of("list_llm_models")[0], "profile"), false);
+  assert.deepEqual(await m.fetchModels(false, "translate"), [{ id: "translate-model" }]);
+  assert.equal(invoke.of("list_llm_models")[1].profile, "translate");
+  assert.deepEqual(m.profileModels.translate, [{ id: "translate-model" }]);
+
+  await m.testConnection("ping", false, "deep_debug");
+  assert.equal(invoke.of("test_llm_connection")[0].profile, "deep_debug");
+  assert.equal(m.lastProfileTest.profile, "deep_debug");
+  assert.equal(m.lastProfileTest.result.model, "deep-model");
+});
+
+test("LLM saved presets save, overwrite, apply without touching comfyui, enforce limits, and delete cleanly", async () => {
+  const initial = {
+    enabled: true,
+    base_url: "http://localhost:1234/v1",
+    api_key: "",
+    model: "local-a",
+    remote_policy: "local_only",
+    mask_sensitive: true,
+    translate_lang: "ja",
+    warmup_on_load: false,
+    comfyui: { enabled: true, base_url: "http://127.0.0.1:8188", checkpoint: "keep.safetensors" },
+  };
+  const invoke = mockInvoke({ get_llm_config: initial });
+  const m = await createLlmModel(invoke).load();
+
+  assert.equal(m.saveNamedPreset("   ").ok, false);
+  assert.equal(m.saveNamedPreset("あ".repeat(65)).ok, false);
+  assert.equal(m.saveNamedPreset("ローカル通常").ok, true);
+  assert.equal(m.dirty, true);
+  assert.equal(Object.hasOwn(m.config.saved_presets[0], "comfyui"), false);
+  assert.equal(m.deleteSavedPreset("ローカル通常"), true);
+  assert.equal(Object.hasOwn(m.config, "saved_presets"), false);
+  assert.equal(m.dirty, false, "deleting the only added preset removes saved_presets when absent originally");
+
+  // Save, overwrite same name case-insensitively and verify apply leaves comfyui & enabled untouched
+  assert.equal(m.saveNamedPreset("ローカル通常").ok, true);
+  m.set("model", "local-b");
+  m.set("base_url", "http://127.0.0.1:8080/v1");
+  m.setProfileField("translate", "model", "tr-b");
+  assert.equal(m.saveNamedPreset("ローカル通常").ok, true);
+  assert.equal(m.savedPresets().length, 1);
+  m.set("model", "other");
+  m.setComfyField("checkpoint", "changed.safetensors");
+  assert.equal(m.applySavedPreset("ローカル通常"), true);
+  assert.equal(m.config.model, "local-b");
+  assert.equal(m.config.base_url, "http://127.0.0.1:8080/v1");
+  assert.deepEqual(m.config.profiles, { translate: { model: "tr-b" } });
+  assert.equal(m.config.comfyui.checkpoint, "changed.safetensors");
+
+  assert.equal(m.deleteSavedPreset("ローカル通常"), true);
+  assert.equal(Object.hasOwn(m.config, "saved_presets"), false);
+
+  for (let i = 0; i < 32; i++) assert.equal(m.saveNamedPreset(`p${i}`).ok, true);
+  assert.equal(m.saveNamedPreset("overflow").ok, false);
 });

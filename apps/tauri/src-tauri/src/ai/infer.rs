@@ -1,5 +1,13 @@
 use super::*;
 
+pub(super) fn compute_tokens_per_sec(completion_tokens: u32, elapsed_ms: u64) -> Option<f32> {
+    if completion_tokens == 0 || elapsed_ms == 0 {
+        return None;
+    }
+    let tps = (completion_tokens as f64) * 1000.0 / (elapsed_ms as f64);
+    (tps.is_finite() && tps > 0.0).then_some(tps as f32)
+}
+
 impl AiHub {
     pub(super) async fn infer<T, F, Fut>(&self, spec: &AiRequest<'_>, instruction: &str, run: F) -> AiCallOutcome<T>
     where
@@ -79,6 +87,7 @@ impl AiHub {
             raw_snippet: String::new(), validated_snippet: String::new(),
             elapsed_ms: started.elapsed().as_millis() as u64, fallback_reason: None, epoch: spec.epoch, error: None,
             warnings: Vec::new(), error_detail: None,
+            prompt_tokens: None, completion_tokens: None, tokens_per_sec: None,
         };
         if context_truncated {
             outcome.warnings.push(context_truncated_message(spec.feature, CONTEXT_TOKENS));
@@ -89,6 +98,11 @@ impl AiHub {
                 trace.raw_snippet = masked(&result.raw);
                 trace.validated_snippet = masked(&result.validated);
                 trace.fallback_reason = result.fallback_reason.as_deref().map(masked);
+                if let Some(usage) = result.usage {
+                    trace.prompt_tokens = Some(usage.prompt_tokens);
+                    trace.completion_tokens = Some(usage.completion_tokens);
+                    trace.tokens_per_sec = compute_tokens_per_sec(usage.completion_tokens, trace.elapsed_ms);
+                }
                 if trace.fallback_reason.is_some() {
                     outcome.fallback_used = Some("keyword_ngram".into());
                 }
@@ -154,14 +168,14 @@ impl AiHub {
                 if !matches_schema(&value, &schema) {
                     return Err(LlmError::ValidationFailed("Response does not match schema".into()));
                 }
-                Ok((value, response.model, response.content))
+                Ok((value, response.model, response.content, response.usage))
             }.await;
-            let (mut data, model, raw, fallback_reason) = match result {
-                Ok((data, model, raw)) => (data, model, raw, None),
+            let (mut data, model, raw, fallback_reason, usage) = match result {
+                Ok((data, model, raw, usage)) => (data, model, raw, None, usage),
                 Err(error @ (LlmError::Http(_) | LlmError::Api { .. } | LlmError::Parse(_)
                     | LlmError::ValidationFailed(_) | LlmError::EmptyContent { .. })) => {
                     let Some(data) = fallback() else { return Err(InferError::with_warnings(error, warnings)) };
-                    (data, String::new(), String::new(), Some(error.to_string()))
+                    (data, String::new(), String::new(), Some(error.to_string()), None)
                 }
                 Err(error) => return Err(InferError::with_warnings(error, warnings)),
             };
@@ -169,7 +183,7 @@ impl AiHub {
                 object.insert("model".into(), json!(model));
                 object.insert("elapsed_ms".into(), json!(started.elapsed().as_millis() as u64));
             }
-            Ok(Inference { validated: data.to_string(), data, model, raw, fallback_reason, warnings })
+            Ok(Inference { validated: data.to_string(), data, model, raw, fallback_reason, warnings, usage })
         }).await
     }
 
@@ -215,7 +229,7 @@ impl AiHub {
             })).collect();
             let data = json!({"query": query, "mode": mode, "hits": hits, "model": model,
                 "elapsed_ms": started.elapsed().as_millis() as u64});
-            Ok(Inference { validated: data.to_string(), raw: String::new(), data, model, fallback_reason, warnings: Vec::new() })
+            Ok(Inference { validated: data.to_string(), raw: String::new(), data, model, fallback_reason, warnings: Vec::new(), usage: None })
         }).await
     }
 
@@ -237,7 +251,7 @@ impl AiHub {
                 let mut data: DiagnosticExplanation = result.value;
                 data.normalize();
                 Ok(Inference { data, model: result.model, raw: result.raw,
-                    validated: result.validated_json.to_string(), fallback_reason: None, warnings: result.warnings })
+                    validated: result.validated_json.to_string(), fallback_reason: None, warnings: result.warnings, usage: result.usage })
             }).await
     }
 
@@ -258,6 +272,7 @@ impl AiHub {
             let result = streamed.map_err(|error| InferError::with_warnings(error, std::mem::take(&mut warnings)))?;
             Ok(Inference {
                 warnings,
+                usage: result.usage,
                 fallback_reason: None, raw: result.content.clone(), validated: result.content.clone(), model: result.model.clone(),
                 data: TextAiResult { text: result.content, reasoning: result.reasoning_content,
                     model: result.model, elapsed_ms: result.elapsed_ms },
@@ -344,6 +359,9 @@ impl AiHub {
             error: None,
             warnings: Vec::new(),
             error_detail: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            tokens_per_sec: None,
         };
         match res {
             Ok(img) => {

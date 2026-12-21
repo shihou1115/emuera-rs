@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 
 import {
   RECOVERY_LABELS, recoveryActionsFor, errorBannerModel, renderErrorBanner, renderWarningBadges,
-  renderCircuitBanner, redactSecrets, filterTraces, tracesToText, uiMessageText,
+  renderCircuitBanner, redactSecrets, filterTraces, formatTraceMetrics, summarizeTraces, tracesToText, uiMessageText,
 } from "./dialogs-llm.mjs";
 import { groupWarnings, showDebugDialog } from "./dialogs-debug.mjs";
 import { comfyErrorHint } from "./comfy-panel.mjs";
@@ -474,4 +474,28 @@ test("warning summary sends parsed group positions as position and related", asy
   assert.deepEqual(aiCalls[0].related, [{ message: "未定義", position: { filename: "ERB/B.ERB", line_no: 8 } }]);
   assert.match(modal.body.textContent, /エンジン側の問題確信度: 低emuera-rs（エンジン）側の非互換/);
   assert.equal(button(modal.body, "パッチをコピー").disabled, true);
+});
+
+test("trace token metrics and summary format and render cleanly in debug dialog", async () => {
+  const traces = [
+    { feature: "explain_term", elapsed_ms: 500, prompt_tokens: 100, completion_tokens: 50, tokens_per_sec: 100.0 },
+    { feature: "translate", elapsed_ms: 1000, prompt_tokens: 40, completion_tokens: 20, tokens_per_sec: 20.0 },
+  ];
+  assert.equal(formatTraceMetrics(traces[0]), "入力 100 / 出力 50 tok (100.0 tok/s)");
+  assert.equal(formatTraceMetrics({ prompt_tokens: 12, completion_tokens: 3 }), "入力 12 / 出力 3 tok");
+  assert.equal(formatTraceMetrics({}), "");
+  assert.deepEqual(summarizeTraces(traces), {
+    count: 2, hasTokens: true, totalPromptTokens: 140, totalCompletionTokens: 70, avgTokensPerSec: 60.0, avgElapsedMs: 750,
+  });
+  assert.match(tracesToText(traces), /tokens: in=100 out=50 \(100\.0 tok\/s\)/);
+
+  const doc = testDocument();
+  const { modal } = showDebugDialog({
+    doc,
+    invoke: async (cmd) => (cmd === "get_llm_traces" ? traces : {}),
+    invokeAi: async () => ({ ok: true, data: {} }),
+  });
+  await button(modal.body, "LLM トレース").click();
+  assert.match(modal.body.textContent, /2 件 \/ 合計 入力 140・出力 70 tok \/ 平均 60\.0 tok\/s/);
+  assert.match(modal.body.textContent, /入力 100 \/ 出力 50 tok \(100\.0 tok\/s\)/);
 });
