@@ -24,15 +24,17 @@ pub use comfy_prompt::{
     APPEARANCE_DRAFT_INSTRUCTION, AppearanceBook, PromptStyle, active_model_name, clean_appearance_tags,
     detect_prompt_style, ensure_appearance, resolve_prompt_style, scene_prompt_instruction,
 };
-pub use config::{LLM_CONFIG_FILE_NAME, LlmConfig, ReasoningEffort, load_config, save_config};
-
 mod embeddings;
 mod policy;
 mod scheduler;
 mod stream;
 mod structured;
 
-pub use config::{LlmProfileOverride, RemotePolicy};
+pub use config::{
+    LLM_CONFIG_FILE_NAME, LlmConfig, LlmProfileOverride, LlmSavedPreset,
+    MAX_SAVED_PRESET_NAME_CHARS, MAX_SAVED_PRESETS, ReasoningEffort, RemotePolicy,
+    load_config, save_config,
+};
 pub use embeddings::{EmbeddingRequest, EmbeddingResponse, cosine_similarity, keyword_ngram_score};
 pub use policy::{SendDecision, bounded_history, estimate_tokens, evaluate_send_policy, sanitize_for_prompt, trim_head_to_token_budget, trim_to_token_budget, wrap_untrusted};
 pub use scheduler::{CancelToken, LlmPermit, LlmPriority, LlmScheduler, RequestRegistry};

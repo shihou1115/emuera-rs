@@ -403,6 +403,7 @@ fn warning_summary_groups_runtime_and_trace_warnings_with_trace_cap() {
             prompt_summary: String::new(), raw_snippet: String::new(), validated_snippet: String::new(), elapsed_ms: 0,
             fallback_reason: None, epoch: 0, error: Some(format!("timeout {i}")),
             warnings: vec![UiMessage::new("llm.warning.output_truncated", Vec::new(), "打ち切り")], error_detail: None,
+            prompt_tokens: None, completion_tokens: None, tokens_per_sec: None,
         });
     }
     assert_eq!(hub.traces().len(), MAX_TRACES);
@@ -457,4 +458,36 @@ async fn cancelled_infer_preserves_warnings_in_outcome_and_trace() {
     let trace = hub.traces().pop().expect("cancelled trace is recorded");
     assert_eq!(trace.warnings.len(), 1);
     assert_eq!(trace.warnings[0].code, "llm.warning.response_format_fallback");
+}
+
+#[test]
+fn compute_tokens_per_sec_handles_zero_and_valid_values() {
+    use super::infer::compute_tokens_per_sec;
+    assert_eq!(compute_tokens_per_sec(0, 100), None);
+    assert_eq!(compute_tokens_per_sec(50, 0), None);
+    let tps = compute_tokens_per_sec(100, 2000).unwrap();
+    assert!((tps - 50.0).abs() < 0.01, "{tps}");
+}
+
+#[test]
+fn trace_entry_deserializes_legacy_json_without_usage_fields() {
+    let legacy = r#"{
+        "request_id": "r1",
+        "feature": "translate",
+        "profile": null,
+        "model": "m",
+        "is_remote": false,
+        "prompt_summary": "",
+        "raw_snippet": "",
+        "validated_snippet": "",
+        "elapsed_ms": 120,
+        "fallback_reason": null,
+        "epoch": 1,
+        "error": null
+    }"#;
+    let entry: LlmTraceEntry = serde_json::from_str(legacy).unwrap();
+    assert_eq!(entry.prompt_tokens, None);
+    assert_eq!(entry.completion_tokens, None);
+    assert_eq!(entry.tokens_per_sec, None);
+    assert_eq!(entry.elapsed_ms, 120);
 }

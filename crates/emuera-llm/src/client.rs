@@ -132,6 +132,14 @@ impl LlmError {
             || lower.contains("grammar")
     }
 
+    /// Whether the backend rejected the request because it does not support `stream_options`
+    /// (e.g. `include_usage`). Streaming requests can be retried without it.
+    pub fn is_stream_options_unsupported(&self) -> bool {
+        let Self::Api { status: 400 | 422, message } = self else { return false };
+        let lower = message.to_ascii_lowercase();
+        lower.contains("stream_options") || lower.contains("include_usage")
+    }
+
     /// Returns whether retrying the same request after a delay has a reasonable chance to succeed.
     pub fn is_retryable(&self) -> bool {
         matches!(
@@ -531,30 +539,42 @@ impl LlmClient {
         let temperature = request.temperature.or(self.config.temperature);
         let max_tokens = request.max_tokens.or(self.config.max_tokens);
         let reasoning_effort = request.reasoning_effort.or(self.config.reasoning_effort);
-        let payload = ApiChatRequest {
-            model: &model,
-            messages: &messages,
-            stream: on_chunk.is_some(),
-            response_format: request.response_format.as_ref(),
-            temperature,
-            max_tokens,
-            reasoning_effort,
-        };
+        let mut active_messages = messages;
+        let mut active_format = request.response_format.as_ref();
+        let mut stream_options = on_chunk.is_some().then_some(ApiStreamOptions { include_usage: true });
 
         let started = Instant::now();
-        let fallback_format = request.response_format.as_ref().filter(|_| allow_format_fallback);
-        let (resp, retries) = match (self.post_json_retrying("/chat/completions", &payload, cancel).await, fallback_format) {
-            (Err(error), Some(format)) if error.is_response_format_unsupported() => {
-                warnings.push(LlmWarning::new(
-                    LlmWarningKind::ResponseFormatFallback,
-                    format!("接続先が response_format（JSON 出力指定）に対応していないため、指示文による JSON 抽出に切り替えました: {error}"),
-                ));
-                let mut fallback_messages = messages.clone();
-                fallback_messages.push(ChatMessage::system(json_fallback_instruction(format)));
-                let fallback = ApiChatRequest { messages: &fallback_messages, response_format: None, ..payload };
-                self.post_json_retrying("/chat/completions", &fallback, cancel).await?
+        let (resp, retries) = loop {
+            let payload = ApiChatRequest {
+                model: &model,
+                messages: &active_messages,
+                stream: on_chunk.is_some(),
+                stream_options,
+                response_format: active_format,
+                temperature,
+                max_tokens,
+                reasoning_effort,
+            };
+            match self.post_json_retrying("/chat/completions", &payload, cancel).await {
+                Ok(ok) => break ok,
+                Err(error) => {
+                    let drop_stream_opts = stream_options.is_some() && error.is_stream_options_unsupported();
+                    let drop_format = allow_format_fallback && active_format.is_some() && error.is_response_format_unsupported();
+                    if !drop_stream_opts && !drop_format {
+                        return Err(error);
+                    }
+                    if drop_stream_opts {
+                        stream_options = None;
+                    }
+                    if drop_format && let Some(format) = active_format.take() {
+                        warnings.push(LlmWarning::new(
+                            LlmWarningKind::ResponseFormatFallback,
+                            format!("接続先が response_format（JSON 出力指定）に対応していないため、指示文による JSON 抽出に切り替えました: {error}"),
+                        ));
+                        active_messages.push(ChatMessage::system(json_fallback_instruction(format)));
+                    }
+                }
             }
-            (result, _) => result?,
         };
         if retries > 0 {
             warnings.push(LlmWarning::new(
@@ -755,11 +775,18 @@ pub(crate) fn shared_http_client(timeout_secs: u64, loopback: bool) -> Result<re
     Ok(client)
 }
 
+#[derive(Serialize, Clone, Copy)]
+struct ApiStreamOptions {
+    include_usage: bool,
+}
+
 #[derive(Serialize)]
 struct ApiChatRequest<'a> {
     model: &'a str,
     messages: &'a [ChatMessage],
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<ApiStreamOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<&'a ResponseFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -936,8 +963,13 @@ mod tests {
                     auth,
                     body,
                 });
+                let content_type = if extra_headers.to_ascii_lowercase().contains("content-type:") {
+                    ""
+                } else {
+                    "Content-Type: application/json\r\n"
+                };
                 let resp = format!(
-                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status_line}\r\n{content_type}{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
                     json_body.len(),
                     json_body
                 );
@@ -1377,5 +1409,57 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(last_msg.contains("Do not describe or mention this JSON formatting error"), "{last_msg}");
+    }
+
+    #[tokio::test]
+    async fn chat_stream_requests_usage_and_falls_back_when_stream_options_unsupported() {
+        let sse = concat!(
+            "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":5,\"total_tokens\":16}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let sse_no_usage = concat!(
+            "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (base_url, reqs) = spawn_mock_server_with_headers(vec![
+            ("200 OK", "Content-Type: text/event-stream\r\n", sse.into()),
+            ("400 Bad Request", "", r#"{"error":{"message":"Unrecognized request argument: stream_options"}}"#.into()),
+            ("200 OK", "Content-Type: text/event-stream\r\n", sse_no_usage.into()),
+        ])
+        .await;
+        let client = LlmClient::new(LlmConfig { base_url, model: "m".into(), ..LlmConfig::default() }).unwrap();
+
+        let mut chunks = String::new();
+        let res = client
+            .chat_stream(ChatRequest::new(vec![ChatMessage::user("hi")]), None, |c| chunks.push_str(&c.delta_content))
+            .await
+            .unwrap();
+        assert_eq!(chunks, "hi");
+        assert_eq!(res.usage, Some(ChatUsage { prompt_tokens: 11, completion_tokens: 5, total_tokens: 16 }));
+
+        let mut chunks2 = String::new();
+        let mut warnings = Vec::new();
+        let res2 = client
+            .chat_stream_collecting_warnings(
+                ChatRequest::new(vec![ChatMessage::user("ok")]),
+                None,
+                &mut warnings,
+                |c| chunks2.push_str(&c.delta_content),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chunks2, "ok");
+        assert_eq!(res2.usage, None);
+        assert!(warnings.is_empty(), "stream_options fallback is silent: {warnings:?}");
+
+        let log = reqs.lock().unwrap();
+        assert_eq!(log.len(), 3);
+        let first: serde_json::Value = serde_json::from_str(&log[0].body).unwrap();
+        assert_eq!(first["stream_options"], serde_json::json!({"include_usage": true}));
+        let second: serde_json::Value = serde_json::from_str(&log[1].body).unwrap();
+        assert_eq!(second["stream_options"], serde_json::json!({"include_usage": true}));
+        let third: serde_json::Value = serde_json::from_str(&log[2].body).unwrap();
+        assert!(third.get("stream_options").is_none());
     }
 }

@@ -58,6 +58,12 @@ pub struct LlmTraceEntry {
     pub warnings: Vec<UiMessage>,
     #[serde(default)]
     pub error_detail: Option<UiErrorDetail>,
+    #[serde(default)]
+    pub prompt_tokens: Option<u32>,
+    #[serde(default)]
+    pub completion_tokens: Option<u32>,
+    #[serde(default)]
+    pub tokens_per_sec: Option<f32>,
 }
 
 /// State of the consecutive-failure circuit breaker for background LLM requests.

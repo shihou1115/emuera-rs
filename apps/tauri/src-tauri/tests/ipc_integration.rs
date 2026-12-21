@@ -1038,6 +1038,158 @@ WAIT"#);
     }
 
     #[tokio::test]
+    async fn profile_settings_checks_override_endpoint_isolate_keys_and_enforce_policy() {
+        use emuera_tauri::commands::{list_llm_models_for_profile_with_config, test_llm_connection_for_profile_with_config};
+        let dir = TempDir::new();
+        let path = dir.0.join("llm_config.json");
+        let hub = AiHub::default();
+        let (listener, profile_cfg) = mock().await;
+        let seen_auth = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let seen_models = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let auth_bg = seen_auth.clone();
+        let models_bg = seen_models.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    headers.push(socket.read_u8().await.unwrap());
+                }
+                let headers = String::from_utf8(headers).unwrap();
+                let first_line = headers.lines().next().unwrap_or_default().to_owned();
+                let auth = headers.lines().find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("authorization").then(|| value.trim().to_owned())
+                });
+                let length = headers.lines().find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
+                }).unwrap_or(0);
+                let mut body = vec![0; length];
+                if length > 0 {
+                    socket.read_exact(&mut body).await.unwrap();
+                }
+                auth_bg.lock().unwrap().push(auth);
+                if first_line.starts_with("GET /models") {
+                    reply(socket, "application/json", r#"{"data":[{"id":"profile-model"}]}"#).await;
+                } else {
+                    let req_json: Value = serde_json::from_slice(&body).unwrap();
+                    models_bg.lock().unwrap().push(req_json["model"].as_str().unwrap_or_default().to_owned());
+                    reply(socket, "application/json",
+                        r#"{"model":"profile-model","choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}"#).await;
+                }
+            }
+        });
+
+        let mut saved = LlmConfig::default();
+        emuera_llm::save_config(&path, &saved).unwrap();
+        let mut draft = LlmConfig {
+            enabled: true,
+            base_url: "http://127.0.0.1:1".into(),
+            api_key: "sk-base-secret".into(),
+            model: "base-model".into(),
+            ..Default::default()
+        };
+        draft.profiles.insert("translate".into(), emuera_llm::LlmProfileOverride {
+            base_url: Some(profile_cfg.base_url.clone()),
+            model: Some("profile-model".into()),
+            ..Default::default()
+        });
+
+        let models = list_llm_models_for_profile_with_config(
+            &hub, &path, draft.clone(), Some("translate"), RemoteApproval::default(),
+        ).await.unwrap();
+        assert!(models.ok);
+        assert_eq!(models.data.unwrap()[0].id, "profile-model");
+
+        let tested = test_llm_connection_for_profile_with_config(
+            &hub, &path, draft.clone(), Some("ping".into()), Some("translate"), RemoteApproval::default(),
+        ).await.unwrap();
+        let result = tested.data.unwrap();
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.model, "profile-model");
+        server.await.unwrap();
+        assert!(seen_auth.lock().unwrap().iter().all(Option::is_none), "base key must not leak to another origin");
+        assert_eq!(*seen_models.lock().unwrap(), vec!["profile-model".to_owned()]);
+
+        // Remote profile endpoint enforces strictest(saved, draft) and binds confirmation token to profile.
+        let (remote_listener, remote_cfg) = mock().await;
+        let remote_url = format!("http://localhost.:{}", remote_listener.local_addr().unwrap().port());
+        let mut remote_draft = LlmConfig {
+            enabled: true,
+            remote_policy: RemotePolicy::AllowRemote,
+            ..Default::default()
+        };
+        remote_draft.profiles.insert("translate".into(), emuera_llm::LlmProfileOverride {
+            base_url: Some(remote_url.clone()),
+            ..Default::default()
+        });
+        remote_draft.profiles.insert("story".into(), emuera_llm::LlmProfileOverride {
+            base_url: Some(remote_url),
+            ..Default::default()
+        });
+        let spoofed = RemoteApproval { allow_remote: true, confirm_token: Some("spoofed") };
+        assert!(list_llm_models_for_profile_with_config(
+            &hub, &path, remote_draft.clone(), Some("translate"), spoofed,
+        ).await.unwrap().blocked_remote);
+
+        saved.remote_policy = RemotePolicy::ConfirmRemote;
+        emuera_llm::save_config(&path, &saved).unwrap();
+        let needs = list_llm_models_for_profile_with_config(
+            &hub, &path, remote_draft.clone(), Some("translate"), spoofed,
+        ).await.unwrap().needs_confirmation.unwrap();
+        assert!(needs.preview.contains("translate"));
+        let replay = list_llm_models_for_profile_with_config(
+            &hub, &path, remote_draft, Some("story"),
+            RemoteApproval { allow_remote: true, confirm_token: needs.confirm_token.as_deref() },
+        ).await.unwrap().needs_confirmation.unwrap();
+        assert_ne!(replay.confirm_token, needs.confirm_token);
+        assert!(timeout(Duration::from_millis(30), remote_listener.accept()).await.is_err());
+        let _ = remote_cfg;
+    }
+
+    #[tokio::test]
+    async fn trace_records_token_usage_and_tokens_per_sec() {
+        let (listener, config) = mock().await;
+        let server = tokio::spawn(async move {
+            let (socket, _) = receive(&listener).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let payload = serde_json::json!({
+                "model": "mock",
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {
+                        "content": serde_json::json!({
+                            "summary": "s",
+                            "root_cause": "r",
+                            "patch_snippet": "",
+                            "cautions": [],
+                            "fix_location": "unknown",
+                            "confidence": "low",
+                            "edits": []
+                        }).to_string()
+                    }
+                }],
+                "usage": { "prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30 }
+            }).to_string();
+            reply(socket, "application/json", &payload).await;
+        });
+        let hub = AiHub::default();
+        let req = AiRequest {
+            priority: emuera_llm::LlmPriority::High, preemptible: false,
+            config: &config, id: "trace-usage", feature: "explain_diagnostic", epoch: 1,
+            allow_remote: false, confirm_token: None, context: "Warn: test", redact: &[],
+        };
+        let out = hub.explain_diagnostic(&req, Some("ja")).await;
+        server.await.unwrap();
+        assert!(out.ok, "{:?}", out.error);
+        let trace = hub.traces().into_iter().next().expect("trace recorded");
+        assert_eq!(trace.prompt_tokens, Some(20));
+        assert_eq!(trace.completion_tokens, Some(10));
+        assert!(trace.tokens_per_sec.is_some_and(|tps| tps > 0.0), "{trace:?}");
+    }
+
+    #[tokio::test]
     async fn diagnostic_remote_policy_and_masked_traces() {
         let (listener, mut config) = mock().await;
         config.base_url = format!("http://localhost.:{}", listener.local_addr().unwrap().port());

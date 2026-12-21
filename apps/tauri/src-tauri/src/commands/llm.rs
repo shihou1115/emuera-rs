@@ -126,37 +126,53 @@ pub(super) fn comfy_connection_config(path: &std::path::Path, mut draft: ComfyUi
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn list_llm_models(
-    app: AppHandle, hub: State<'_, AiHub>, config: LlmConfig,
+    app: AppHandle, hub: State<'_, AiHub>, config: LlmConfig, profile: Option<String>,
     allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<Vec<ModelInfo>>> {
-    list_llm_models_with_config(&hub, &llm_config_file(&app)?, config,
+    list_llm_models_for_profile_with_config(&hub, &llm_config_file(&app)?, config, profile.as_deref(),
         RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() }).await
 }
 
 pub async fn list_llm_models_with_config(
     hub: &AiHub, saved_path: &std::path::Path, config: LlmConfig, approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<Vec<ModelInfo>>> {
-    let config = connection_config(saved_path, config)?;
-    if let Err(outcome) = hub.authorize(&config, ("list_llm_models", "", 0), approval, "モデル一覧を取得します。", "") {
-        return Ok(outcome.into_outcome(0));
+    list_llm_models_for_profile_with_config(hub, saved_path, config, None, approval).await
+}
+
+pub async fn list_llm_models_for_profile_with_config(
+    hub: &AiHub, saved_path: &std::path::Path, config: LlmConfig, profile: Option<&str>, approval: RemoteApproval<'_>,
+) -> SessionResult<AiCallOutcome<Vec<ModelInfo>>> {
+    let profile = profile.map(str::trim).filter(|s| !s.is_empty());
+    let base = connection_config(saved_path, config)?;
+    let resolved = base.resolve_profile(profile);
+    let resolved_api_key = resolved.api_key.clone();
+    let secrets = [base.api_key.as_str(), resolved_api_key.as_str()];
+    let preview = match profile {
+        Some(name) => format!("プロファイル「{}」のモデル一覧を取得します。", redact_prompt(name, &secrets)),
+        None => "モデル一覧を取得します。".to_owned(),
+    };
+    if let Err(mut denied) = hub.authorize(&resolved, ("list_llm_models", profile.unwrap_or(""), 0), approval, &preview, "") {
+        if let crate::ai::RemoteSendDenied::Confirmation(prompt) = &mut denied {
+            prompt.endpoint = redact_prompt(&prompt.endpoint, &secrets);
+        }
+        return Ok(denied.into_outcome(0));
     }
-    let api_key = config.api_key.clone();
-    let client = LlmClient::new(config)
-        .map_err(|error| crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))?
+    let client = LlmClient::new(resolved)
+        .map_err(|error| crate::diag_report::redact_credentials(&error.to_string(), &secrets))?
         .with_remote_confirmation();
     match client.list_models().await {
         Ok(models) => Ok(AiCallOutcome::success(0, models)),
         Err(error) => Ok(AiCallOutcome::empty(0)
-            .fail(crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))),
+            .fail(crate::diag_report::redact_credentials(&error.to_string(), &secrets))),
     }
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn test_llm_connection(
     app: AppHandle, hub: State<'_, AiHub>, config: LlmConfig, prompt: Option<String>,
-    allow_remote: Option<bool>, confirm_token: Option<String>,
+    profile: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<ConnectionTestResult>> {
-    test_llm_connection_with_config(&hub, &llm_config_file(&app)?, config, prompt,
+    test_llm_connection_for_profile_with_config(&hub, &llm_config_file(&app)?, config, prompt, profile.as_deref(),
         RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() }).await
 }
 
@@ -164,21 +180,42 @@ pub async fn test_llm_connection_with_config(
     hub: &AiHub, saved_path: &std::path::Path, config: LlmConfig, prompt: Option<String>,
     approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<ConnectionTestResult>> {
-    let mut config = connection_config(saved_path, config)?;
-    let redact = |text: &str| emuera_llm::trim_to_token_budget(&redact_prompt(text, &[config.api_key.as_str()]), 512);
-    let system = redact(&config.system_prompt);
+    test_llm_connection_for_profile_with_config(hub, saved_path, config, prompt, None, approval).await
+}
+
+pub async fn test_llm_connection_for_profile_with_config(
+    hub: &AiHub, saved_path: &std::path::Path, config: LlmConfig, prompt: Option<String>,
+    profile: Option<&str>, approval: RemoteApproval<'_>,
+) -> SessionResult<AiCallOutcome<ConnectionTestResult>> {
+    let profile = profile.map(str::trim).filter(|s| !s.is_empty());
+    let base = connection_config(saved_path, config)?;
+    let mut resolved = base.resolve_profile(profile);
+    let resolved_api_key = resolved.api_key.clone();
+    let secrets = [base.api_key.as_str(), resolved_api_key.as_str()];
+    let redact = |text: &str| emuera_llm::trim_to_token_budget(&redact_prompt(text, &secrets), 512);
+    let system = redact(&resolved.system_prompt);
     let prompt = prompt.as_deref().map(str::trim).filter(|prompt| !prompt.is_empty()).map(redact);
-    let preview = format!("モデル一覧を取得し、接続をテストします。\nSystem: {system}\nPrompt: {}",
+    let head = match profile {
+        Some(name) => format!("プロファイル「{}」のモデル一覧を取得し、接続をテストします。", redact_prompt(name, &secrets)),
+        None => "モデル一覧を取得し、接続をテストします。".to_owned(),
+    };
+    let preview = format!("{head}\nSystem: {system}\nPrompt: {}",
         prompt.as_deref().unwrap_or("（既定のテストメッセージ）"));
-    config.system_prompt = system;
-    if let Err(outcome) = hub.authorize(&config, ("test_llm_connection", "", 0), approval, &preview, "") {
-        return Ok(outcome.into_outcome(0));
+    resolved.system_prompt = system;
+    if let Err(mut denied) = hub.authorize(&resolved, ("test_llm_connection", profile.unwrap_or(""), 0), approval, &preview, "") {
+        if let crate::ai::RemoteSendDenied::Confirmation(prompt) = &mut denied {
+            prompt.endpoint = redact_prompt(&prompt.endpoint, &secrets);
+        }
+        return Ok(denied.into_outcome(0));
     }
-    let api_key = config.api_key.clone();
-    let client = LlmClient::new(config)
-        .map_err(|error| crate::diag_report::redact_credentials(&error.to_string(), &[api_key.as_str()]))?
+    let client = LlmClient::new(resolved)
+        .map_err(|error| crate::diag_report::redact_credentials(&error.to_string(), &secrets))?
         .with_remote_confirmation();
-    Ok(AiCallOutcome::success(0, client.test_connection(prompt.as_deref()).await))
+    let mut result = client.test_connection(prompt.as_deref()).await;
+    if let Some(err) = result.error.take() {
+        result.error = Some(crate::diag_report::redact_credentials(&err, &secrets));
+    }
+    Ok(AiCallOutcome::success(0, result))
 }
 
 #[tauri::command(rename_all = "snake_case")]

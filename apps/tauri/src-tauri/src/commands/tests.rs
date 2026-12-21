@@ -39,6 +39,31 @@ fn url_credentials_become_secrets_but_short_usernames_do_not() {
 }
 
 #[test]
+fn collect_llm_config_secrets_includes_saved_presets_and_nested_profiles() {
+    let mut preset = emuera_llm::LlmSavedPreset::from_config("cloud", &emuera_llm::LlmConfig::default());
+    preset.base_url = "https://user:preseturlpw@preset.example/v1".into();
+    preset.api_key = "sk-saved-preset-root".into();
+    preset.profiles.insert("translate".into(), emuera_llm::LlmProfileOverride {
+        base_url: Some("https://user:nestedurlpw@nested.example/v1".into()),
+        api_key: Some("sk-saved-preset-profile".into()),
+        ..Default::default()
+    });
+    let cfg = emuera_llm::LlmConfig {
+        saved_presets: vec![preset],
+        ..Default::default()
+    };
+    let secrets = collect_llm_config_secrets(&cfg);
+    for expected in [
+        "sk-saved-preset-root",
+        "preseturlpw",
+        "sk-saved-preset-profile",
+        "nestedurlpw",
+    ] {
+        assert!(secrets.iter().any(|s| s == expected), "missing {expected} in {secrets:?}");
+    }
+}
+
+#[test]
 fn editor_filter_is_windows_only() {
     assert_eq!(editor_executable_filter("windows"), Some(("Executable", &["exe", "cmd", "bat"][..])));
     assert_eq!(editor_executable_filter("linux"), None);
