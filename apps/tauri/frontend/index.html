@@ -38,6 +38,10 @@
 
     <button type="button" id="jump-latest" class="jump-latest chrome-float hidden" title="最新の行へ (Ctrl+End)">最新へ ↓<span class="new-dot" aria-hidden="true"></span></button>
     <div id="zoom-indicator" class="zoom-indicator chrome-float hidden" aria-live="polite"></div>
+    <div id="ai-subtitle-overlay" class="ai-subtitle-overlay chrome-float hidden" aria-live="polite">
+      <div id="ai-subtitle-overlay-text" class="ai-subtitle-overlay-text"></div>
+      <button type="button" id="ai-subtitle-overlay-hide" class="icon" title="オーバーレイ字幕を隠す" aria-label="オーバーレイ字幕を隠す">×</button>
+    </div>
   </main>
 
   <section id="launcher" class="launcher" aria-label="ゲームを開く">
@@ -83,18 +87,58 @@
     </nav>
     <section id="ai-term" class="ai-pane">
       <p id="ai-term-source">ゲーム画面で文字を選択してください。</p>
-      <button id="ai-explain" type="button" disabled>解説</button>
-      <button id="ai-translate" type="button" disabled>翻訳</button>
+      <div class="ai-term-actions">
+        <button id="ai-explain" type="button" disabled>解説</button>
+        <button id="ai-translate" type="button" disabled>翻訳</button>
+        <select id="ai-term-lang" class="ai-lang-select" aria-label="翻訳先の言語"></select>
+      </div>
+      <div class="ai-prompt ai-scene-qa">
+        <input id="ai-scene-question" type="text" placeholder="この場面について質問…" aria-label="場面について質問">
+        <button id="ai-scene-ask" type="button" disabled>質問する</button>
+      </div>
       <pre id="ai-term-result" class="ai-result"></pre>
     </section>
     <section id="ai-subtitle" class="ai-pane" hidden>
-      <button id="ai-subtitle-toggle" type="button" aria-pressed="false">リアルタイム字幕 OFF</button>
+      <div class="ai-subtitle-controls">
+        <button id="ai-subtitle-toggle" type="button" aria-pressed="false">リアルタイム字幕 OFF</button>
+        <select id="ai-subtitle-lang" class="ai-lang-select" aria-label="翻訳先の言語"></select>
+      </div>
+      <label class="ai-inline-check">
+        <input id="ai-subtitle-overlay-toggle" type="checkbox" checked>
+        <span>ドロワー閉鎖時にオーバーレイ表示</span>
+      </label>
       <pre id="ai-subtitle-result" class="ai-result"></pre>
+      <details id="ai-glossary-section" class="ai-glossary">
+        <summary>翻訳辞書（カスタム用語）</summary>
+        <div class="ai-glossary-form">
+          <input id="ai-glossary-source" type="text" placeholder="原文の用語" aria-label="原文の用語">
+          <input id="ai-glossary-target" type="text" placeholder="訳語" aria-label="訳語">
+          <input id="ai-glossary-note" type="text" placeholder="補足（任意）" aria-label="補足（任意）">
+          <button id="ai-glossary-add" type="button">用語を追加</button>
+        </div>
+        <p id="ai-glossary-status" class="ai-glossary-status" role="status"></p>
+        <ul id="ai-glossary-list" class="ai-glossary-list"></ul>
+      </details>
     </section>
     <section id="ai-story" class="ai-pane" hidden>
       <pre id="ai-story-summary" class="ai-result"></pre>
+      <div id="ai-story-edit-box" class="ai-story-edit-box hidden">
+        <textarea id="ai-story-editor" class="ai-story-editor" rows="5" placeholder="あらすじを編集…" aria-label="あらすじを編集"></textarea>
+        <div class="ai-story-actions">
+          <button id="ai-story-save" type="button" class="primary">保存</button>
+          <button id="ai-story-edit-cancel" type="button">キャンセル</button>
+        </div>
+      </div>
+      <div class="ai-story-actions">
+        <button id="ai-story-update" type="button">あらすじを更新</button>
+        <button id="ai-story-edit" type="button">編集</button>
+      </div>
+      <p id="ai-story-status" class="ai-story-status" role="status"></p>
       <ul id="ai-story-slots"></ul>
-      <button id="ai-story-update" type="button">あらすじを更新</button>
+      <details id="ai-story-history-section" class="ai-story-history-section">
+        <summary>履歴タイムライン</summary>
+        <ul id="ai-story-history" class="ai-story-history"></ul>
+      </details>
     </section>
     <section id="ai-choices" class="ai-pane" hidden>
       <div class="ai-prompt">

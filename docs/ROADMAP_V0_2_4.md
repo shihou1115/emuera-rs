@@ -89,9 +89,9 @@
 テキスト選択なしでも現在の場面や選択肢について質問できるようにし、バックエンド実装済みの `translate_text` `target_lang` 引数を GUI へ配線する。
 
 - **受け入れ条件**:
-  - [ ] 新コマンド `ask_scene_question`（`fast_ui` プロファイル・SSE ストリーミング・直近ログ＋登場キャラ＋表示中選択肢を `<untrusted:context>` 隔離・主人公名マスク・エポック保護付き）を実装し、解説タブの質問入力欄から送信できる
-  - [ ] 解説タブ・字幕タブに翻訳先言語セレクト（`ja / en / zh-CN / zh-TW / ko`）を追加し、設定の `translate_lang` を初期値としつつその場で `translate_text` の `target_lang` を切り替えられる（切替時は字幕の訳済み行記録をリセット）
-  - [ ] 5 言語 i18n と単体・統合テストを通過する
+  - [x] 新コマンド `ask_scene_question`（`fast_ui` プロファイル・SSE ストリーミング・直近ログ＋登場キャラ＋表示中選択肢を `<untrusted:context>` 隔離・主人公名マスク・エポック保護付き）を実装し、解説タブの質問入力欄から送信できる
+  - [x] 解説タブ・字幕タブに翻訳先言語セレクト（`ja / en / zh-CN / zh-TW / ko`）を追加し、設定の `translate_lang` を初期値としつつその場で `translate_text` の `target_lang` を切り替えられる（切替時は字幕の訳済み行記録をリセット）
+  - [x] 5 言語 i18n と単体・統合テストを通過する
 - **確認コマンド**:
   - `cargo test --locked -p emuera-tauri`
   - `Push-Location apps/tauri/frontend; node --test; Pop-Location`
@@ -106,10 +106,10 @@
 ドロワーを閉じて広い画面のまま字幕を読めるようにし、長編プレイでの固有名詞・口調・用語の訳ブレを防ぐ。
 
 - **受け入れ条件**:
-  - [ ] `sidecar.rs` に `<app_data_dir>/ai_sidecars/<game_key>/glossary.json` の原子的読み書き（`GlossaryEntry { source, target, note }`、件数・文字数上限付き、ゲームフォルダ非変更）を追加し、`get_translation_glossary` / `save_translation_glossary` を実装する
-  - [ ] `translate_text` へ辞書エントリ（現在ログ出現語句を優先してトークン予算内へ収容、`<untrusted:context>` 隔離）を自動注入する
-  - [ ] ドロワー非表示時に画面下部へ半透明表示できるオーバーレイ字幕バー（表示 ON/OFF・クリック透過／最小化配慮）と、字幕タブ内の辞書編集 UI を実装する
-  - [ ] 5 言語 i18n とサイドカー・プロンプト注入・フロントエンドテストを通過する
+  - [x] `sidecar.rs` に `<app_data_dir>/ai_sidecars/<game_key>/glossary.json` の原子的読み書き（`GlossaryEntry { source, target, note }`、件数・文字数上限付き、ゲームフォルダ非変更）を追加し、`get_translation_glossary` / `save_translation_glossary` を実装する
+  - [x] `translate_text` へ辞書エントリ（現在ログ出現語句を優先してトークン予算内へ収容、`<untrusted:context>` 隔離）を自動注入する
+  - [x] ドロワー非表示時に画面下部へ半透明表示できるオーバーレイ字幕バー（表示 ON/OFF・クリック透過／最小化配慮）と、字幕タブ内の辞書編集 UI を実装する
+  - [x] 5 言語 i18n とサイドカー・プロンプト注入・フロントエンドテストを通過する
 - **確認コマンド**:
   - `cargo test --locked -p emuera-tauri`
   - `Push-Location apps/tauri/frontend; node --test; Pop-Location`
@@ -124,9 +124,9 @@
 AI 要約の誤認識を手動修正・ロールバックできるようにし、非日本語 UI ユーザーの体験を改善する。
 
 - **受け入れ条件**:
-  - [ ] `StoryBookmarks` に `#[serde(default)] pub history: Vec<BookmarkRevision>`（最大 20 件、`summary` / `last_summarized_lines` / `updated_at` / `source`）を追加し、手動編集保存（`save_story_bookmark`）と履歴復元（`restore_story_bookmark`）を実装する（旧 `bookmarks.json` 互換維持）
-  - [ ] 既存 `ui_error::explanation_language(ui_lang)` を `explain_term` / `ask_scene_question` / `update_story_bookmark` / `filter_choices` / `analyze_debug_trace` / `suggest_debug_watches` / `draft_key_macro` へ横展開する（フロントエンドの `currentLanguage()` を渡し、未指定時は従来通り日本語）
-  - [ ] 5 言語 i18n と旧形式互換・履歴上限・言語指定テストを通過する
+  - [x] `StoryBookmarks` に `#[serde(default)] pub history: Vec<BookmarkRevision>`（最大 20 件、`summary` / `last_summarized_lines` / `updated_at` / `source`）を追加し、手動編集保存（`save_story_bookmark`）と履歴復元（`restore_story_bookmark`）を実装する（旧 `bookmarks.json` 互換維持）
+  - [x] 既存 `ui_error::explanation_language(ui_lang)` を `explain_term` / `ask_scene_question` / `update_story_bookmark` / `filter_choices` / `analyze_debug_trace` / `suggest_debug_watches` / `draft_key_macro` へ横展開する（フロントエンドの `currentLanguage()` を渡し、未指定時は従来通り日本語）
+  - [x] 5 言語 i18n と旧形式互換・履歴上限・言語指定テストを通過する
 - **確認コマンド**:
   - `cargo test --locked -p emuera-tauri`
   - `Push-Location apps/tauri/frontend; node --test; Pop-Location`
@@ -138,10 +138,10 @@ AI 要約の誤認識を手動修正・ロールバックできるようにし�
 - **規模**: M
 
 ### Checkpoint 2（Phase 2 完了基準）
-- [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings` 警告ゼロ
-- [ ] `cargo test --locked --workspace`（デバッグ）失敗ゼロ
-- [ ] `node --test`（`apps/tauri/frontend`、`i18n.test.mjs` 含む）全件通過
-- [ ] `python -B -m unittest discover -s scripts -p "test_*.py"` 通過
+- [x] `cargo clippy --locked --workspace --all-targets -- -D warnings` 警告ゼロ
+- [x] `cargo test --locked --workspace`（デバッグ）失敗ゼロ
+- [x] `node --test`（`apps/tauri/frontend`、`i18n.test.mjs` 含む）全件通過
+- [x] `python -B -m unittest discover -s scripts -p "test_*.py"` 通過
 
 ---
 

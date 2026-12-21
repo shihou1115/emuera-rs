@@ -1290,7 +1290,7 @@ WAIT"#);
             });
             let result = update_bookmark(&host, &hub, BookmarkRequest {
                 app_data: &app_data.0, config: &config, request_id: "story",
-                slot_key: Some(index.to_string()), allow_remote: false, confirm_token: None,
+                slot_key: Some(index.to_string()), ui_lang: None, allow_remote: false, confirm_token: None,
             }, |_| {}).await.unwrap();
             assert!(result.ok, "{result:?}");
             let stored = sidecar::load_bookmarks(&app_data.0, &game.0, "").unwrap();
@@ -1720,6 +1720,131 @@ WAIT"#);
             session.get_session_state().pending_input))).unwrap();
         assert_eq!(before, after);
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn phase_two_scene_qa_glossary_bookmark_history_and_ui_lang() {
+        use emuera_tauri::commands::{
+            ask_scene_question_with_config, get_translation_glossary_in_dir,
+            restore_story_bookmark_in_dir, save_story_bookmark_in_dir,
+            save_translation_glossary_in_dir, translate_text_with_config,
+            suggest_debug_watches_in_lang_with_config, analyze_debug_trace_in_lang_with_config,
+            filter_choices_in_lang_with_config, draft_key_macro_in_lang_with_config,
+        };
+        let game = fixture(concat!(
+            "ADDCHARA 0\nADDCHARA 1\n",
+            "TARGET = 1\n",
+            "PRINTL Welcome to the Cafe!\n",
+            "PRINTBUTTON \"Order coffee\", 1\n",
+            "INPUT 0\n",
+        ));
+        game.write("csv/chara0.csv", "番号,0\n名前,SecretHero\n呼び名,SecretHero\n");
+        game.write("csv/chara1.csv", "番号,1\n名前,Mina\n呼び名,Mina\n");
+        let host = phase_two_host(&game);
+        let app_data = TempDir::new();
+        let hub = AiHub::default();
+
+        // 1. ask_scene_question rejects empty question & includes scene + masks player + respects ui_lang
+        let (listener, config) = mock().await;
+        assert!(ask_scene_question_with_config(
+            &host, &hub, &config, "qa-empty", "   ", Some("en"), RemoteApproval::default(), |_| {},
+        ).await.unwrap().error.as_deref() == Some("質問を入力してください"));
+        let server = tokio::spawn(async move {
+            let (socket, body) = receive(&listener).await;
+            let system = body["messages"][0]["content"].as_str().unwrap_or_default();
+            let user = body["messages"][1]["content"].as_str().unwrap_or_default();
+            assert!(system.contains("in English"), "{system}");
+            assert!(user.contains("Mina"), "{user}");
+            assert!(user.contains("Order coffee"), "{user}");
+            assert!(user.contains("Who is here?"), "{user}");
+            assert!(!user.contains("SecretHero"), "player name must be masked: {user}");
+            stream_reply(socket, "Mina is here.").await;
+        });
+        let qa = ask_scene_question_with_config(
+            &host, &hub, &config, "qa-1", "Who is here?", Some("en"), RemoteApproval::default(), |_| {},
+        ).await.unwrap();
+        assert!(qa.ok, "{qa:?}");
+        assert_eq!(qa.data.unwrap().text, "Mina is here.");
+        server.await.unwrap();
+
+        // 2. Glossary save/load stays outside game_dir and injects prioritized terms into translate_text
+        let saved_glossary = save_translation_glossary_in_dir(
+            &app_data.0, &host, &hub,
+            vec![
+                sidecar::GlossaryEntry { source: "UnusedTerm".into(), target: "未使用".into(), note: String::new() },
+                sidecar::GlossaryEntry { source: "Cafe".into(), target: "喫茶ひだまり".into(), note: "店名".into() },
+            ],
+        ).await.unwrap();
+        assert_eq!(saved_glossary.entries.len(), 2);
+        assert_eq!(get_translation_glossary_in_dir(&app_data.0, &host).await.unwrap(), saved_glossary);
+        assert!(!game.0.join("glossary.json").exists());
+        assert!(!game.0.join("ai_sidecars").exists());
+        let (listener, config) = mock().await;
+        let server = tokio::spawn(async move {
+            let (socket, body) = receive(&listener).await;
+            let user = body["messages"][1]["content"].as_str().unwrap_or_default();
+            assert!(user.contains("Glossary (use these translations consistently):"), "{user}");
+            assert!(user.contains("- Cafe => 喫茶ひだまり (店名)"), "{user}");
+            stream_reply(socket, "喫茶ひだまりへようこそ！").await;
+        });
+        let tr = translate_text_with_config(
+            &host, &hub, &config, Some(&app_data.0), "tr-glossary",
+            Some("Welcome to the Cafe!".into()), None, Some("ja"), RemoteApproval::default(), |_| {},
+        ).await.unwrap();
+        assert!(tr.ok, "{tr:?}");
+        server.await.unwrap();
+
+        // 3. Bookmark manual edit + AI update + restore history + ui_lang propagation
+        let manual1 = save_story_bookmark_in_dir(&app_data.0, &host, &hub, "Manual v1".into(), None).await.unwrap();
+        assert_eq!(manual1.rolling_summary, "Manual v1");
+        assert_eq!(manual1.last_source, "manual");
+        let (listener, config) = mock().await;
+        let server = tokio::spawn(async move {
+            let (socket, body) = receive(&listener).await;
+            let system = body["messages"][0]["content"].as_str().unwrap_or_default();
+            assert!(system.contains("in Korean"), "{system}");
+            stream_reply(socket, "AI v2").await;
+        });
+        let ai2 = update_bookmark(&host, &hub, BookmarkRequest {
+            app_data: &app_data.0, config: &config, request_id: "bm-ko",
+            slot_key: None, ui_lang: Some("ko"), allow_remote: false, confirm_token: None,
+        }, |_| {}).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(ai2.data.unwrap().history[0].summary, "Manual v1");
+        let restored = restore_story_bookmark_in_dir(&app_data.0, &host, &hub, 0).await.unwrap();
+        assert_eq!(restored.rolling_summary, "Manual v1");
+        assert_eq!(restored.last_source, "restore");
+        assert_eq!(restored.history[0].summary, "AI v2");
+
+        // 4. ui_lang propagation across remaining AI assist commands
+        let check_lang = |listener: TcpListener, expected: &'static str, name: &'static str, data: Value| {
+            tokio::spawn(async move {
+                let (socket, body) = receive(&listener).await;
+                let system = body["messages"][0]["content"].as_str().unwrap_or_default();
+                assert!(system.contains(expected), "{name} system prompt missing {expected}: {system}");
+                let payload = json!({
+                    "model": "mock",
+                    "choices": [{ "finish_reason": "stop", "message": { "content": data.to_string() } }]
+                }).to_string();
+                reply(socket, "application/json", &payload).await;
+            })
+        };
+        let (l, c) = mock().await;
+        let s = check_lang(l, "Use English", "suggest_debug_watches", json!({"summary":"s","suggestions":[]}));
+        assert!(suggest_debug_watches_in_lang_with_config(&host, &hub, async { Ok(c) }, "w-en".into(), "g".into(), Some("en"), RemoteApproval::default()).await.unwrap().ok);
+        s.await.unwrap();
+        let (l, c) = mock().await;
+        let s = check_lang(l, "in Traditional Chinese", "analyze_debug_trace", json!({"summary":"s","hypotheses":[],"suggested_watches":[],"cautions":[]}));
+        assert!(analyze_debug_trace_in_lang_with_config(&host, &hub, async { Ok(c) }, "t-tw".into(), Some("q".into()), None, Some("zh-TW"), RemoteApproval::default()).await.unwrap().ok);
+        s.await.unwrap();
+        let (l, c) = mock().await;
+        let s = check_lang(l, "in Simplified Chinese", "filter_choices", json!({"summary":"s","matches":[]}));
+        assert!(filter_choices_in_lang_with_config(&host, &hub, async { Ok(c) }, "f-cn".into(), "g".into(), Some("zh-CN"), RemoteApproval::default()).await.unwrap().ok);
+        s.await.unwrap();
+        let (l, c) = mock().await;
+        let s = check_lang(l, "in Korean", "draft_key_macro", json!({"summary":"s","sequence":"1","explanation":"e","cautions":[]}));
+        assert!(draft_key_macro_in_lang_with_config(&host, &hub, async { Ok(c) }, "m-ko".into(), "g".into(), Some("ko"), RemoteApproval::default()).await.unwrap().ok);
+        s.await.unwrap();
     }
 
     #[tokio::test]

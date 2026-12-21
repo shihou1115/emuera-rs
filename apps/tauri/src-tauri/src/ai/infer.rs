@@ -31,7 +31,7 @@ impl AiHub {
             // 原因分析は長い推論が要るため詳細デバッグ用。未設定なら structured_json を使う。
             "analyze_debug_trace" if spec.config.profile_override("deep_debug").is_some() => "deep_debug",
             "analyze_debug_trace" => "structured_json",
-            "explain_term" => "fast_ui",
+            "explain_term" | "ask_scene_question" => "fast_ui",
             "update_story_bookmark" => "story",
             "semantic_search_log" => "embedding",
             feature => feature,

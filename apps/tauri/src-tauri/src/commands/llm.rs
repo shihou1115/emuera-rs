@@ -458,20 +458,115 @@ pub(super) fn emit_stream(app: &AppHandle, event: LlmStreamEvent) {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
 pub async fn explain_term(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
-    selected_text: String, allow_remote: Option<bool>, confirm_token: Option<String>,
+    selected_text: String, ui_lang: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<TextAiResult>> {
     let snapshot = host.call_await(|session| Ok(session.snapshot_player_context(12, 2000))).await?;
     let config = get_llm_config(app.clone()).await?;
+    let (_, lang) = crate::ui_error::explanation_language(ui_lang.as_deref());
     let context = format!("Game: {}\nRecent text:\n{}\nSelected term:\n{selected_text}", snapshot.title, snapshot.plain_tail);
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
+    let instruction = format!("Explain the selected term in {lang} using the available context. Mark uncertainty and avoid spoilers.");
     sync_player_names(&host, &hub).await;
     let outcome = hub.stream_text(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
         config: &config, id: &request_id, feature: "explain_term", epoch: snapshot.epoch,
         allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref(), context: &context, redact: &[path.as_ref()],
-    }, "Explain the selected term in Japanese using the available context. Mark uncertainty and avoid spoilers.", |event| emit_stream(&app, event)).await;
+    }, &instruction, |event| emit_stream(&app, event)).await;
     reconcile_ai_outcome(&host, outcome).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
+pub async fn ask_scene_question(
+    app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
+    question: String, ui_lang: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
+) -> SessionResult<AiCallOutcome<TextAiResult>> {
+    let config = get_llm_config(app.clone()).await?;
+    ask_scene_question_with_config(&host, &hub, &config, &request_id, &question, ui_lang.as_deref(),
+        RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() },
+        |event| emit_stream(&app, event)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn ask_scene_question_with_config(
+    host: &SessionHost, hub: &AiHub, config: &LlmConfig, request_id: &str, question: &str,
+    ui_lang: Option<&str>, approval: RemoteApproval<'_>, emit: impl Fn(LlmStreamEvent) + Send + Sync,
+) -> SessionResult<AiCallOutcome<TextAiResult>> {
+    let snapshot = host.call_await(|session| Ok(session.snapshot_player_context(24, 2400))).await?;
+    if !snapshot.loaded {
+        return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("No game loaded")).await;
+    }
+    let question = question.trim();
+    if question.is_empty() {
+        return Ok(AiCallOutcome::empty(snapshot.epoch).fail("質問を入力してください"));
+    }
+    let characters = snapshot.characters.iter().map(|c| {
+        let attrs: Vec<&str> = c.attributes.iter().take(6).map(String::as_str).collect();
+        let role = if c.role.is_empty() { "other" } else { c.role.as_str() };
+        if attrs.is_empty() {
+            format!("- {} ({}) [{role}]", c.name, c.callname)
+        } else {
+            format!("- {} ({}) [{role}]: {}", c.name, c.callname, attrs.join(", "))
+        }
+    }).collect::<Vec<_>>().join("\n");
+    let choices = snapshot.buttons.iter().take(24)
+        .map(|b| format!("- {} ({})", b.label, b.value))
+        .collect::<Vec<_>>().join("\n");
+    let context = format!(
+        "Game: {}\nCharacters:\n{characters}\nVisible choices:\n{choices}\nRecent text:\n{}\nQuestion:\n{question}",
+        snapshot.title, snapshot.plain_tail
+    );
+    let (_, lang) = crate::ui_error::explanation_language(ui_lang);
+    let instruction = format!(
+        "Answer the player's question about the current game scene concisely in {lang} using only the provided context. Mark uncertainty and avoid spoilers."
+    );
+    let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
+    sync_player_names(host, hub).await;
+    let outcome = hub.stream_text(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
+        config, id: request_id, feature: "ask_scene_question", epoch: snapshot.epoch,
+        allow_remote: approval.allow_remote, confirm_token: approval.confirm_token, context: &context, redact: &[path.as_ref()],
+    }, &instruction, emit).await;
+    reconcile_ai_outcome(host, outcome).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_translation_glossary(app: AppHandle, host: State<'_, SessionHost>) -> SessionResult<sidecar::TranslationGlossary> {
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    get_translation_glossary_in_dir(&app_data, &host).await
+}
+
+pub async fn get_translation_glossary_in_dir(
+    app_data: &std::path::Path, host: &SessionHost,
+) -> SessionResult<sidecar::TranslationGlossary> {
+    let snapshot = host.call_await(|session| Ok(session.snapshot_diagnostic_context(None, 0))).await?;
+    let Some(dir) = snapshot.game_dir else { return Ok(sidecar::TranslationGlossary::default()) };
+    sidecar::load_glossary(app_data, &dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn save_translation_glossary(
+    app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, entries: Vec<sidecar::GlossaryEntry>,
+) -> SessionResult<sidecar::TranslationGlossary> {
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    save_translation_glossary_in_dir(&app_data, &host, &hub, entries).await
+}
+
+pub async fn save_translation_glossary_in_dir(
+    app_data: &std::path::Path, host: &SessionHost, hub: &AiHub, entries: Vec<sidecar::GlossaryEntry>,
+) -> SessionResult<sidecar::TranslationGlossary> {
+    let snapshot = host.call_await(|session| Ok(session.snapshot_diagnostic_context(None, 0))).await?;
+    let Some(dir) = snapshot.game_dir else { return Err("No game loaded".into()) };
+    let clean = sidecar::validate_glossary_entries(&entries)?;
+    let _guard = hub.glossary.lock().unwrap_or_else(|e| e.into_inner());
+    let glossary = sidecar::TranslationGlossary {
+        game_key: sidecar::game_key(&dir),
+        entries: clean,
+        updated_at: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+    };
+    sidecar::save_glossary(app_data, &dir, &glossary).map_err(|e| e.to_string())?;
+    Ok(glossary)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -480,9 +575,22 @@ pub async fn translate_text(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
     text_override: Option<String>, since_line: Option<usize>, target_lang: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<TranslationResult>> {
-    let snapshot = host.call_await(move |session| Ok(session.snapshot_turn_delta(since_line.unwrap_or_default()))).await?;
     let config = get_llm_config(app.clone()).await?;
-    let lang = target_lang.filter(|lang| !lang.trim().is_empty()).unwrap_or_else(|| config.translate_lang.clone());
+    let app_data = app.path().app_data_dir().ok();
+    translate_text_with_config(&host, &hub, &config, app_data.as_deref(), &request_id,
+        text_override, since_line, target_lang.as_deref(),
+        RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() },
+        |event| emit_stream(&app, event)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn translate_text_with_config(
+    host: &SessionHost, hub: &AiHub, config: &LlmConfig, app_data: Option<&std::path::Path>,
+    request_id: &str, text_override: Option<String>, since_line: Option<usize>, target_lang: Option<&str>,
+    approval: RemoteApproval<'_>, emit: impl Fn(LlmStreamEvent) + Send + Sync,
+) -> SessionResult<AiCallOutcome<TranslationResult>> {
+    let snapshot = host.call_await(move |session| Ok(session.snapshot_turn_delta(since_line.unwrap_or_default()))).await?;
+    let lang = target_lang.filter(|lang| !lang.trim().is_empty()).map(str::to_owned).unwrap_or_else(|| config.translate_lang.clone());
     let target = crate::ai::language_name(&lang).to_owned();
     // Live subtitles (no explicit text): send only lines that were not translated before.
     let subtitle = text_override.is_none();
@@ -512,18 +620,28 @@ pub async fn translate_text(
     if subtitle && hub.circuit_paused() {
         return Ok(circuit_paused_outcome(snapshot.epoch, &hub.circuit_status()));
     }
-    let context = format!("Target language: {target}\nCharacter names: {}\nSource:\n{source_text}", snapshot.glossary_names.join(", "));
+    let glossary_block = app_data
+        .zip(snapshot.game_dir.as_deref())
+        .and_then(|(app_data, dir)| sidecar::load_glossary(app_data, dir).ok())
+        .map(|glossary| {
+            let selected = sidecar::select_glossary_for_text(&glossary.entries, &source_text, 400);
+            selected.into_iter().map(sidecar::format_glossary_entry).collect::<Vec<_>>().join("\n")
+        })
+        .filter(|block| !block.is_empty())
+        .map(|block| format!("\nGlossary (use these translations consistently):\n{block}"))
+        .unwrap_or_default();
+    let context = format!("Target language: {target}\nCharacter names: {}{glossary_block}\nSource:\n{source_text}", snapshot.glossary_names.join(", "));
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
-    sync_player_names(&host, &hub).await;
+    sync_player_names(host, hub).await;
     let outcome = hub.stream_text(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
-        config: &config, id: &request_id, feature: "translate", epoch: snapshot.epoch,
-        allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref(), context: &context, redact: &[path.as_ref()],
-    }, "Translate only the source text into the specified target language. Preserve names and line breaks.", |event| emit_stream(&app, event)).await;
+        config, id: request_id, feature: "translate", epoch: snapshot.epoch,
+        allow_remote: approval.allow_remote, confirm_token: approval.confirm_token, context: &context, redact: &[path.as_ref()],
+    }, "Translate only the source text into the specified target language. Preserve names and line breaks.", emit).await;
     if subtitle && outcome.ok {
         let lines: Vec<&str> = fresh_lines.iter().map(String::as_str).collect();
         hub.subtitles.lock().unwrap_or_else(|e| e.into_inner()).remember(&lang, &lines);
     }
-    reconcile_ai_outcome(&host, outcome.map(|result| TranslationResult { source_text, translated_text: result.text,
+    reconcile_ai_outcome(host, outcome.map(|result| TranslationResult { source_text, translated_text: result.text,
         total_lines: snapshot.total_lines, model: result.model, elapsed_ms: result.elapsed_ms, unchanged: false })).await
 }
 
@@ -536,15 +654,70 @@ pub async fn get_story_bookmarks(app: AppHandle, host: State<'_, SessionHost>) -
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn save_story_bookmark(
+    app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>,
+    summary: String, slot_key: Option<String>,
+) -> SessionResult<StoryBookmarks> {
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    save_story_bookmark_in_dir(&app_data, &host, &hub, summary, slot_key).await
+}
+
+pub async fn save_story_bookmark_in_dir(
+    app_data: &std::path::Path, host: &SessionHost, hub: &AiHub,
+    summary: String, slot_key: Option<String>,
+) -> SessionResult<StoryBookmarks> {
+    let identity = host.call_await(|session| Ok(session.snapshot_diagnostic_context(None, 0))).await?;
+    let Some(dir) = identity.game_dir else { return Err("No game loaded".into()) };
+    let summary = summary.trim().to_owned();
+    if summary.chars().count() > sidecar::MAX_BOOKMARK_SUMMARY_CHARS {
+        return Err("あらすじは 8000 文字以内で入力してください".into());
+    }
+    let _guard = hub.bookmarks.lock().unwrap_or_else(|e| e.into_inner());
+    let mut bookmarks = sidecar::load_bookmarks(app_data, &dir, &identity.title).map_err(|e| e.to_string())?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    bookmarks.game_title = identity.title;
+    bookmarks.record_summary(summary, None, now, "manual");
+    if let Some(slot_key) = slot_key {
+        bookmarks.slots.insert(slot_key.clone(), SlotBookmark {
+            slot_key, summary: bookmarks.rolling_summary.clone(), updated_at: now,
+        });
+    }
+    sidecar::save_bookmarks(app_data, &dir, &bookmarks).map_err(|e| e.to_string())?;
+    Ok(bookmarks)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn restore_story_bookmark(
+    app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, index: usize,
+) -> SessionResult<StoryBookmarks> {
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    restore_story_bookmark_in_dir(&app_data, &host, &hub, index).await
+}
+
+pub async fn restore_story_bookmark_in_dir(
+    app_data: &std::path::Path, host: &SessionHost, hub: &AiHub, index: usize,
+) -> SessionResult<StoryBookmarks> {
+    let identity = host.call_await(|session| Ok(session.snapshot_diagnostic_context(None, 0))).await?;
+    let Some(dir) = identity.game_dir else { return Err("No game loaded".into()) };
+    let _guard = hub.bookmarks.lock().unwrap_or_else(|e| e.into_inner());
+    let mut bookmarks = sidecar::load_bookmarks(app_data, &dir, &identity.title).map_err(|e| e.to_string())?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    bookmarks.restore_revision(index, now)?;
+    sidecar::save_bookmarks(app_data, &dir, &bookmarks).map_err(|e| e.to_string())?;
+    Ok(bookmarks)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
 pub async fn update_story_bookmark(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
-    slot_key: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
+    slot_key: Option<String>, ui_lang: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<StoryBookmarks>> {
     let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let config = get_llm_config(app.clone()).await?;
     update_bookmark(&host, &hub, BookmarkRequest {
         app_data: &app_data, config: &config, request_id: &request_id,
-        slot_key, allow_remote: allow_remote.unwrap_or_default(), confirm_token,
+        slot_key, ui_lang: ui_lang.as_deref(), allow_remote: allow_remote.unwrap_or_default(), confirm_token,
     }, |event| emit_stream(&app, event)).await
 }
 
@@ -553,6 +726,7 @@ pub struct BookmarkRequest<'a> {
     pub config: &'a LlmConfig,
     pub request_id: &'a str,
     pub slot_key: Option<String>,
+    pub ui_lang: Option<&'a str>,
     pub allow_remote: bool,
     pub confirm_token: Option<String>,
 }
@@ -561,7 +735,7 @@ pub async fn update_bookmark(
     host: &SessionHost, hub: &AiHub, request: BookmarkRequest<'_>,
     emit: impl Fn(LlmStreamEvent) + Send + Sync,
 ) -> SessionResult<AiCallOutcome<StoryBookmarks>> {
-    let BookmarkRequest { app_data, config, request_id, slot_key, allow_remote, confirm_token } = request;
+    let BookmarkRequest { app_data, config, request_id, slot_key, ui_lang, allow_remote, confirm_token } = request;
     let identity = host.call_await(|session| Ok(session.snapshot_diagnostic_context(None, 0))).await?;
     let Some(dir) = identity.game_dir else { return Ok(AiCallOutcome::empty(identity.epoch).fail("No game loaded")) };
     let baseline = sidecar::load_bookmarks(app_data, &dir, &identity.title).map_err(|e| e.to_string())?;
@@ -576,11 +750,13 @@ pub async fn update_bookmark(
     let context = format!("Game: {}\nPrevious summary:\n{}\nNew events:\n{}",
         snapshot.title, baseline.rolling_summary, snapshot.new_lines_text);
     let path = dir.to_string_lossy();
+    let (_, lang) = crate::ui_error::explanation_language(ui_lang);
+    let instruction = format!("Update the story recap in {lang} from the previous summary and new events. Return only the concise recap.");
     sync_player_names(host, hub).await;
     let mut outcome = hub.stream_text(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
         config, id: request_id, feature: "update_story_bookmark", epoch: snapshot.epoch,
         allow_remote, confirm_token: confirm_token.as_deref(), context: &context, redact: &[path.as_ref()],
-    }, "Update the story recap in Japanese from the previous summary and new events. Return only the concise recap.", emit).await;
+    }, &instruction, emit).await;
     let result = outcome.data.take();
     let mut outcome = outcome.map(|_| StoryBookmarks::default());
     let Some(result) = result else { return Ok(outcome) };
@@ -596,13 +772,12 @@ pub async fn update_bookmark(
         return Ok(outcome.fail("Story bookmarks changed during inference"));
     }
     let mut bookmarks = baseline;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     bookmarks.game_title = snapshot.title;
-    bookmarks.rolling_summary = result.text;
-    bookmarks.last_summarized_lines = snapshot.total_lines;
-    bookmarks.updated_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    bookmarks.record_summary(result.text, Some(snapshot.total_lines), now, "ai");
     if let Some(slot_key) = slot_key {
         bookmarks.slots.insert(slot_key.clone(), SlotBookmark {
-            slot_key, summary: bookmarks.rolling_summary.clone(), updated_at: bookmarks.updated_at,
+            slot_key, summary: bookmarks.rolling_summary.clone(), updated_at: now,
         });
     }
     sidecar::save_bookmarks(app_data, &dir, &bookmarks).map_err(|e| e.to_string())?;

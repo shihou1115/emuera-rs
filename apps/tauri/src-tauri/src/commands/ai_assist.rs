@@ -94,16 +94,25 @@ pub(super) async fn validate_ai_watches(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
 pub async fn suggest_debug_watches(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
-    goal: String, allow_remote: Option<bool>, confirm_token: Option<String>,
+    goal: String, ui_lang: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
-    suggest_debug_watches_with_config(&host, &hub, get_llm_config(app), request_id, goal, RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() }).await
+    suggest_debug_watches_in_lang_with_config(&host, &hub, get_llm_config(app), request_id, goal, ui_lang.as_deref(),
+        RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() }).await
 }
 
 pub async fn suggest_debug_watches_with_config(
     host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
     goal: String, approval: RemoteApproval<'_>,
+) -> SessionResult<AiCallOutcome<serde_json::Value>> {
+    suggest_debug_watches_in_lang_with_config(host, hub, config, request_id, goal, None, approval).await
+}
+
+pub async fn suggest_debug_watches_in_lang_with_config(
+    host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
+    goal: String, ui_lang: Option<&str>, approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
     let (snapshot, game_dir, goal) = host.call_await(move |session| Ok((
         session.snapshot_debug_metadata(&goal, 48), session.snapshot_diagnostic_context(None, 0).game_dir, goal,
@@ -117,10 +126,11 @@ pub async fn suggest_debug_watches_with_config(
     let string = json!({"type": "string"});
     let watch = object_schema(&[("expr", string.clone()), ("label", string.clone()), ("reason", string.clone())]);
     let schema = object_schema(&[("summary", string), ("suggestions", json!({"type": "array", "items": watch, "maxItems": 8}))]);
+    let (_, lang) = crate::ui_error::explanation_language(ui_lang);
+    let instruction = format!("Suggest up to 8 read-only ERB watch expressions. Use {lang} for the summary, labels and reasons.");
     sync_player_names(host, hub).await;
     let outcome = hub.structured(&phase_two_request!(config, request_id, "suggest_debug_watches", snapshot,
-        approval, context, path, High, false),
-        "Suggest up to 8 read-only ERB watch expressions. Use Japanese for the summary, labels and reasons.", schema, || None).await;
+        approval, context, path, High, false), &instruction, schema, || None).await;
     validate_ai_watches(host, outcome, true, &config, &path).await
 }
 
@@ -128,14 +138,23 @@ pub async fn suggest_debug_watches_with_config(
 #[allow(clippy::too_many_arguments)]
 pub async fn analyze_debug_trace(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
-    question: Option<String>, watch_exprs: Option<Vec<String>>, allow_remote: Option<bool>, confirm_token: Option<String>,
+    question: Option<String>, watch_exprs: Option<Vec<String>>, ui_lang: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
-    analyze_debug_trace_with_config(&host, &hub, get_llm_config(app), request_id, question, watch_exprs, RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() }).await
+    analyze_debug_trace_in_lang_with_config(&host, &hub, get_llm_config(app), request_id, question, watch_exprs, ui_lang.as_deref(),
+        RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() }).await
 }
 
 pub async fn analyze_debug_trace_with_config(
     host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
     question: Option<String>, watch_exprs: Option<Vec<String>>, approval: RemoteApproval<'_>,
+) -> SessionResult<AiCallOutcome<serde_json::Value>> {
+    analyze_debug_trace_in_lang_with_config(host, hub, config, request_id, question, watch_exprs, None, approval).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn analyze_debug_trace_in_lang_with_config(
+    host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
+    question: Option<String>, watch_exprs: Option<Vec<String>>, ui_lang: Option<&str>, approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
     let watch_exprs = watch_exprs.map(|mut expressions| {
         expressions.truncate(8);
@@ -158,24 +177,34 @@ pub async fn analyze_debug_trace_with_config(
         ("confidence", json!({"type": "string", "enum": ["high", "medium", "low"]}))]);
     let schema = object_schema(&[("summary", string), ("hypotheses", json!({"type": "array", "items": hypothesis})),
         ("suggested_watches", json!({"type": "array", "items": {"type": "string"}, "maxItems": 8})), ("cautions", strings)]);
+    let (_, lang) = crate::ui_error::explanation_language(ui_lang);
+    let instruction = format!("Analyze the ERB trace in {lang}. Tie hypotheses to evidence and propose read-only watch expressions.");
     sync_player_names(host, hub).await;
     let outcome = hub.structured(&phase_two_request!(config, request_id, "analyze_debug_trace", snapshot,
-        approval, context, path, High, false),
-        "Analyze the ERB trace in Japanese. Tie hypotheses to evidence and propose read-only watch expressions.", schema, || None).await;
+        approval, context, path, High, false), &instruction, schema, || None).await;
     validate_ai_watches(host, outcome, false, &config, &path).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
 pub async fn filter_choices(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
-    goal: String, allow_remote: Option<bool>, confirm_token: Option<String>,
+    goal: String, ui_lang: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
-    filter_choices_with_config(&host, &hub, get_llm_config(app), request_id, goal, RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() }).await
+    filter_choices_in_lang_with_config(&host, &hub, get_llm_config(app), request_id, goal, ui_lang.as_deref(),
+        RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() }).await
 }
 
 pub async fn filter_choices_with_config(
     host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
     goal: String, approval: RemoteApproval<'_>,
+) -> SessionResult<AiCallOutcome<serde_json::Value>> {
+    filter_choices_in_lang_with_config(host, hub, config, request_id, goal, None, approval).await
+}
+
+pub async fn filter_choices_in_lang_with_config(
+    host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
+    goal: String, ui_lang: Option<&str>, approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
     let (snapshot, sensitive_input) = host.call_await(|session| Ok((
         session.snapshot_player_context(20, 2400), session.choice_filter_input_sensitive(),
@@ -201,10 +230,11 @@ pub async fn filter_choices_with_config(
     let item = object_schema(&[("value", string.clone()), ("label", string.clone()),
         ("reason", string.clone()), ("score", json!({"type": "number"}))]);
     let schema = object_schema(&[("summary", string), ("matches", json!({"type": "array", "items": item}))]);
+    let (_, lang) = crate::ui_error::explanation_language(ui_lang);
+    let instruction = format!("Rank visible choices for the goal. Write the summary and reasons in {lang}, and copy each selected value exactly.");
     sync_player_names(host, hub).await;
     let mut outcome = hub.structured(&phase_two_request!(config, request_id, "filter_choices", snapshot,
-        approval, context, path, High, false),
-        "Rank visible choices for the goal. Copy each selected value exactly.", schema, || {
+        approval, context, path, High, false), &instruction, schema, || {
             let mut ranked: Vec<_> = snapshot.buttons.iter().map(|button|
                 (button, emuera_llm::keyword_ngram_score(&goal, &format!("{} {}", button.label, button.value)))).collect();
             ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -224,16 +254,25 @@ pub async fn filter_choices_with_config(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
 pub async fn draft_key_macro(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
-    goal: String, allow_remote: Option<bool>, confirm_token: Option<String>,
+    goal: String, ui_lang: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
-    draft_key_macro_with_config(&host, &hub, get_llm_config(app), request_id, goal, RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() }).await
+    draft_key_macro_in_lang_with_config(&host, &hub, get_llm_config(app), request_id, goal, ui_lang.as_deref(),
+        RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() }).await
 }
 
 pub async fn draft_key_macro_with_config(
     host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
     goal: String, approval: RemoteApproval<'_>,
+) -> SessionResult<AiCallOutcome<serde_json::Value>> {
+    draft_key_macro_in_lang_with_config(host, hub, config, request_id, goal, None, approval).await
+}
+
+pub async fn draft_key_macro_in_lang_with_config(
+    host: &SessionHost, hub: &AiHub, config: impl std::future::Future<Output = SessionResult<LlmConfig>>, request_id: String,
+    goal: String, ui_lang: Option<&str>, approval: RemoteApproval<'_>,
 ) -> SessionResult<AiCallOutcome<serde_json::Value>> {
     let snapshot = host.call_await(|session| Ok(session.snapshot_player_context(20, 2000))).await?;
     let config = config.await?;
@@ -242,10 +281,11 @@ pub async fn draft_key_macro_with_config(
     let string = json!({"type": "string"});
     let schema = object_schema(&[("summary", string.clone()), ("sequence", string.clone()),
         ("explanation", string.clone()), ("cautions", json!({"type": "array", "items": string}))]);
+    let (_, lang) = crate::ui_error::explanation_language(ui_lang);
+    let instruction = format!("Draft a single-line Emuera key macro and explain it in {lang}.");
     sync_player_names(host, hub).await;
     let mut outcome = hub.structured(&phase_two_request!(config, request_id, "draft_key_macro", snapshot,
-        approval, context, path, High, false),
-        "Draft a single-line Emuera key macro and explain it in Japanese.", schema, || None).await;
+        approval, context, path, High, false), &instruction, schema, || None).await;
     if let Some(data) = &mut outcome.data
         && !sanitize_key_macro_draft(data)
     {
