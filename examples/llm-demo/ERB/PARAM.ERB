@@ -285,6 +285,8 @@ PRINTL ―― 個別調整・その他 ――
 PRINTL [6] 好感度 +15　　　[7] 好感度 -15
 PRINTL [8] 体力・気力を全回復
 PRINTFORML [9] %CALLNAME:TARGET%の会話スレッド履歴（{LLM_HISTORY_COUNT(スレッド名(TARGET))}件）をクリア
+PRINTFORML [10] %CALLNAME:TARGET%の長期記憶（{LLM_MEM_COUNT(キャラ記憶キー(TARGET))}件）をクリア
+PRINTFORML [11] 店全体の長期記憶（{LLM_MEM_COUNT(店記憶キー)}件）をクリア
 PRINTL [99] メニューへ戻る
 INPUT
 選択 = RESULT
@@ -313,6 +315,16 @@ SELECTCASE 選択
 	CASE 9
 		LLM_HISTORY_CLEAR スレッド名(TARGET)
 		PRINTFORML %CALLNAME:TARGET%の会話スレッドをクリアしました。
+		WAIT
+		GOTO LOOP
+	CASE 10
+		LLM_MEM_CLEAR キャラ記憶キー(TARGET)
+		PRINTFORML %CALLNAME:TARGET%の長期記憶を {RESULT} 件クリアしました。
+		WAIT
+		GOTO LOOP
+	CASE 11
+		LLM_MEM_CLEAR 店記憶キー
+		PRINTFORML 店全体の長期記憶を {RESULT} 件クリアしました。
 		WAIT
 		GOTO LOOP
 	CASE 99

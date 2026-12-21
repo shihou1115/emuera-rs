@@ -151,9 +151,9 @@ AI 要約の誤認識を手動修正・ロールバックできるようにし�
 型不一致・引数エラー等に対する AI 解説と修正パッチ候補の正答率を高める。
 
 - **受け入れ条件**:
-  - [ ] `DiagnosticContextSnapshot` に `related_definitions: Vec<String>` を追加する
-  - [ ] エラーメッセージおよび周辺抜粋（既定半径 ±8 → ±20 行、トークン予算内クリップ）から識別子を抽出し、ロード済み `IdentifierDictionary` / `Program` の関数シグネチャ・`#DIM`/`#DIMS` 定義（最大 12 件）を自動添付する
-  - [ ] 未ロード時・該当定義なし時も安全に動作し、既存セキュリティ（`game_dir` 外参照拒否・赤字伏せ字）を損なわない
+  - [x] `DiagnosticContextSnapshot` に `related_definitions: Vec<String>` を追加する
+  - [x] エラーメッセージおよび周辺抜粋（既定半径 ±8 → ±20 行、トークン予算内クリップ）から識別子を抽出し、ロード済み `IdentifierDictionary` / `Program` の関数シグネチャ・`#DIM`/`#DIMS` 定義（最大 12 件）を自動添付する
+  - [x] 未ロード時・該当定義なし時も安全に動作し、既存セキュリティ（`game_dir` 外参照拒否・赤字伏せ字）を損なわない
 - **確認コマンド**:
   - `cargo test --locked -p emuera-tauri`
 - **依存**: Checkpoint 2
@@ -167,11 +167,11 @@ AI 要約の誤認識を手動修正・ロールバックできるようにし�
 スクリプト側から長期記憶の個別削除・スコープ一括削除を行えるようにし、`v0.2.4` の仕様をデモとマニュアルへ反映する。
 
 - **受け入れ条件**:
-  - [ ] `#LLM_ENABLE` 有効時のみ予約される同期命令 2 本を追加する（未宣言ゲームでは従来通り通常識別子、`#FUNCTION` / `#FUNCTIONS` 内部は禁止）：
+  - [x] `#LLM_ENABLE` 有効時のみ予約される同期命令 2 本を追加する（未宣言ゲームでは従来通り通常識別子、`#FUNCTION` / `#FUNCTIONS` 内部は禁止）：
     - `LLM_MEM_DELETE key`: 指定キー削除（削除成功 `RESULT = 1`、不在 `0`）
     - `LLM_MEM_CLEAR [scope]`: `scope` 省略・空文字で全削除、指定時は前方一致削除し `RESULT` に削除件数を返す
-  - [ ] `LlmMemoryStore::delete` / `LlmMemoryStore::clear` を実装し、`.llm_mem.json` セーブ連動（記憶・履歴ともに空ならサイドカー自動削除）と `emuera-cli ai-playtest` の完全互換を検証する
-  - [ ] `examples/llm-demo` に記憶削除・クリアの動作導線と回帰テストを追加し、`docs/LLM_GUIDE.md`・`docs/ARCHITECTURE.md` を `v0.2.4` の全変更へ同期する
+  - [x] `LlmMemoryStore::delete` / `LlmMemoryStore::clear` を実装し、`.llm_mem.json` セーブ連動（記憶・履歴ともに空ならサイドカー自動削除）と `emuera-cli ai-playtest` の完全互換を検証する
+  - [x] `examples/llm-demo` に記憶削除・クリアの動作導線と回帰テストを追加し、`docs/LLM_GUIDE.md`・`docs/ARCHITECTURE.md` を `v0.2.4` の全変更へ同期する
 - **確認コマンド**:
   - `cargo test --locked -p emuera-script -p emuera-runtime -p emuera-cli`
 - **依存**: Checkpoint 2（Task 3.1 とはファイル境界が独立しており並行可能）
@@ -184,10 +184,10 @@ AI 要約の誤認識を手動修正・ロールバックできるようにし�
 - **規模**: M
 
 ### Checkpoint 3（リリース準備直前基準）
-- [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings` 警告ゼロ
-- [ ] `cargo test --locked --workspace`（デバッグ）失敗ゼロ
-- [ ] `cargo test --release --locked --workspace` 失敗ゼロ
-- [ ] `node --test`（`apps/tauri/frontend`）および `python -B -m unittest discover -s scripts -p "test_*.py"` 全件通過
+- [x] `cargo clippy --locked --workspace --all-targets -- -D warnings` 警告ゼロ
+- [x] `cargo test --locked --workspace`（デバッグ）失敗ゼロ
+- [x] `cargo test --release --locked --workspace` 失敗ゼロ
+- [x] `node --test`（`apps/tauri/frontend`）および `python -B -m unittest discover -s scripts -p "test_*.py"` 全件通過
 
 ---
 

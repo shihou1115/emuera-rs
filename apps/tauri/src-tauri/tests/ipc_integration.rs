@@ -2940,4 +2940,58 @@ WAIT");
         assert_eq!(summary.total, warnings.len());
         assert!(summary.groups.iter().all(|group| group.source == "llm_memory"));
     }
+
+    #[test]
+    fn diagnostic_context_includes_plus_minus_20_lines_and_related_definitions() {
+        use emuera_core::ScriptPosition;
+        let root = TempDir::new();
+        fs::create_dir_all(root.0.join("erb")).unwrap();
+        fs::create_dir_all(root.0.join("csv")).unwrap();
+        root.write("erb/defs.erh", "#DIM SHARED_COUNTER\n");
+        let mut lines = vec!["@SYSTEM_TITLE".to_owned(), "#DIM LOCAL_ITEM".to_owned()];
+        for i in 3..=45 {
+            if i == 25 {
+                lines.push("CALL HELPER_PROC(SHARED_COUNTER, LOCAL_ITEM)".to_owned());
+            } else {
+                lines.push(format!("PRINTL line_{i}"));
+            }
+        }
+        lines.push("INPUT".to_owned());
+        lines.push("@HELPER_PROC(ARG, ARG:1)".to_owned());
+        lines.push("RETURN ARG + ARG:1".to_owned());
+        root.write("erb/main.erb", &lines.join("\n"));
+
+        let mut session = AppSession::new();
+        assert_loaded(&session.load_game(root.0.clone(), None, false));
+        let mut snap = session.snapshot_diagnostic_context(Some(&ScriptPosition::new("erb/main.erb", 25)), 20);
+        assert_eq!(snap.excerpt_start_line, 5);
+        assert!(snap.source_excerpt.contains("5: PRINTL line_5"), "{}", snap.source_excerpt);
+        assert!(snap.source_excerpt.contains("45: PRINTL line_45"), "{}", snap.source_excerpt);
+
+        snap.related_definitions = session.collect_related_definitions(
+            "関数 @HELPER_PROC の引数エラー",
+            Some(&ScriptPosition::new("erb/main.erb", 25)),
+            &snap.source_excerpt,
+            12,
+        );
+        assert!(snap.related_definitions.iter().any(|d| d == "var #DIM SHARED_COUNTER"), "{:?}", snap.related_definitions);
+        assert!(snap.related_definitions.iter().any(|d| d == "local #DIM LOCAL_ITEM"), "{:?}", snap.related_definitions);
+        assert!(snap.related_definitions.iter().any(|d| d.starts_with("func ") && d.contains("@HELPER_PROC(ARG, ARG:1)")), "{:?}", snap.related_definitions);
+
+        let composed = emuera_tauri::diag_patch::compose_diagnostic_context(&emuera_tauri::diag_patch::DiagnosticPrompt {
+            title: &snap.title,
+            level: "Error",
+            message: "関数 @HELPER_PROC の引数エラー",
+            file: snap.resolved_file.as_deref(),
+            excerpt: &snap.source_excerpt,
+            analysis: "",
+            has_function_excerpt: false,
+            related: &[],
+            related_omitted: 0,
+            related_definitions: &snap.related_definitions,
+        });
+        assert!(composed.contains("Related definitions (#DIM / #DIMS / function signatures):"), "{composed}");
+        assert!(composed.contains("- var #DIM SHARED_COUNTER\n"), "{composed}");
+        assert!(composed.contains("- local #DIM LOCAL_ITEM\n"), "{composed}");
+    }
 }

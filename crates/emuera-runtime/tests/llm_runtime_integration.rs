@@ -493,3 +493,56 @@ QUIT"#, "#LLM_ENABLE\n");
         assert!(log.contains(expected), "{expected} missing in {log:?}");
     }
 }
+
+#[test]
+fn mem_delete_and_clear_update_result_sidecar_and_reject_function_scope() {
+    let fixture = Fixture::new(r#"
+LLM_MEM_ADD "a:1", "one"
+LLM_MEM_ADD "a:2", "two"
+LLM_MEM_ADD "b:1", "three"
+LLM_MEM_DELETE "missing"
+PRINTFORML miss={RESULT}
+LLM_MEM_DELETE ""
+PRINTFORML empty={RESULT}
+LLM_MEM_DELETE "a:1"
+PRINTFORML del={RESULT}:cnt={LLM_MEM_COUNT()}
+LLM_MEM_CLEAR "a:"
+PRINTFORML clr_a={RESULT}:a={LLM_MEM_COUNT("a:")}:b={LLM_MEM_COUNT("b:")}
+SAVEDATA 0, "before_clear"
+WAIT
+LLM_MEM_CLEAR
+PRINTFORML clr_all={RESULT}:cnt={LLM_MEM_COUNT()}
+SAVEDATA 0, "after_clear"
+LLM_MEM_ADD "c:1", "four"
+LLM_MEM_CLEAR ""
+PRINTFORML clr_empty={RESULT}:cnt={LLM_MEM_COUNT()}
+DELDATA 0
+QUIT"#, "#LLM_ENABLE\n");
+    let mut process = fixture.process();
+    let save = save_file_path(&fixture.0, &process.game().config, 0).unwrap();
+    let sidecar = LlmMemoryStore::sidecar_path(&save);
+    assert!(matches!(run(&mut process), RunOutcome::WaitInput(_)));
+    assert!(sidecar.is_file(), "sidecar should exist while b:1 is present");
+    process.submit_input(InputResponse::Enter).unwrap();
+    assert_eq!(run(&mut process), RunOutcome::Quit);
+    assert!(!sidecar.exists(), "clearing all memories with empty history removes sidecar");
+    let log = process.console().plain_log_text();
+    for expected in [
+        "miss=0",
+        "empty=0",
+        "del=1:cnt=2",
+        "clr_a=1:a=0:b=1",
+        "clr_all=1:cnt=0",
+        "clr_empty=1:cnt=0",
+    ] {
+        assert!(log.contains(expected), "{expected} missing in {log:?}");
+    }
+
+    for (name, stmt) in [("LLM_MEM_DELETE", r#"LLM_MEM_DELETE "x""#), ("LLM_MEM_CLEAR", r#"LLM_MEM_CLEAR "x:""#)] {
+        let bad = Fixture::new(&format!("PRINTV BAD()\nQUIT\n@BAD\n#FUNCTION\n{stmt}\nRETURNF 0\n"), "#LLM_ENABLE\n");
+        let mut proc = bad.process();
+        let err = proc.run(10_000).expect_err(stmt);
+        let msg = err.to_string();
+        assert!(msg.contains(name) && msg.contains("#FUNCTION中で使うことはできません"), "{stmt}: {msg}");
+    }
+}

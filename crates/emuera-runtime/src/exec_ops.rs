@@ -93,7 +93,7 @@ pub(crate) fn exec_non_flow_instruction_at<'p>(
 ) -> Result<StepResult, EmueraError> {
     use FunctionCode::*;
     match code {
-        LLM_CHAT | LLM_STREAM | LLM_JSON | LLM_CANCEL | LLM_MEM_ADD | LLM_MEM_SEARCH | LLM_HISTORY_ADD | LLM_HISTORY_CLEAR | LLM_HISTORY_POP | LLM_IMAGE => {
+        LLM_CHAT | LLM_STREAM | LLM_JSON | LLM_CANCEL | LLM_MEM_ADD | LLM_MEM_DELETE | LLM_MEM_CLEAR | LLM_MEM_SEARCH | LLM_HISTORY_ADD | LLM_HISTORY_CLEAR | LLM_HISTORY_POP | LLM_IMAGE => {
             return exec_llm(env, code, arg, pos);
         }
         PRINT | PRINTL | PRINTW | PRINTV | PRINTVL | PRINTVW | PRINTS | PRINTSL | PRINTSW
@@ -785,6 +785,18 @@ fn exec_llm<'p>(
             )))?;
             let added = env.llm.memory.remember(key, text, importance);
             env.vars.set_result(i64::from(added));
+            return Ok(StepResult::Continue);
+        }
+        (FunctionCode::LLM_MEM_DELETE, InstructionArg::LlmMemDelete(a)) => {
+            let key = env.with_eval_ctx(pos, |ctx| eval_str(&a.key, ctx))?;
+            let removed = env.llm.memory.delete(&key);
+            env.vars.set_result(i64::from(removed));
+            return Ok(StepResult::Continue);
+        }
+        (FunctionCode::LLM_MEM_CLEAR, InstructionArg::LlmMemClear(a)) => {
+            let scope = env.with_eval_ctx(pos, |ctx| a.scope.as_ref().map(|expr| eval_str(expr, ctx)).transpose())?;
+            let removed = env.llm.memory.clear(scope.as_deref());
+            env.vars.set_result(removed as i64);
             return Ok(StepResult::Continue);
         }
         (FunctionCode::LLM_HISTORY_ADD, InstructionArg::LlmHistoryAdd(a)) => {

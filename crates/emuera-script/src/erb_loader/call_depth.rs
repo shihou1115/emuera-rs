@@ -438,6 +438,14 @@ pub(super) fn collect_arg_user_calls(arg: &InstructionArg, out: &mut Vec<String>
                 collect_expr_user_calls(expr, out);
             }
         }
+        InstructionArg::LlmMemDelete(a) => {
+            collect_expr_user_calls(&a.key, out);
+        }
+        InstructionArg::LlmMemClear(a) => {
+            if let Some(expr) = &a.scope {
+                collect_expr_user_calls(expr, out);
+            }
+        }
         InstructionArg::LlmMemSearch(a) => {
             collect_expr_user_calls(&a.query, out);
             for expr in [&a.top_k, &a.scope].into_iter().flatten() {

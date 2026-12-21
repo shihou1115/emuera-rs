@@ -104,12 +104,14 @@ impl FunctionCode {
         Some(PrintProps { dynamic_form, kana, default_color, kind, newline, wait })
     }
 
-    pub(crate) const LLM_OPT_IN_CODES: [Self; 10] = [
+    pub(crate) const LLM_OPT_IN_CODES: [Self; 12] = [
         Self::LLM_CHAT,
         Self::LLM_STREAM,
         Self::LLM_JSON,
         Self::LLM_CANCEL,
         Self::LLM_MEM_ADD,
+        Self::LLM_MEM_DELETE,
+        Self::LLM_MEM_CLEAR,
         Self::LLM_MEM_SEARCH,
         Self::LLM_HISTORY_ADD,
         Self::LLM_HISTORY_CLEAR,
@@ -284,6 +286,8 @@ impl FunctionCode {
             | C::LLM_JSON
             | C::LLM_CANCEL
             | C::LLM_MEM_ADD
+            | C::LLM_MEM_DELETE
+            | C::LLM_MEM_CLEAR
             | C::LLM_MEM_SEARCH
             | C::LLM_HISTORY_ADD
             | C::LLM_HISTORY_CLEAR

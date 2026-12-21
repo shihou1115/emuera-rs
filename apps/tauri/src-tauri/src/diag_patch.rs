@@ -319,6 +319,7 @@ pub struct DiagnosticPrompt<'a> {
     pub has_function_excerpt: bool,
     pub related: &'a [RelatedSource],
     pub related_omitted: usize,
+    pub related_definitions: &'a [String],
 }
 
 /// The context text of `explain_diagnostic`.
@@ -331,9 +332,16 @@ pub fn compose_diagnostic_context(prompt: &DiagnosticPrompt<'_>) -> String {
         out.push('\n');
     }
     if !prompt.has_function_excerpt && !prompt.excerpt.trim().is_empty() {
+        let excerpt = emuera_llm::trim_head_to_token_budget(prompt.excerpt.trim_end(), 1400);
         out.push_str("Source around the diagnostic (the leading \"N: \" is the line number, not part of the source):\n");
-        out.push_str(prompt.excerpt.trim_end());
+        out.push_str(&excerpt);
         out.push('\n');
+    }
+    if !prompt.related_definitions.is_empty() {
+        out.push_str("Related definitions (#DIM / #DIMS / function signatures):\n");
+        for def in prompt.related_definitions {
+            out.push_str(&format!("- {def}\n"));
+        }
     }
     if !prompt.related.is_empty() {
         out.push_str(&format!(
@@ -458,7 +466,7 @@ mod tests {
         let context = compose_diagnostic_context(&DiagnosticPrompt {
             title: "Game", level: "Warn", message: "未定義の関数 FOO", file: Some("ERB\\SHOP.ERB"),
             excerpt: "1: @SHOP\n2: CALL FOO", analysis: "Category: unknown_function", has_function_excerpt: false,
-            related: &sources, related_omitted: 3,
+            related: &sources, related_omitted: 3, related_definitions: &[],
         });
         assert!(context.starts_with("Game: Game\nWarn: 未定義の関数 FOO\nFile: ERB/SHOP.ERB\nCategory: unknown_function\n"), "{context}");
         assert!(context.contains("2: CALL FOO\n"));

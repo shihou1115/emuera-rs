@@ -1,6 +1,6 @@
 use crate::argument::{
     InstructionArg, LlmHistoryAddArg, LlmHistoryClearArg, LlmHistoryPopArg, LlmMemAddArg,
-    LlmMemSearchArg, LlmRequestArg, StrOptIntArg,
+    LlmMemClearArg, LlmMemDeleteArg, LlmMemSearchArg, LlmRequestArg, StrOptIntArg,
 };
 use crate::ast::Expr;
 use crate::eval::restructure;
@@ -54,6 +54,18 @@ pub(super) fn build_ext_arg(
                         key: require_str_at(&args, 0, fn_name)?,
                         text: require_str_at(&args, 1, fn_name)?,
                         importance: opt_int_at(&args, 2, fn_name)?,
+                    })))
+                }
+                FunctionCode::LLM_MEM_DELETE => {
+                    check_len_range(&args, 1, 1, fn_name)?;
+                    Ok(InstructionArg::LlmMemDelete(Box::new(LlmMemDeleteArg {
+                        key: require_str_at(&args, 0, fn_name)?,
+                    })))
+                }
+                FunctionCode::LLM_MEM_CLEAR => {
+                    check_len_range(&args, 0, 1, fn_name)?;
+                    Ok(InstructionArg::LlmMemClear(Box::new(LlmMemClearArg {
+                        scope: opt_str_at(&args, 0, fn_name)?,
                     })))
                 }
                 FunctionCode::LLM_MEM_SEARCH => {

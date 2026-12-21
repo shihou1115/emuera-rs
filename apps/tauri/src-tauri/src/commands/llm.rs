@@ -393,14 +393,16 @@ pub async fn explain_diagnostic(
 }
 
 /// The `explain_diagnostic` context: the diagnostic, the offline analysis (function excerpt,
-/// identifiers, …), the ±8 source lines when the analysis has no function excerpt, and up to
-/// [`crate::diag_patch::MAX_RELATED`] related diagnostics with their source lines.
+/// identifiers, …), the ±20 source lines when the analysis has no function excerpt, related
+/// `#DIM`/`#DIMS`/function definitions, and up to [`crate::diag_patch::MAX_RELATED`] related
+/// diagnostics with their source lines.
 pub(super) fn diagnostic_context(
     session: &AppSession, level: &str, message: &str, position: Option<&ScriptPosition>,
     related: &[crate::diag_patch::RelatedDiagnostic],
 ) -> (DiagnosticContextSnapshot, String) {
     use crate::diag_patch::{DiagnosticPrompt, RelatedSource, compose_diagnostic_context, select_related};
-    let snapshot = session.snapshot_diagnostic_context(position, 8);
+    let mut snapshot = session.snapshot_diagnostic_context(position, 20);
+    snapshot.related_definitions = session.collect_related_definitions(message, position, &snapshot.source_excerpt, 12);
     let analysis = session.analyze_diagnostic(level, message, position);
     let (kept, related_omitted) = select_related(message, position, related);
     let related: Vec<RelatedSource> = kept.into_iter().map(|item| {
@@ -415,7 +417,7 @@ pub(super) fn diagnostic_context(
     let context = compose_diagnostic_context(&DiagnosticPrompt {
         title: &snapshot.title, level, message, file: snapshot.resolved_file.as_deref().or(analysis.resolved_file.as_deref()), excerpt: &snapshot.source_excerpt,
         analysis: &analysis.format_for_llm(), has_function_excerpt: analysis.function.is_some(),
-        related: &related, related_omitted,
+        related: &related, related_omitted, related_definitions: &snapshot.related_definitions,
     });
     (snapshot, context)
 }

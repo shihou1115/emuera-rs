@@ -241,3 +241,39 @@ fn typed_ahead_timed_input_takes_a_queued_input_before_timing_out() {
     let lines: Vec<String> = report["lines"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
     assert!(lines.iter().any(|l| l == "A=42") && lines.iter().any(|l| l == "B=43"), "{report}");
 }
+
+#[test]
+fn mock_script_executes_mem_delete_and_clear_and_replays() {
+    let fixture = Fixture::new("mem-del-clear", "#LLM_ENABLE", r#"
+LLM_MEM_ADD "a:1", "one"
+LLM_MEM_ADD "a:2", "two"
+LLM_MEM_ADD "b:1", "three"
+LLM_MEM_DELETE "a:1"
+PRINTFORML del={RESULT}:cnt={LLM_MEM_COUNT()}
+LLM_MEM_CLEAR "a:"
+PRINTFORML clr_a={RESULT}:cnt={LLM_MEM_COUNT()}
+LLM_MEM_CLEAR
+PRINTFORML clr_all={RESULT}:cnt={LLM_MEM_COUNT()}
+QUIT"#);
+    let before = tree(&fixture.game());
+    let script = fixture.0.join("mock.json");
+    let trace = fixture.0.join("trace.json");
+    let recorded = fixture.0.join("recorded.json");
+    let replayed = fixture.0.join("replayed.json");
+    fs::write(&script, serde_json::to_vec(&json!({
+        "inputs": [],
+        "responses": []
+    })).unwrap()).unwrap();
+    assert_success(fixture.command("ai-playtest").arg("--mock-script").arg(&script)
+        .arg("--record").arg(&trace).arg("--report").arg(&recorded).output().unwrap());
+    assert_success(fixture.command("replay").arg(&trace).arg("--report").arg(&replayed).output().unwrap());
+    let recorded = read_report(&recorded);
+    assert_eq!(recorded, read_report(&replayed));
+    assert_eq!(recorded["stop_reason"], "quit");
+    assert_eq!(recorded["errors_count"], 0);
+    let lines = recorded["lines"].as_array().unwrap();
+    for expected in ["del=1:cnt=2", "clr_a=1:cnt=1", "clr_all=1:cnt=0"] {
+        assert!(lines.contains(&json!(expected)), "{expected} missing in {lines:?}");
+    }
+    assert_eq!(tree(&fixture.game()), before);
+}

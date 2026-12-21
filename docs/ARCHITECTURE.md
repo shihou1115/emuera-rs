@@ -81,19 +81,19 @@ A session *epoch* guards late results: replies produced for an earlier game sess
 
 | Module | Responsibility |
 |---|---|
-| `commands/` | IPC command layer and `SessionHost`. |
-| `session/` | Game session, snapshots, input handling, `emuera://` asset handling. |
-| `ai/` | `AiHub`: AI assist features, remote-send confirmation, traces, LLM circuit breaker, generated-image cache. |
-| `ui_error.rs` | Structured, localizable errors and recovery actions. |
+| `commands/` | IPC command layer and `SessionHost` (including per-profile model fetch/test, scene Q&A, translation glossary, bookmark editing/history, and diagnostic context with related definitions). |
+| `session/` | Game session, snapshots, input handling, `emuera://` asset handling, and diagnostic definition extraction. |
+| `ai/` | `AiHub`: AI assist features, remote-send confirmation, traces (with prompt/completion tokens and `tok/s`), LLM circuit breaker, generated-image cache. |
+| `ui_error.rs` | Structured, localizable errors, recovery actions, and UI language mapping. |
 | `diag_analysis.rs` | Offline, deterministic ERB diagnostic analysis and quick fixes. |
 | `diag_batch.rs` | Batch analysis for the quick-fix count badges. |
-| `diag_patch.rs` | Verifies proposed edits against real sources and renders unified diffs. |
+| `diag_patch.rs` | Verifies proposed edits against real sources, renders unified diffs, and composes diagnostic prompts with source excerpts and related definitions. |
 | `patch_apply.rs` | Atomic patch application, backups under `<app_data>/patch_backups/`, undo, history, crash recovery. |
 | `erb_reload.rs` | IPC types for `reload_erb`; the engine side is `emuera-runtime/src/hot_reload.rs`. |
 | `editor_open.rs` | Opens `file:line` in an external editor. No shell is ever involved. |
 | `updater.rs` | GitHub Releases check with SHA-256 verification; self-replacement on Windows x64. |
 | `ui_state.rs` | Window geometry and zoom persistence (`ui_state.json`), clamped to connected monitors. |
-| `sidecar.rs` | Story bookmarks under `<app_data>/ai_sidecars/`, outside the game folder. |
+| `sidecar.rs` | Story bookmarks (with revision history) and per-game translation glossaries under `<app_data>/ai_sidecars/`, outside the game folder. |
 | `recent.rs` | Recent-games list and game-folder resolution for drag & drop. |
 | `diag_report.rs` | Redacted crash logs (`<app_data>/logs/crash-*.log`) and clipboard diagnostic report export. |
 

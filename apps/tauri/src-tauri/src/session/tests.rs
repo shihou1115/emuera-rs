@@ -243,3 +243,105 @@ mod sound_asset_tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+mod diagnostic_context_definition_tests {
+    use super::*;
+    use emuera_core::ScriptPosition;
+    use emuera_data::{UserDefScope, UserDefinedVarDef};
+
+    fn temp_game_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let root = std::env::temp_dir().join(format!("emuera-diag-def-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(root.join("erb")).unwrap();
+        fs::create_dir_all(root.join("csv")).unwrap();
+        root
+    }
+
+    #[test]
+    fn extract_candidate_identifiers_filters_noise_and_dedups() {
+        let idents = extract_candidate_identifiers(
+            r#"関数"@MyHelper"が見つかりません"#,
+            "12: IF local_var == 1 ; skip_comment\n13: PRINTFORML \"%skip_str%\" 状態値 + MYHELPER",
+        );
+        assert!(idents.iter().any(|s| s == "MyHelper"), "{idents:?}");
+        assert_eq!(idents.iter().filter(|s| s.eq_ignore_ascii_case("MyHelper")).count(), 1, "{idents:?}");
+        assert!(idents.iter().any(|s| s == "local_var"), "{idents:?}");
+        assert!(idents.iter().any(|s| s == "状態値"), "{idents:?}");
+        for skipped in ["skip_comment", "skip_str", "IF", "PRINTFORML"] {
+            assert!(!idents.iter().any(|s| s.eq_ignore_ascii_case(skipped)), "{skipped} in {idents:?}");
+        }
+        assert!(idents.iter().position(|s| s == "MyHelper") < idents.iter().position(|s| s == "local_var"));
+    }
+
+    #[test]
+    fn format_user_var_def_includes_modifiers_and_dimensions() {
+        let scalar = UserDefinedVarDef {
+            name: "SCORE".into(),
+            is_str: false,
+            is_savedata: true,
+            is_global: true,
+            is_const: false,
+            is_ref: false,
+            chara_data: false,
+            scope: UserDefScope::Global,
+            lengths: vec![1],
+            default_int: vec![],
+            default_str: vec![],
+        };
+        assert_eq!(format_user_var_def(&scalar), "#DIM GLOBAL SAVEDATA SCORE");
+        let array = UserDefinedVarDef {
+            name: "TAGS".into(),
+            is_str: true,
+            is_savedata: false,
+            is_global: false,
+            is_const: true,
+            is_ref: true,
+            chara_data: true,
+            scope: UserDefScope::PrivateDynamic,
+            lengths: vec![2, 3],
+            default_int: vec![],
+            default_str: vec![],
+        };
+        assert_eq!(format_user_var_def(&array), "#DIMS CHARADATA CONST REF TAGS, 2, 3");
+    }
+
+    #[test]
+    fn collect_related_definitions_finds_vars_and_functions_and_caps_count() {
+        assert!(AppSession::new().collect_related_definitions("FOO", None, "", 12).is_empty());
+
+        let game = temp_game_dir("collect");
+        let mut erh = String::from("#DIM GLOBAL_COUNT\n#DIMS GLOBAL_LABEL, 4\n");
+        for i in 0..15 {
+            erh.push_str(&format!("#DIM CAP_VAR_{i}\n"));
+        }
+        fs::write(game.join("erb/vars.erh"), format!("\u{feff}{erh}")).unwrap();
+        let erb = "\u{feff}@SYSTEM_TITLE\n#DIM LOCAL_FLAG\nLOCAL_FLAG = GLOBAL_COUNT\nCALL HELPER_FN(1)\nPRINTSL GET_TAG()\nINPUT\n@HELPER_FN(ARG)\nRETURN ARG\n@GET_TAG\n#FUNCTIONS\nRETURNF GLOBAL_LABEL:0\n";
+        fs::write(game.join("erb/main.erb"), erb).unwrap();
+
+        let mut session = AppSession::new();
+        let snap = session.load_game(game.clone(), None, false);
+        assert!(snap.loaded, "{:?}", snap.error);
+
+        let defs = session.collect_related_definitions(
+            "GLOBAL_COUNT",
+            Some(&ScriptPosition::new("erb/main.erb", 4)),
+            "3: LOCAL_FLAG = GLOBAL_COUNT\n4: CALL HELPER_FN(1)\n5: PRINTSL GET_TAG()",
+            12,
+        );
+        assert!(defs.iter().any(|d| d == "var #DIM GLOBAL_COUNT"), "{defs:?}");
+        assert!(defs.iter().any(|d| d == "local #DIM LOCAL_FLAG"), "{defs:?}");
+        assert!(defs.iter().any(|d| d.starts_with("func ") && d.contains("@HELPER_FN(ARG)")), "{defs:?}");
+        assert!(defs.iter().any(|d| d.starts_with("func ") && d.contains("@GET_TAG") && d.contains("[#FUNCTIONS]")), "{defs:?}");
+
+        let many_excerpt = (0..15).map(|i| format!("{}: PRINTSV CAP_VAR_{i}", i + 1)).collect::<Vec<_>>().join("\n");
+        let capped = session.collect_related_definitions("", None, &many_excerpt, 12);
+        assert_eq!(capped.len(), 12, "{capped:?}");
+
+        let escaped = session.collect_related_definitions("GLOBAL_COUNT", Some(&ScriptPosition::new("../outside.erb", 1)), "", 12);
+        assert!(escaped.iter().any(|d| d == "var #DIM GLOBAL_COUNT"), "{escaped:?}");
+        assert!(!escaped.iter().any(|d| d.contains("outside.erb")), "{escaped:?}");
+
+        let _ = fs::remove_dir_all(&game);
+    }
+}

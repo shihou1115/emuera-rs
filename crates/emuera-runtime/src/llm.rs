@@ -225,6 +225,27 @@ impl LlmMemoryStore {
         self.entries.iter().filter(|entry| entry.key.starts_with(scope)).count() as i64
     }
 
+    /// Removes the exact memory entry named `key`; returns whether an entry was removed.
+    pub fn delete(&mut self, key: &str) -> bool {
+        if key.is_empty() {
+            return false;
+        }
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.key != key);
+        self.entries.len() < before
+    }
+
+    /// Clears entries whose key starts with `scope`, or every entry when `scope` is `None`/empty.
+    /// Returns how many entries were removed.
+    pub fn clear(&mut self, scope: Option<&str>) -> usize {
+        let before = self.entries.len();
+        match scope.filter(|s| !s.is_empty()) {
+            Some(prefix) => self.entries.retain(|entry| !entry.key.starts_with(prefix)),
+            None => self.entries.clear(),
+        }
+        before - self.entries.len()
+    }
+
     pub fn memory_keys(&self) -> Vec<String> {
         self.entries.iter().map(|entry| entry.key.clone()).collect()
     }

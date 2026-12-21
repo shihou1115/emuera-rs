@@ -337,6 +337,8 @@ pub const fn instruction_meta(code: FunctionCode) -> InstructionMeta {
         C::LLM_CANCEL => ("LLM_CANCEL", A::Void),
         C::DT_COLUMN_OPTIONS => ("DT_COLUMN_OPTIONS", A::SpDtColumnOptions),
         C::LLM_MEM_ADD => ("LLM_MEM_ADD", A::SpLlm),
+        C::LLM_MEM_DELETE => ("LLM_MEM_DELETE", A::SpLlm),
+        C::LLM_MEM_CLEAR => ("LLM_MEM_CLEAR", A::SpLlm),
         C::LLM_MEM_SEARCH => ("LLM_MEM_SEARCH", A::SpLlm),
         C::LLM_HISTORY_ADD => ("LLM_HISTORY_ADD", A::SpLlm),
         C::LLM_HISTORY_CLEAR => ("LLM_HISTORY_CLEAR", A::SpLlm),
