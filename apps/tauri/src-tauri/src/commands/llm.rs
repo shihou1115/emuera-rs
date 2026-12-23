@@ -575,12 +575,13 @@ pub async fn save_translation_glossary_in_dir(
 #[allow(clippy::too_many_arguments)]
 pub async fn translate_text(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>, request_id: String,
+    screen_lines: Option<Vec<String>>,
     text_override: Option<String>, since_line: Option<usize>, target_lang: Option<String>, allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<TranslationResult>> {
     let config = get_llm_config(app.clone()).await?;
     let app_data = app.path().app_data_dir().ok();
-    translate_text_with_config(&host, &hub, &config, app_data.as_deref(), &request_id,
-        text_override, since_line, target_lang.as_deref(),
+    translate_batch(&host, &hub, &config, app_data.as_deref(), &request_id,
+        screen_lines, text_override, since_line, target_lang.as_deref(),
         RemoteApproval { allow_remote: allow_remote.unwrap_or_default(), confirm_token: confirm_token.as_deref() },
         |event| emit_stream(&app, event)).await
 }
@@ -591,16 +592,98 @@ pub async fn translate_text_with_config(
     request_id: &str, text_override: Option<String>, since_line: Option<usize>, target_lang: Option<&str>,
     approval: RemoteApproval<'_>, emit: impl Fn(LlmStreamEvent) + Send + Sync,
 ) -> SessionResult<AiCallOutcome<TranslationResult>> {
-    let snapshot = host.call_await(move |session| Ok(session.snapshot_turn_delta(since_line.unwrap_or_default()))).await?;
+    translate_batch(host, hub, config, app_data, request_id, None, text_override, since_line, target_lang, approval, emit).await
+}
+
+/// Translates the text cells on screen: numbered records, streamed one whole record at a time.
+#[allow(clippy::too_many_arguments)]
+pub async fn translate_screen_with_config(
+    host: &SessionHost, hub: &AiHub, config: &LlmConfig, app_data: Option<&std::path::Path>,
+    request_id: &str, lines: Vec<String>, target_lang: Option<&str>,
+    approval: RemoteApproval<'_>, emit: impl Fn(LlmStreamEvent) + Send + Sync,
+) -> SessionResult<AiCallOutcome<TranslationResult>> {
+    translate_batch(host, hub, config, app_data, request_id, Some(lines), None, None, target_lang, approval, emit).await
+}
+
+pub(super) fn number_screen_lines(lines: &[String]) -> SessionResult<String> {
+    if lines.is_empty() || lines.len() > 40 {
+        return Err("画面翻訳は一度に 1〜40 件までです".into());
+    }
+    let mut remaining = 1200;
+    let mut numbered = Vec::with_capacity(lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        let length = line.chars().take(remaining + 1).count();
+        if length > remaining || line.trim().is_empty()
+            || line.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
+        {
+            return Err("画面翻訳は各項目 1 行、合計 1200 文字以内で指定してください".into());
+        }
+        remaining -= length;
+        numbered.push(format!("{}|{line}", i + 1));
+    }
+    Ok(numbered.join("\n"))
+}
+
+/// Puts the player's name back into numbered translations (`mask_sensitive` sends a placeholder).
+pub(super) fn restore_player_names(text: &str, lines: &[String], names: &[String]) -> String {
+    text.split_inclusive('\n').map(|record| {
+        if !record.contains(PLAYER_PLACEHOLDER) {
+            return record.to_owned();
+        }
+        let source = record.split(['|', '｜']).next()
+            .and_then(|id| id.trim().parse::<usize>().ok())
+            .and_then(|id| lines.get(id.wrapping_sub(1)));
+        let name = source.and_then(|source| names.iter()
+            .filter(|name| name.chars().count() >= 2 && source.contains(name.as_str()))
+            .max_by_key(|name| name.len()));
+        name.map_or_else(|| record.to_owned(), |name| record.replace(PLAYER_PLACEHOLDER, name))
+    }).collect()
+}
+
+/// The newest lines within the budget: live subtitles are about what just happened, and a long
+/// backlog would only delay them.
+pub(super) fn newest_lines(lines: &[&str]) -> Vec<String> {
+    let mut remaining = 1200usize;
+    let mut kept: Vec<String> = lines.iter().rev().take(40).map_while(|line| {
+        remaining = remaining.checked_sub(line.chars().count())?;
+        Some((*line).to_owned())
+    }).collect();
+    if kept.is_empty() {
+        kept.extend(lines.last().map(|line| (*line).to_owned()));
+    }
+    kept.reverse();
+    kept
+}
+
+pub(super) fn keep_complete_screen_lines(text: &mut String) {
+    text.truncate(text.rfind('\n').map_or(0, |index| index + 1));
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn translate_batch(
+    host: &SessionHost, hub: &AiHub, config: &LlmConfig, app_data: Option<&std::path::Path>,
+    request_id: &str, screen_lines: Option<Vec<String>>, text_override: Option<String>, since_line: Option<usize>, target_lang: Option<&str>,
+    approval: RemoteApproval<'_>, emit: impl Fn(LlmStreamEvent) + Send + Sync,
+) -> SessionResult<AiCallOutcome<TranslationResult>> {
+    let screen = screen_lines.is_some();
+    if screen && (text_override.is_some() || since_line.is_some()) {
+        return Err("画面翻訳と選択翻訳・字幕差分は同時に指定できません".into());
+    }
+    let numbered = screen_lines.as_deref().map(number_screen_lines).transpose()?;
+    let snapshot = host.call_await(move |session| Ok(if screen {
+        session.snapshot_translation_metadata()
+    } else {
+        session.snapshot_turn_delta(since_line.unwrap_or_default())
+    })).await?;
     let lang = target_lang.filter(|lang| !lang.trim().is_empty()).map(str::to_owned).unwrap_or_else(|| config.translate_lang.clone());
     let target = crate::ai::language_name(&lang).to_owned();
     // Live subtitles (no explicit text): send only lines that were not translated before.
-    let subtitle = text_override.is_none();
-    let mut source_text = text_override.unwrap_or(snapshot.new_lines_text);
+    let subtitle = !screen && text_override.is_none();
+    let mut source_text = numbered.or(text_override).unwrap_or(snapshot.new_lines_text);
     let mut fresh_lines: Vec<String> = Vec::new();
     if subtitle {
         let mut memory = hub.subtitles.lock().unwrap_or_else(|e| e.into_inner());
-        fresh_lines = memory.fresh_lines(&lang, &source_text).into_iter().map(str::to_owned).collect();
+        fresh_lines = newest_lines(&memory.fresh_lines(&lang, &source_text));
         let unchanged = fresh_lines.is_empty() && !source_text.trim().is_empty();
         source_text = fresh_lines.join("\n");
         if unchanged {
@@ -619,7 +702,7 @@ pub async fn translate_text_with_config(
         return Ok(outcome);
     }
     // Background live subtitles stop after repeated transient failures until the user resumes.
-    if subtitle && hub.circuit_paused() {
+    if (subtitle || screen) && hub.circuit_paused() {
         return Ok(circuit_paused_outcome(snapshot.epoch, &hub.circuit_status()));
     }
     let glossary_block = app_data
@@ -633,18 +716,59 @@ pub async fn translate_text_with_config(
         .map(|block| format!("\nGlossary (use these translations consistently):\n{block}"))
         .unwrap_or_default();
     let context = format!("Target language: {target}\nCharacter names: {}{glossary_block}\nSource:\n{source_text}", snapshot.glossary_names.join(", "));
+    let instruction = if screen {
+        "Translate the text after each | into the target language. Return one line per input in order. Copy the ID and | once at the start only. Never append IDs to translations. Be concise. Preserve names, tags, numbers and symbols. No commentary or Markdown."
+    } else {
+        "Translate only the source text into the specified target language. Preserve names and line breaks."
+    };
     let path = snapshot.game_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
-    sync_player_names(host, hub).await;
-    let outcome = hub.stream_text(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
+    let player_names = host.call_await(|session| Ok(session.player_names())).await.unwrap_or_default();
+    hub.set_player_names(player_names.clone());
+    let screen_lines = screen_lines.unwrap_or_default();
+    // Screen rows are painted one by one, so forward whole records only.
+    let partial = std::sync::Mutex::new(String::new());
+    let emit = |mut event: LlmStreamEvent| {
+        if screen && !event.delta_content.is_empty() {
+            let mut partial = partial.lock().unwrap_or_else(|e| e.into_inner());
+            partial.push_str(&event.delta_content);
+            let rest = partial.rfind('\n').map(|end| partial.split_off(end + 1));
+            event.delta_content = match rest {
+                Some(rest) => restore_player_names(&std::mem::replace(&mut *partial, rest), &screen_lines, &player_names),
+                None => return,
+            };
+        }
+        emit(event);
+    };
+    // The reply is about as long as the source; a fixed limit would cut long screens off.
+    let needed = 256 + 16 * source_text.lines().count() as u32 + 3 * source_text.chars().count() as u32;
+    let own_temperature = config.profile_override("translate").is_some_and(|profile| profile.temperature.is_some());
+    let outcome = hub.stream_text_tuned(&AiRequest { priority: emuera_llm::LlmPriority::High, preemptible: false,
         config, id: request_id, feature: "translate", epoch: snapshot.epoch,
         allow_remote: approval.allow_remote, confirm_token: approval.confirm_token, context: &context, redact: &[path.as_ref()],
-    }, "Translate only the source text into the specified target language. Preserve names and line breaks.", emit).await;
-    if subtitle && outcome.ok {
+    }, instruction, |config, request| {
+        if screen || subtitle {
+            request.max_tokens = structured_max_tokens(config, needed.min(4096), needed.min(4096) + 2048);
+        }
+        if screen && !own_temperature {
+            request.temperature = Some(0.2);
+        }
+    }, emit).await;
+    let truncated = outcome.warnings.iter().any(|warning| warning.code == "llm.warning.output_truncated");
+    if subtitle && outcome.ok && !truncated {
         let lines: Vec<&str> = fresh_lines.iter().map(String::as_str).collect();
         hub.subtitles.lock().unwrap_or_else(|e| e.into_inner()).remember(&lang, &lines);
     }
-    reconcile_ai_outcome(host, outcome.map(|result| TranslationResult { source_text, translated_text: result.text,
-        total_lines: snapshot.total_lines, model: result.model, elapsed_ms: result.elapsed_ms, unchanged: false })).await
+    // A length-limited reply can end mid-word. Commit only newline-terminated rows in that case.
+    reconcile_ai_outcome(host, outcome.map(|mut result| {
+        if screen {
+            if truncated {
+                keep_complete_screen_lines(&mut result.text);
+            }
+            result.text = restore_player_names(&result.text, &screen_lines, &player_names);
+        }
+        TranslationResult { source_text, translated_text: result.text, total_lines: snapshot.total_lines,
+            model: result.model, elapsed_ms: result.elapsed_ms, unchanged: false }
+    })).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

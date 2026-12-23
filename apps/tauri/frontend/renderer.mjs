@@ -367,6 +367,7 @@ export function buildLineElement(line, ctx) {
         const s = doc.createElement("span");
         const colorChanged = !!(p.color_changed || p.style?.color_changed);
         s.className = colorChanged ? "txt" : "txt use-log-color";
+        s.className += " game-text";
         s.textContent = displayText(p.text, ctx);
         const color = rgbCss(p.style?.color);
         s.style.color = color;

@@ -584,12 +584,20 @@ impl AppSession {
         let log = self.get_plain_log();
         let lines = logical_lines(&log);
         let since_line = since_line.min(lines.len());
+        TurnDeltaSnapshot {
+            new_lines_text: lines[since_line..].join("\n"), since_line, total_lines: lines.len(),
+            ..self.snapshot_translation_metadata()
+        }
+    }
+
+    /// Screen translation already has its source. Avoid collecting and splitting the backlog.
+    pub(crate) fn snapshot_translation_metadata(&self) -> TurnDeltaSnapshot {
         let glossary_names = self.process.as_ref().map(|process| process.game().var_data.characters.iter().take(16)
             .flat_map(|ch| [ch.name(), ch.callname()]).filter(|name| !name.is_empty()).map(str::to_owned).collect())
             .unwrap_or_default();
         TurnDeltaSnapshot {
             loaded: self.process.is_some(), game_dir: self.game_dir.clone(), title: self.window_title(),
-            new_lines_text: lines[since_line..].join("\n"), since_line, total_lines: lines.len(),
+            new_lines_text: String::new(), since_line: 0, total_lines: 0,
             glossary_names, pending_input: self.pending(), epoch: self.session_epoch,
         }
     }

@@ -261,13 +261,51 @@ function aiPanelHarness(handler) {
     return handler(cmd, args);
   };
   const state = { snapshot: { loaded: true }, pending: { input_type: "IntValue" }, busy: false, console: { version: 1 } };
+  const viewport = doc.createElement("div");
   const panel = createAiPanel({
-    doc, win: null, $, invoke, viewport: doc.createElement("div"), viewportBox: doc.createElement("div"),
+    doc, win: null, $, invoke, viewport, viewportBox: doc.createElement("div"),
     input: doc.createElement("input"), getState: () => state, plainLog: () => "", focusInput() {},
     toast: (message) => toasts.push(message), guarded: (fn) => fn(),
   });
-  return { doc, $, panel, calls, toasts };
+  return { doc, $, panel, calls, toasts, viewport, state };
 }
+
+test("screen translation runs while the game waits for Enter and outlives the next input", async () => {
+  let reply;
+  const { doc, $, panel, calls, viewport, state } = aiPanelHarness((cmd) => {
+    if (cmd === "get_llm_config") return { enabled: true, base_url: "http://127.0.0.1:1234/v1", translate_lang: "ja" };
+    if (cmd === "translate_text") return new Promise((resolve) => { reply = resolve; });
+    return {};
+  });
+  const rect = () => ({ top: 0, bottom: 20, left: 0, right: 100, width: 100, height: 20 });
+  const chunk = doc.createElement("div");
+  chunk.className = "line-chunk";
+  const span = doc.createElement("span");
+  span.className = "game-text";
+  span.textContent = "Good morning.";
+  chunk.append(span);
+  viewport.append(chunk);
+  for (const el of [viewport, chunk, span]) el.getBoundingClientRect = rect;
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const sent = () => calls.filter(([cmd]) => cmd === "translate_text");
+  $("ai-screen-translation").checked = true;
+  $("ai-drawer").classList.add("hidden");
+  state.pending = { input_type: "EnterKey" };
+  state.aiInputSensitive = true;
+  panel.syncAiState();
+  await panel.toggleSubtitle();
+  assert.equal($("ai-drawer").classList.contains("hidden"), true, "the panel does not cover the game");
+  assert.deepEqual(sent()[0][1].screen_lines, ["Good morning."]);
+  panel.cancelBeforeInput();
+  panel.syncAiState();
+  assert.equal(sent().length, 1);
+  assert.ok(!calls.some(([cmd]) => cmd === "cancel_llm_request"));
+  reply({ ok: true, data: { translated_text: "1|おはよう。" } });
+  await flush();
+  assert.equal(span.textContent, "おはよう。");
+  await panel.toggleSubtitle();
+  assert.equal(span.textContent, "Good morning.");
+});
 
 test("AI panel shows a structured error banner whose retry re-runs the request", async () => {
   let attempt = 0;

@@ -3,6 +3,47 @@ use serde_json::json;
 use crate::session::*;
 use super::*;
 
+#[test]
+fn screen_translation_numbers_single_lines_with_a_unicode_budget() {
+    let first = "朝".repeat(1199);
+    assert_eq!(number_screen_lines(&[first.clone(), "🌟".into()]).unwrap(), format!("1|{first}\n2|🌟"));
+    assert!(number_screen_lines(&[first, "天気".into()]).is_err());
+    assert!(number_screen_lines(&vec!["a".into(); 40]).unwrap().ends_with("\n40|a"));
+    assert!(number_screen_lines(&vec!["a".into(); 41]).is_err());
+    assert!(number_screen_lines(&[]).is_err());
+    for invalid in [" ", "a\nb", "a\rb", "a\u{2028}b", "a\u{2029}b"] {
+        assert!(number_screen_lines(&[invalid.into()]).is_err());
+    }
+}
+
+#[test]
+fn screen_translation_puts_the_player_name_of_each_line_back() {
+    let lines = ["アリスは笑った".to_owned(), "店".into(), "アリス・リデルだ".into()];
+    let names = ["アリス".to_owned(), "アリス・リデル".into()];
+    assert_eq!(
+        restore_player_names("1|<player> smiled\n2|<player>?\n3|I am <player>", &lines, &names),
+        "1|アリス smiled\n2|<player>?\n3|I am アリス・リデル",
+    );
+}
+
+#[test]
+fn live_subtitles_send_the_newest_lines_first() {
+    let many: Vec<String> = (0..60).map(|i| format!("行{i}")).collect();
+    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert_eq!(newest_lines(&refs), many[20..]);
+    let long = "長".repeat(1300);
+    assert_eq!(newest_lines(&["前", &long]), [long.as_str()]);
+    assert_eq!(newest_lines(&[&long, "後"]), ["後"]);
+}
+
+#[test]
+fn screen_translation_drops_only_the_incomplete_row_when_truncated() {
+    for (raw, expected) in [("1|途", ""), ("1|朝\n2|途", "1|朝\n"), ("1|朝\n", "1|朝\n")] {
+        let mut text = raw.to_owned();
+        keep_complete_screen_lines(&mut text);
+        assert_eq!(text, expected);
+    }
+}
 
 #[test]
 fn session_panics_write_redacted_logs_and_keep_the_worker_alive() {

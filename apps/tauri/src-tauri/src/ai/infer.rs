@@ -260,13 +260,22 @@ impl AiHub {
     pub async fn stream_text(
         &self, spec: &AiRequest<'_>, instruction: &str, emit: impl Fn(LlmStreamEvent) + Send + Sync,
     ) -> AiCallOutcome<TextAiResult> {
+        self.stream_text_tuned(spec, instruction, |_, _| {}, emit).await
+    }
+
+    /// `stream_text` with per-request sampling (`tune` gets the resolved profile's config).
+    pub(crate) async fn stream_text_tuned(
+        &self, spec: &AiRequest<'_>, instruction: &str, tune: impl FnOnce(&LlmConfig, &mut ChatRequest) + Send,
+        emit: impl Fn(LlmStreamEvent) + Send + Sync,
+    ) -> AiCallOutcome<TextAiResult> {
         let event = |delta_content, delta_reasoning, done, error| LlmStreamEvent {
             request_id: spec.id.to_owned(), feature: spec.feature.to_owned(), delta_content,
             delta_reasoning, done, epoch: spec.epoch, error,
         };
         let event = &event;
         let emit = &emit;
-        let result = self.infer(spec, instruction, |client, request, cancel| async move {
+        let result = self.infer(spec, instruction, |client, mut request, cancel| async move {
+            tune(client.config(), &mut request);
             let mut warnings = Vec::new();
             let streamed = client.chat_stream_collecting_warnings(request, Some(&cancel), &mut warnings, |chunk| {
                 emit(event(chunk.delta_content, chunk.delta_reasoning, false, None));
