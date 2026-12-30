@@ -22,7 +22,7 @@ use serde_json::json;
 
 use crate::diag_patch::{PatchEdit, VerifiedEdit, edits_snippet};
 use crate::ui_error::{
-    UiErrorDetail, UiMessage, WarningGroup, WarningInput, classify_comfy_error_detail, classify_llm_error,
+    UiErrorDetail, UiMessage, WarningGroup, WarningInput, classify_comfy_error_detail, classify_cpu_image_error_detail, classify_llm_error,
     context_truncated_message, explanation_language, group_warnings, llm_warning_message,
 };
 

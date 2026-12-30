@@ -4,6 +4,7 @@ mod client;
 mod comfy_prompt;
 mod comfyui;
 mod config;
+mod cpu_image;
 mod danbooru;
 
 pub use danbooru::{
@@ -21,6 +22,10 @@ pub use comfyui::{
     MAX_COMFY_SAVED_PRESET_NAME_CHARS, MAX_COMFY_SAVED_PRESETS, MAX_COMFY_TEMP_FILES,
     MAX_COMFY_TEMP_MB, build_workflow_prompt, classify_comfy_error, compose_prompts,
     evaluate_comfyui_send_policy, needs_external_components, resolve_seed, suggest_comfy_preset,
+};
+pub use cpu_image::{
+    CPU_IMAGE_MODEL_NAME, CPU_IMAGE_TIMEOUT_SECS, CpuImageClient, CpuImageConfig, CpuImageQuality, ImageEngine,
+    build_cpu_image_request,
 };
 pub use comfy_prompt::{
     APPEARANCE_DRAFT_INSTRUCTION, AppearanceBook, PromptStyle, active_model_name, clean_appearance_tags,

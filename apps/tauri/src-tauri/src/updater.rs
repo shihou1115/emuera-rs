@@ -1353,12 +1353,12 @@ pub fn spawn_restarted_exe_after_exit(exe_path: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use flate2::{Compression, write::DeflateEncoder};
     use std::io::Write;
 
-    pub(super) fn build_test_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    pub(crate) fn build_test_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut cd = Vec::new();
         for &(name, data, deflate) in entries {

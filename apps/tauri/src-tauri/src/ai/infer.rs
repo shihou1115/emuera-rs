@@ -310,7 +310,7 @@ impl AiHub {
     ) -> AiCallOutcome<ComfyGeneratedImage> {
         let mut outcome = AiCallOutcome::empty(epoch);
         if !config.enabled {
-            return outcome.fail("ComfyUI 連携が無効です。設定画面から有効にしてください。");
+            return outcome.fail("画像生成が無効です。設定画面から有効にしてください。");
         }
         let client = match ComfyUiClient::new(config.clone()) {
             Ok(client) => client.with_remote_confirmation(),
@@ -324,7 +324,7 @@ impl AiHub {
         let masked = |text: &str| trim_head_to_token_budget(&redact_prompt(text, &secrets), 256);
         let (effective_prompt, effective_negative) = compose_prompts(config, req);
         let preview = format!(
-            "ComfyUI 画像生成\nPrompt: {}\nNegative: {}",
+            "画像生成\nPrompt: {}\nNegative: {}",
             trim_to_token_budget(&redact_prompt(&effective_prompt, &secrets), 240),
             trim_to_token_budget(&redact_prompt(&effective_negative, &secrets), 120),
         );
@@ -351,16 +351,20 @@ impl AiHub {
         }
 
         let started = Instant::now();
-        let timeout = Duration::from_secs(config.timeout_secs);
-        let res = match tokio::time::timeout(timeout, client.generate(req, Some(cancel), on_progress)).await {
-            Ok(res) => res,
-            Err(_) => Err(LlmError::Http("ComfyUI の画像生成がタイムアウトしました".into())),
+        let res = if config.uses_cpu() {
+            self.generate_on_cpu(config, req, cancel, on_progress).await
+        } else {
+            let timeout = Duration::from_secs(config.timeout_secs);
+            match tokio::time::timeout(timeout, client.generate(req, Some(cancel), on_progress)).await {
+                Ok(res) => res,
+                Err(_) => Err(LlmError::Http("ComfyUI の画像生成がタイムアウトしました".into())),
+            }
         };
         let mut trace = LlmTraceEntry {
             request_id: masked(id),
             feature: feature.to_owned(),
-            profile: Some("comfyui".to_owned()),
-            model: masked(&config.checkpoint),
+            profile: Some(if config.uses_cpu() { "cpu_image" } else { "comfyui" }.to_owned()),
+            model: masked(if config.uses_cpu() { emuera_llm::CPU_IMAGE_MODEL_NAME } else { &config.checkpoint }),
             is_remote: !config.is_loopback(),
             prompt_summary: masked(&preview),
             raw_snippet: String::new(),
@@ -395,7 +399,11 @@ impl AiHub {
             }
             Err(error) => {
                 let msg = masked(&error.to_string());
-                let detail = redact_detail(classify_comfy_error_detail(&error), &secrets);
+                let detail = if config.uses_cpu() {
+                    classify_cpu_image_error_detail(&error)
+                } else {
+                    redact_detail(classify_comfy_error_detail(&error), &secrets)
+                };
                 trace.error = Some(msg.clone());
                 trace.error_detail = Some(detail.clone());
                 outcome.error = Some(msg);
@@ -404,6 +412,16 @@ impl AiHub {
         }
         self.push_trace(trace);
         outcome
+    }
+
+    async fn generate_on_cpu(
+        &self, config: &ComfyUiConfig, req: &ComfyGenerateRequest, cancel: &CancelToken,
+        mut on_progress: impl FnMut(ComfyProgress),
+    ) -> Result<ComfyGeneratedImage, LlmError> {
+        let lease = self.cpu_image.acquire(&config.cpu, cancel, || {
+            on_progress(ComfyProgress::stage("starting", "CPU 画像生成エンジンを起動中…"));
+        }).await?;
+        lease.client().generate(config, req, Some(cancel), on_progress).await
     }
 
     #[allow(clippy::too_many_arguments)]

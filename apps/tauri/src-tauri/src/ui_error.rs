@@ -244,6 +244,22 @@ pub fn classify_comfy_error_detail(err: &LlmError) -> UiErrorDetail {
     }
 }
 
+/// A failure of the CPU engine. The engine's own message says what is wrong; the settings are
+/// where it is installed.
+pub fn classify_cpu_image_error_detail(err: &LlmError) -> UiErrorDetail {
+    let detail = raw_detail(err);
+    let (code, fallback, recovery) = match err {
+        LlmError::InvalidConfig(_) => ("comfy.error.cpu_setup", detail.clone(), RecoveryAction::OpenComfySettings),
+        _ => ("comfy.error.cpu_engine", format!("CPU での画像生成に失敗しました: {detail}"), RecoveryAction::Retry),
+    };
+    UiErrorDetail {
+        kind: err.kind(),
+        message: UiMessage::new(code, vec![detail], fallback),
+        recovery: Some(recovery),
+        retryable: !matches!(err, LlmError::InvalidConfig(_)),
+    }
+}
+
 /// Localizable message for a non-fatal [`LlmWarning`].
 pub fn llm_warning_message(warning: &LlmWarning) -> UiMessage {
     let code = match warning.kind {

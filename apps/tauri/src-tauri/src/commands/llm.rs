@@ -91,13 +91,14 @@ pub async fn save_llm_config(app: AppHandle, host: State<'_, SessionHost>, confi
     let path = llm_config_file(&app)?;
     emuera_llm::save_config(&path, &config).map_err(|e| e.to_string())?;
     let enabled = config.enabled;
-    let comfy_enabled = config.comfyui.enabled;
+    let hub = app.try_state::<AiHub>();
+    let comfy_enabled = hub.as_ref().map_or(config.comfyui.enabled, |hub| hub.cpu_image.image_ready(&config.comfyui));
     host.call_await(move |session| {
         session.set_llm_enabled(enabled);
         session.set_comfyui_enabled(comfy_enabled);
         Ok(())
     }).await?;
-    if let Some(hub) = app.try_state::<AiHub>() {
+    if let Some(hub) = hub {
         hub.reset_circuit();
     }
     Ok(config)

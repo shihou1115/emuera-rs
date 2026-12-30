@@ -1,12 +1,15 @@
 // comfy-panel.mjs — ComfyUI illustration tab, gallery, character appearance tags, and Danbooru panel.
 
 import { appendAiText } from "./ai-panel.mjs";
+import { usesCpuImage } from "./dialogs-comfyui.mjs";
 import { openModal } from "./dialogs-modal.mjs";
 import { isLoopbackUrl, isUnsafeForAiAuto } from "./ui.mjs";
 
 const ROLE_LABELS = { target: "相手", companion: "同室", assistant: "助手" };
 const STYLE_HINT = { tags: "Danbooru タグ", mixed: "タグ＋短文", natural: "自然文" };
 const DEFAULT_AUTO_ILLUSTRATE_COOLDOWN_MS = 15_000;
+/** Rest between automatic pictures on the CPU engine, counted from the end of the last one. */
+const CPU_AUTO_ILLUSTRATE_COOLDOWN_MS = 60_000;
 const AUTO_ILLUSTRATE_MIN_LINES = 3;
 
 export function parseImageSize(value) {
@@ -30,6 +33,10 @@ function canSendAutoUrl(url, policy) {
   return policy === "allow_remote" || isLoopbackUrl(url);
 }
 
+function canSendAutoImage(comfyui) {
+  return usesCpuImage(comfyui) || canSendAutoUrl(comfyui.base_url, comfyui.remote_policy);
+}
+
 export function canAutoIllustrate(state, config, { paused = false, offline = false } = {}) {
   if (paused || offline) return false;
   if (!state?.snapshot?.loaded || !state.pending || state.busy || state.quit) return false;
@@ -38,7 +45,7 @@ export function canAutoIllustrate(state, config, { paused = false, offline = fal
   const promptProfile = config.profiles?.image_prompt ?? config.profiles?.structured_json;
   const llmUrl = promptProfile?.base_url ?? config.base_url;
   if (!canSendAutoUrl(llmUrl, config.remote_policy)) return false;
-  if (!canSendAutoUrl(config.comfyui.base_url, config.comfyui.remote_policy)) return false;
+  if (!canSendAutoImage(config.comfyui)) return false;
   return true;
 }
 
@@ -59,8 +66,10 @@ export function scenePromptStatus(data) {
   return style ? `${base}（形式: ${style}）` : base;
 }
 
-/** Short status line for a classified ComfyUI failure (`LlmErrorKind`). */
-export function comfyErrorHint(kind) {
+/** Short status line for a classified image generation failure (`LlmErrorKind` and message code). */
+export function comfyErrorHint(kind, code = "") {
+  if (code === "comfy.error.cpu_setup") return "CPU 画像生成の設定を確認してください";
+  if (code.startsWith("comfy.error.cpu")) return "CPU での画像生成に失敗しました";
   switch (kind) {
     case "timeout": return "ComfyUI の画像生成がタイムアウトしました";
     case "connection_refused": return "ComfyUI に接続できません（起動しているか確認してください）";
@@ -72,6 +81,7 @@ export function comfyErrorHint(kind) {
 export function createComfyPanel({
   doc, $, invoke, getAssetBaseUrl, isLoaded, runAi, isChannelRequestActive, hasChannelRequest,
   getPlainLog, guarded, toast, now = () => Date.now(), autoIllustrateCooldownMs = DEFAULT_AUTO_ILLUSTRATE_COOLDOWN_MS,
+  cpuAutoIllustrateCooldownMs = CPU_AUTO_ILLUSTRATE_COOLDOWN_MS,
 }) {
   let comfyImages = [];
   let selectedComfyId = null;
@@ -96,7 +106,7 @@ export function createComfyPanel({
     if (!renderInto) return false;
     renderInto(comfyErrorArea());
     const status = $("ai-image-status");
-    if (status && detail?.message?.code?.startsWith("comfy.")) status.textContent = comfyErrorHint(detail.kind);
+    if (status && detail?.message?.code?.startsWith("comfy.")) status.textContent = comfyErrorHint(detail.kind, detail.message.code);
     return true;
   }
   function clearComfyError() { comfyErrorHost?.replaceChildren(); }
@@ -143,7 +153,7 @@ export function createComfyPanel({
     if (selected) {
       const imgEl = $("ai-image-img");
       imgEl.src = `${assetBaseUrl}${selected.asset_path}`;
-      imgEl.alt = selected.summary_ja || selected.prompt || "ComfyUI 生成画像";
+      imgEl.alt = selected.summary_ja || selected.prompt || "生成画像";
       const lines = [];
       if (selected.summary_ja) lines.push(selected.summary_ja);
       lines.push(`${selected.width}×${selected.height} / seed=${selected.seed} / ${selected.elapsed_ms} ms`);
@@ -209,7 +219,7 @@ export function createComfyPanel({
     const img = doc.createElement("img");
     img.className = "ai-image-lightbox-img";
     img.src = `${getAssetBaseUrl()}${selected.asset_path}`;
-    img.alt = selected.summary_ja || selected.prompt || "ComfyUI 生成画像";
+    img.alt = selected.summary_ja || selected.prompt || "生成画像";
     m.body.appendChild(img);
     const cap = doc.createElement("p");
     cap.className = "ai-image-status";
@@ -232,13 +242,16 @@ export function createComfyPanel({
   function runAutoGenerate({ automatic = false } = {}) {
     const hint = $("ai-image-hint")?.value.trim() || null;
     const { width, height, seed } = currentRequestOptions();
+    // Automatic pictures on the CPU stay small and quick, whatever size is picked for manual ones.
+    const quick = automatic && usesCpuImage(cachedConfig?.comfyui);
     return runAi("image", "generate_comfyui_image", "generate_comfyui_image", {
       prompt: "",
       negative: null,
       auto_prompt: true,
       instruction: hint,
-      width,
-      height,
+      width: quick ? null : width,
+      height: quick ? null : height,
+      ...(quick ? { quality: "fast" } : {}),
       seed: automatic ? null : seed,
     }, {
       automatic,
@@ -297,11 +310,11 @@ export function createComfyPanel({
       try { cachedConfig = await invoke("get_llm_config", {}); } catch { /* ignore */ }
     }
     if (!cachedConfig?.enabled || !cachedConfig?.comfyui?.enabled) {
-      toast("自動挿絵を使うには LLM と ComfyUI の両方を有効にしてください");
+      toast("自動挿絵を使うには LLM と画像生成の両方を有効にしてください");
     } else if (!canSendAutoUrl(
       (cachedConfig.profiles?.image_prompt ?? cachedConfig.profiles?.structured_json)?.base_url ?? cachedConfig.base_url,
       cachedConfig.remote_policy,
-    ) || !canSendAutoUrl(cachedConfig.comfyui.base_url, cachedConfig.comfyui.remote_policy)) {
+    ) || !canSendAutoImage(cachedConfig.comfyui)) {
       toast("自動挿絵はローカル接続または「常に許可」設定時のみ動作します");
     }
     autoBaseline = sceneChangeSignature(getPlainLog?.() ?? "");
@@ -599,13 +612,15 @@ export function createComfyPanel({
       return false;
     }
     const ts = now();
-    if (ts - lastAutoAt < autoIllustrateCooldownMs) return false;
+    const cpu = usesCpuImage((config ?? cachedConfig)?.comfyui);
+    if (ts - lastAutoAt < (cpu ? cpuAutoIllustrateCooldownMs : autoIllustrateCooldownMs)) return false;
     if (sig.meaningfulLines - autoBaseline.meaningfulLines < AUTO_ILLUSTRATE_MIN_LINES || sig.tailKey === autoBaseline.tailKey) {
       return false;
     }
     autoBaseline = sig;
     lastAutoAt = ts;
-    runAutoGenerate({ automatic: true });
+    const run = runAutoGenerate({ automatic: true });
+    if (cpu) Promise.resolve(run).catch(() => {}).then(() => { lastAutoAt = now(); });
     return true;
   }
 

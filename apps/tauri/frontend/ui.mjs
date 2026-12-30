@@ -61,7 +61,7 @@ export function waitChip({ loaded, pending, pendingAsync, busy, quit, error } = 
   if (pendingAsync) {
     return {
       kind: "run",
-      text: pendingAsync.kind === "image_gen" ? "ComfyUI で画像を生成中…" : "AI 生成中…",
+      text: pendingAsync.kind === "image_gen" ? "画像を生成中…" : "AI 生成中…",
       cancelText: "中断",
     };
   }

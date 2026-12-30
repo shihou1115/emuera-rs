@@ -103,6 +103,7 @@ pub struct AiHub {
     pub(super) player_names: Mutex<Vec<String>>,
     pub(crate) subtitles: Mutex<SubtitleMemory>,
     pub(super) comfy_images: Mutex<ComfyImageStore>,
+    pub(crate) cpu_image: crate::cpu_image::SharedCpuImageEngine,
     pub(super) comfy_temp_dirs: Mutex<(Option<PathBuf>, Option<PathBuf>)>,
     /// `<app data>/comfy_appearance`: per-variant character appearance tags.
     pub(super) appearance_dir: Mutex<Option<PathBuf>>,

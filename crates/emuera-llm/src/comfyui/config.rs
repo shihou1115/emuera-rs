@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{presets::*, workflow::parse_workflow_template_json};
 use crate::{
-    LlmError, RemotePolicy, SendDecision,
+    CpuImageConfig, CpuImageQuality, ImageEngine, LlmError, RemotePolicy, SendDecision,
     config::{is_loopback_url, normalize_http_url},
     policy::evaluate_send_policy_for,
 };
@@ -273,6 +273,11 @@ pub(super) const VALID_UNET_WEIGHT_DTYPES: &[&str] = &["default", "fp8_e4m3fn", 
 pub struct ComfyUiConfig {
     #[serde(default)]
     pub enabled: bool,
+    /// `None`: settings saved before the CPU engine existed, which mean ComfyUI.
+    #[serde(default)]
+    pub engine: Option<ImageEngine>,
+    #[serde(default)]
+    pub cpu: CpuImageConfig,
     #[serde(default = "default_comfy_base_url")]
     pub base_url: String,
     #[serde(default)]
@@ -336,6 +341,8 @@ impl Default for ComfyUiConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            engine: None,
+            cpu: CpuImageConfig::default(),
             base_url: default_comfy_base_url(),
             api_key: String::new(),
             timeout_secs: default_comfy_timeout_secs(),
@@ -372,6 +379,8 @@ impl fmt::Debug for ComfyUiConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ComfyUiConfig")
             .field("enabled", &self.enabled)
+            .field("engine", &self.engine)
+            .field("cpu", &self.cpu)
             .field("base_url", &self.base_url)
             .field("api_key", &if self.api_key.is_empty() { "" } else { "<redacted>" })
             .field("timeout_secs", &self.timeout_secs)
@@ -409,11 +418,16 @@ impl ComfyUiConfig {
         normalize_http_url(&self.base_url)
     }
 
+    pub fn uses_cpu(&self) -> bool {
+        self.engine == Some(ImageEngine::Cpu)
+    }
+
     pub fn is_loopback(&self) -> bool {
-        is_loopback_url(&self.base_url)
+        self.uses_cpu() || is_loopback_url(&self.base_url)
     }
 
     pub fn validate(&self) -> Result<(), LlmError> {
+        self.cpu.validate()?;
         self.normalized_base_url()?;
         if !(5..=600).contains(&self.timeout_secs) {
             return Err(LlmError::InvalidConfig(
@@ -505,6 +519,9 @@ pub struct ComfyGenerateRequest {
     pub seed: Option<i64>,
     #[serde(default)]
     pub checkpoint: Option<String>,
+    /// Overrides the configured quality of the CPU engine; ComfyUI ignores it.
+    #[serde(default)]
+    pub quality: Option<CpuImageQuality>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

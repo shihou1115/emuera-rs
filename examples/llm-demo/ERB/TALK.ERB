@@ -650,7 +650,7 @@ ELSE
 ENDIF
 
 PRINTFORML 生成プロンプト：%英語プロンプト%
-PRINTL （ComfyUI で画像を生成しています…）
+PRINTL （画像を生成しています…）
 LLM_IMAGE 英語プロンプト, 10, "DEMO_SCENE"
 IF RESULT != 0
 	PRINTFORML 挿絵生成に失敗しました（STATUS={RESULT} / %LLM_LAST_ERROR()%）

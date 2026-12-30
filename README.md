@@ -69,6 +69,7 @@ Unlike the original C# WinForms codebase—which relied heavily on `GlobalStatic
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the crate layout, C#-to-Rust module mapping, VM design and Tauri app structure.
 See [`docs/LLM_GUIDE.md`](docs/LLM_GUIDE.md) for the Japanese manual covering LLM connection settings, AI assist features, debug AI tools, and ERB `#LLM_ENABLE` scripting.
 See [`docs/COMFYUI_GUIDE.md`](docs/COMFYUI_GUIDE.md) for the Japanese How-To guide covering the experimental ComfyUI image generation integration (auto model presets, custom workflows, AI Assist "挿絵" tab, ERB `LLM_IMAGE`, and temporary image storage).
+Images can also be generated on the CPU alone, without a GPU or ComfyUI; see [`docs/CPU_IMAGE_GUIDE.md`](docs/CPU_IMAGE_GUIDE.md) (Japanese).
 
 ## Workspace Crates
 

@@ -1626,11 +1626,11 @@ test("positioned rows let clicks through to overflowing EM+EE <div> buttons", ()
   assert.match(css, /\.html-island \.em-div-box\.em-div-hit\s*\{\s*pointer-events:\s*auto;\s*\}/);
 });
 
-test("waitChip shows ComfyUI label when pendingAsync.kind is image_gen", () => {
+test("waitChip shows the image label when pendingAsync.kind is image_gen", () => {
   const loaded = true;
   assert.equal(
     waitChip({ loaded, pendingAsync: { request_id: 1, kind: "image_gen" } }).text,
-    "ComfyUI で画像を生成中…",
+    "画像を生成中…",
   );
   assert.equal(
     waitChip({ loaded, pendingAsync: { request_id: 2, kind: "chat" } }).text,

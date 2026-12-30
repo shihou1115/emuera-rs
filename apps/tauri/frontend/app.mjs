@@ -92,6 +92,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
   let appVersion = "";
   const updaterProgressListeners = new Set();
   const danbooruProgressListeners = new Set();
+  const cpuImageProgressListeners = new Set();
   const diagPanel = $("diag-panel");
   const diagBadge = $("diag-badge");
   const searchBar = $("searchbar");
@@ -197,6 +198,10 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     danbooruProgressListeners.add(fn);
     return () => danbooruProgressListeners.delete(fn);
   };
+  const subscribeCpuImage = (fn) => {
+    cpuImageProgressListeners.add(fn);
+    return () => cpuImageProgressListeners.delete(fn);
+  };
   let comfyPanel;
   aiPanel = createAiPanel({
     doc,
@@ -212,6 +217,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     toast,
     guarded,
     subscribeDanbooru,
+    subscribeCpuImage,
     onOpenImageTab: () => comfyPanel.refreshImages(),
     onConfigSaved: (cfg) => comfyPanel.onConfigSaved(cfg),
     onAiTurnReady: (ctx) => comfyPanel.maybeAutoIllustrate(ctx),
@@ -860,7 +866,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
       onError: (e) => toast(String(e), 10000),
     }),
     macro: () => showMacroDialog({ doc, macros, invokeAi: aiPanel.invokeAi, onError: (e) => toast(String(e)) }),
-    llm: () => guarded(() => showLlmDialog({ doc, invoke, translateNames: (args, opts) => aiPanel.invokeAi("danbooru_translate_names", args, opts), subscribeDanbooru, onSaved: (config) => {
+    llm: () => guarded(() => showLlmDialog({ doc, invoke, translateNames: (args, opts) => aiPanel.invokeAi("danbooru_translate_names", args, opts), subscribeDanbooru, subscribeCpuImage, onSaved: (config) => {
       aiPanel.onLlmConfigSaved(config);
       toast("LLM 接続設定を保存しました", 3000);
     }, onError: (e) => toast(String(e), 10000) })),
@@ -887,6 +893,7 @@ export function bootDom({ window: win = globalThis.window, invoke = detectInvoke
     listen("comfyui-progress", (e) => comfyPanel.onComfyProgress(e.payload)).catch(() => {});
     listen("updater-progress", (e) => { for (const fn of updaterProgressListeners) fn(e.payload); }).catch(() => {});
     listen("danbooru-progress", (e) => { for (const fn of danbooruProgressListeners) fn(e.payload); }).catch(() => {});
+    listen("cpu-image-install-progress", (e) => { for (const fn of cpuImageProgressListeners) fn(e.payload); }).catch(() => {});
     listen("menu-action", (e) => runAction(e.payload)).catch(() => {});
     const overlay = $("drop-overlay");
     listen("tauri://drag-enter", () => overlay.classList.remove("hidden")).catch(() => {});

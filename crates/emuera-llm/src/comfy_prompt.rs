@@ -56,6 +56,9 @@ impl PromptStyle {
 
 /// The model file the built-in txt2img graph loads.
 pub fn active_model_name(config: &ComfyUiConfig) -> &str {
+    if config.uses_cpu() {
+        return crate::CPU_IMAGE_MODEL_NAME;
+    }
     match config.loader_mode {
         ComfyLoaderMode::Unet => config.unet_name.trim(),
         ComfyLoaderMode::Checkpoint => config.checkpoint.trim(),
