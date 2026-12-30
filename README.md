@@ -87,7 +87,7 @@ See [`docs/COMFYUI_GUIDE.md`](docs/COMFYUI_GUIDE.md) for the Japanese How-To gui
 The app's own interface (menus, dialogs, settings, messages) is available in five languages:
 日本語 (Japanese), English, 简体中文 (Simplified Chinese), 繁體中文 (Traditional Chinese) and 한국어 (Korean).
 The first start asks which one to use; change it later in *Settings → Language / 言語*. The game's
-text is never translated. Translations live in `apps/tauri/frontend/i18n-{en,zh-cn,zh-tw,ko}.mjs`,
+text is not affected by this setting (with an LLM connected, AI screen translation, `Ctrl+L`, can translate the visible game text). Translations live in `apps/tauri/frontend/i18n-{en,zh-cn,zh-tw,ko}.mjs`,
 keyed by the Japanese text (`{0}`, `{1}`… for values filled in at run time).
 
 ## Build & Test
