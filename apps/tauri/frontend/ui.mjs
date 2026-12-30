@@ -90,6 +90,7 @@ export function resolveAppShortcut(e, { waitingPrimitive = false } = {}) {
     case "t": return "title";
     case "s": return "savelog";
     case "f": return "search";
+    case "l": return "ai-subtitle";
     case ",": return "config";
     case "End": return "latest";
     case "+": case "=": case ";": return "zoom-in";

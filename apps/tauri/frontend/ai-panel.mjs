@@ -2,6 +2,7 @@
 
 import { showRemoteConfirmDialog, showLlmDialog } from "./dialogs.mjs";
 import { renderCircuitBanner, renderErrorBanner, renderWarningBadges } from "./dialogs-llm.mjs";
+import { createScreenTranslation } from "./screen-translation.mjs";
 import { currentLanguage } from "./i18n.mjs";
 import {
   QUICK_FIX_FILTER_LABEL, createBadgeStore, createPatchControls, createSourceOpener, diagnosticKey,
@@ -146,6 +147,11 @@ export function createAiPanel({
   const BOOKMARK_SOURCE_LABELS = { ai: "AI", manual: "手動", restore: "復元" };
   const termLangSel = $("ai-term-lang");
   const subtitleLangSel = $("ai-subtitle-lang");
+  const screenToggle = $("ai-screen-translation");
+  const screen = createScreenTranslation(viewport, {
+    island: $("html-island"),
+    storage: (() => { try { return win?.localStorage; } catch { return undefined; } })(),
+  });
   const overlayEl = $("ai-subtitle-overlay");
   const overlayTextEl = $("ai-subtitle-overlay-text");
   const overlayToggle = $("ai-subtitle-overlay-toggle");
@@ -194,7 +200,7 @@ export function createAiPanel({
     if (fromUser && changed) {
       lastTranslatedLine = 0;
       lastSubtitleAttempt = null;
-      cancelAi("subtitle");
+      resetScreen();
       maybeTranslate();
     }
     return true;
@@ -202,7 +208,7 @@ export function createAiPanel({
 
   function syncSubtitleOverlay() {
     if (!overlayEl?.classList) return;
-    const show = liveSubtitle && subtitleOverlayEnabled
+    const show = liveSubtitle && !screenMode() && subtitleOverlayEnabled
       && drawer.classList.contains("hidden")
       && Boolean(String(subtitleOverlayText ?? "").trim());
     overlayEl.classList.toggle("hidden", !show);
@@ -315,7 +321,7 @@ export function createAiPanel({
     cancelAi(channel);
     const reqConfigGen = configGeneration;
     const startEpoch = currentEpoch();
-    const request = { id: nextRequestId(feature ?? command), feature, output, abort: new AbortController(), epoch: startEpoch };
+    const request = { id: nextRequestId(feature ?? command), feature, output, onDelta: options.onDelta, abort: new AbortController(), epoch: startEpoch };
     aiRequests.set(channel, request);
     if (output) output.textContent = "";
     aiStatus("実行中");
@@ -343,7 +349,7 @@ export function createAiPanel({
       if (!result.ok) {
         if (result.error_detail) {
           if (result.circuit_paused && channel === "subtitle") circuitFailures = Number(result.error_detail.message?.params?.[0]) || circuitFailures;
-          const retry = () => runAi(channel, command, feature, args, options);
+          const retry = args.screen_lines ? maybeTranslate : () => runAi(channel, command, feature, args, options);
           const handled = onError?.(result.error_detail, result, (host) => showErrorBanner(result, retry, host));
           if (!handled) showErrorBanner(result, retry);
           if (circuitPaused) drawCircuit();
@@ -374,7 +380,10 @@ export function createAiPanel({
     if (!request?.output || streamFeature !== request.feature || request.done) return;
     if (request.epoch != null && request.epoch !== epoch) return;
     request.epoch = epoch;
-    if (delta_content) {
+    if (request.onDelta) {
+      if (currentEpoch() != null && currentEpoch() !== epoch) return;
+      if (delta_content) request.onDelta(delta_content);
+    } else if (delta_content) {
       request.output.textContent += delta_content;
       if (request === aiRequests.get("subtitle")) {
         subtitleOverlayText = request.output.textContent;
@@ -430,10 +439,17 @@ export function createAiPanel({
   }
 
   async function saveGlossary(nextEntries) {
+    const entryKey = (e) => JSON.stringify([e.source, e.target, e.note ?? ""]);
+    const before = new Map(glossaryEntries.map((e) => [entryKey(e), e.source]));
     try {
       const saved = await invoke("save_translation_glossary", { entries: nextEntries });
       glossaryEntries = Array.isArray(saved?.entries) ? saved.entries : nextEntries;
       renderGlossary();
+      const after = new Map(glossaryEntries.map((e) => [entryKey(e), e.source]));
+      const changed = [...before, ...after].filter(([key]) => before.has(key) !== after.has(key)).map(([, source]) => source);
+      openScreenCache();
+      resetScreen();
+      screen.forget(changed);
       if (glossaryStatusEl) glossaryStatusEl.textContent = "翻訳辞書を保存しました";
       lastTranslatedLine = 0;
       lastSubtitleAttempt = null;
@@ -498,7 +514,114 @@ export function createAiPanel({
     } catch { /* Bookmark lookup must not block the launcher. */ }
   }
 
+  let screenGeneration = 0;
+  let screenTimer = null;
+  let screenRun = null; // the batch being translated
+  let sameLanguageTold = false;
+  const screenMode = () => !!screenToggle?.checked;
+
+  /** Show the original text again. Finished translations are kept for the next time. */
+  function resetScreen() {
+    ++screenGeneration;
+    clearTimeout(screenTimer);
+    screenTimer = screenRun = null;
+    cancelAi("subtitle");
+    screen.reset();
+    subtitleOverlayText = "";
+    syncSubtitleOverlay();
+  }
+
+  /** Reading the screen sends no input, so any wait will do (Enter and timed waits included). */
+  function canTranslateScreen() {
+    const state = getState();
+    return !!(state.snapshot?.loaded && state.pending && !state.busy && !state.quit && !circuitPaused && !offline
+      && aiConfig?.enabled && canSendAutoSubtitle(aiConfig));
+  }
+
+  function openScreenCache() {
+    screen.open(getState().snapshot?.game_dir, translateLang || "ja");
+  }
+
+  function syncScreen() {
+    if (!getState().snapshot?.loaded) return;
+    openScreenCache();
+    screen.refresh();
+    if (!canTranslateScreen()) return;
+    const { pending } = getState();
+    // Timed waits may redraw many times a second: look at the screen a few times a second at most.
+    if (pending.input_type === "PrimitiveMouseKey" || (pending.timelimit ?? -1) !== -1) scheduleScreen(300);
+    else translateScreen();
+  }
+
+  function scheduleScreen(ms) {
+    if (!screenMode() || !liveSubtitle || screenTimer != null) return;
+    screenTimer = setTimeout(() => {
+      screenTimer = null;
+      if (canTranslateScreen()) translateScreen();
+    }, ms);
+  }
+  const onScreenMoved = () => {
+    if (!screenMode() || !liveSubtitle) return;
+    screen.refresh();
+    scheduleScreen(120);
+  };
+  viewport?.addEventListener?.("scroll", onScreenMoved, { passive: true });
+  win?.addEventListener?.("resize", onScreenMoved);
+  screenToggle?.addEventListener?.("change", () => {
+    resetScreen();
+    if (overlayToggle) overlayToggle.disabled = screenToggle.checked;
+    $("ai-subtitle-result").textContent = "";
+    lastTranslatedLine = 0;
+    lastSubtitleAttempt = null;
+    maybeTranslate();
+  });
+  if (screenMode() && overlayToggle) overlayToggle.disabled = true;
+  $("ai-screen-clear")?.addEventListener?.("click", () => {
+    openScreenCache();
+    resetScreen();
+    screen.forget();
+    toast("保存した画面の翻訳を消去しました", 3000);
+    maybeTranslate();
+  });
+
+  async function translateScreen() {
+    // Moving on in the game keeps a running request as long as the screen still needs its lines.
+    if (screenRun?.wanted()) return;
+    screenRun = null;
+    cancelAi("subtitle");
+    const generation = ++screenGeneration;
+    const output = $("ai-subtitle-result");
+    while (generation === screenGeneration && liveSubtitle && screenMode() && canTranslateScreen()) {
+      const batch = screen.batch();
+      if (batch.sameLanguage && !sameLanguageTold) {
+        sameLanguageTold = true;
+        toast("このゲームの文章はすでに翻訳先の言語です。字幕タブで翻訳先を選んでください", 8000);
+      }
+      if (!batch.lines.length) return;
+      screenRun = batch;
+      let stream = "";
+      let complete = false;
+      await runAi("subtitle", "translate_text", "translate", {
+        screen_lines: batch.lines,
+        ...(translateLang ? { target_lang: translateLang } : {}),
+      }, {
+        automatic: true, output,
+        onDelta(delta) {
+          stream += delta;
+          if (delta.includes("\n")) output.textContent = batch.accept(stream);
+        },
+        onData(data) {
+          output.textContent = batch.accept(data.translated_text ?? "", true);
+          complete = true;
+        },
+      });
+      if (screenRun === batch) screenRun = null;
+      if (!complete) return;
+    }
+  }
+
   function maybeTranslate() {
+    if (liveSubtitle && screenMode()) { syncScreen(); return; }
     const state = getState();
     if (!liveSubtitle || circuitPaused || offline || !canAutoSubtitle(state, aiConfig) || aiRequests.has("subtitle")) return;
     const consoleState = state.console;
@@ -553,6 +676,7 @@ export function createAiPanel({
     }
     if (aiSnapshot !== state.snapshot) {
       aiSnapshot = state.snapshot;
+      resetScreen();
       for (const channel of aiRequests.keys()) cancelAi(channel);
       onSnapshotChange?.(state);
       $("ai-choice-results").replaceChildren();
@@ -577,7 +701,7 @@ export function createAiPanel({
       glossaryEntries = [];
       renderGlossary();
     }
-    if (!canAutoSubtitle(state, aiConfig)) {
+    if (!screenMode() && !canAutoSubtitle(state, aiConfig)) {
       cancelAi("subtitle");
     }
     if (!state.pending || state.busy || isUnsafeForAiAuto(state.pending, state.aiInputSensitive)) {
@@ -600,12 +724,13 @@ export function createAiPanel({
     button.textContent = "リアルタイム字幕 " + (liveSubtitle ? "ON" : "OFF");
     button.setAttribute("aria-pressed", String(liveSubtitle));
     if (!liveSubtitle) {
-      subtitleOverlayText = "";
-      syncSubtitleOverlay();
-      cancelAi("subtitle");
+      resetScreen();
       return;
     }
-    openAiTab("subtitle");
+    // Translations painted on the game screen need no panel in front of it.
+    if (!screenMode()) openAiTab("subtitle");
+    else toast("画面の翻訳を ON にしました（もう一度押すと原文に戻ります）", 4000);
+    sameLanguageTold = false;
     lastSubtitleAttempt = null;
     aiConfig = null;
     const config = await invoke("get_llm_config", {});
@@ -952,6 +1077,7 @@ export function createAiPanel({
     onLlmConfigSaved(config) {
       ++subtitleToggleVersion;
       ++configGeneration;
+      resetScreen();
       for (const channel of [...aiRequests.keys()]) cancelAi(channel);
       aiConfig = config;
       translateLangPinned = false;
@@ -971,7 +1097,7 @@ export function createAiPanel({
       return done;
     },
     cancelBeforeInput() {
-      cancelAi("subtitle");
+      if (!screenMode()) cancelAi("subtitle");
       for (const [channel, request] of aiRequests) {
         if (request.confirming) cancelAi(channel);
       }

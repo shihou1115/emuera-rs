@@ -1723,6 +1723,38 @@ WAIT"#);
     }
 
     #[tokio::test]
+    async fn screen_translation_streams_whole_records_with_room_for_the_reply() {
+        use emuera_tauri::commands::translate_screen_with_config;
+        let game = fixture("ADDCHARA 0\nPRINTL x\nINPUT 0\n");
+        game.write("csv/chara0.csv", "番号,0\n名前,アリス\n呼び名,アリス\n");
+        let host = phase_two_host(&game);
+        let hub = AiHub::default();
+        let (listener, mut config) = mock().await;
+        config.max_tokens = Some(64);
+        let server = tokio::spawn(async move {
+            let (socket, body) = receive(&listener).await;
+            let user = body["messages"][1]["content"].as_str().unwrap_or_default();
+            assert!(user.contains("Target language: English") && user.contains("1|<player>は笑った\n2|店"), "{user}");
+            assert!(body["max_tokens"].as_u64().unwrap() > 256, "{body}");
+            assert!((body["temperature"].as_f64().unwrap() - 0.2).abs() < 1e-3, "{body}");
+            let chunks: String = ["1|<pla", "yer> smiled\n2|Sh", "op"].iter()
+                .map(|content| format!("data: {}\n\n", json!({"model":"mock", "choices":[{"delta":{"content":content}}]})))
+                .collect();
+            reply(socket, "text/event-stream", &format!("{chunks}data: [DONE]\n\n")).await;
+        });
+        let deltas = std::sync::Mutex::new(Vec::new());
+        let outcome = translate_screen_with_config(
+            &host, &hub, &config, None, "screen", vec!["アリスは笑った".into(), "店".into()], Some("en"),
+            RemoteApproval::default(), |event| {
+                if !event.delta_content.is_empty() { deltas.lock().unwrap().push(event.delta_content); }
+            },
+        ).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(outcome.data.unwrap().translated_text, "1|アリス smiled\n2|Shop");
+        assert_eq!(*deltas.lock().unwrap(), ["1|アリス smiled\n"]);
+    }
+
+    #[tokio::test]
     async fn phase_two_scene_qa_glossary_bookmark_history_and_ui_lang() {
         use emuera_tauri::commands::{
             ask_scene_question_with_config, get_translation_glossary_in_dir,

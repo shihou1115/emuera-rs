@@ -183,7 +183,7 @@ const MENU_JA: MenuLabels = MenuLabels {
     zoom_out: "縮小(&U)",
     zoom_reset: "等倍に戻す(&Z)",
     ai_drawer: "AI アシストパネル(&A)",
-    ai_subtitle: "AI ライブ字幕(&L)",
+    ai_subtitle: "AI 画面翻訳・字幕(&L)",
     settings: "設定(&S)",
     config: "コンフィグ(&C)…",
     macro_menu: "キーボードマクロ(&M)…",
@@ -214,7 +214,7 @@ const MENU_EN: MenuLabels = MenuLabels {
     zoom_out: "Zoom o&ut",
     zoom_reset: "Reset &zoom",
     ai_drawer: "&AI assist panel",
-    ai_subtitle: "AI &live subtitles",
+    ai_subtitle: "AI screen trans&lation / subtitles",
     settings: "&Settings",
     config: "&Configuration…",
     macro_menu: "Keyboard &macros…",
@@ -245,7 +245,7 @@ const MENU_ZH_CN: MenuLabels = MenuLabels {
     zoom_out: "缩小(&U)",
     zoom_reset: "重置缩放(&Z)",
     ai_drawer: "AI 辅助面板(&A)",
-    ai_subtitle: "AI 实时字幕(&L)",
+    ai_subtitle: "AI 画面翻译・字幕(&L)",
     settings: "设置(&S)",
     config: "配置(&C)…",
     macro_menu: "键盘宏(&M)…",
@@ -276,7 +276,7 @@ const MENU_ZH_TW: MenuLabels = MenuLabels {
     zoom_out: "縮小(&U)",
     zoom_reset: "重設縮放(&Z)",
     ai_drawer: "AI 輔助面板(&A)",
-    ai_subtitle: "AI 即時字幕(&L)",
+    ai_subtitle: "AI 畫面翻譯・字幕(&L)",
     settings: "設定(&S)",
     config: "組態設定(&C)…",
     macro_menu: "鍵盤巨集(&M)…",
@@ -307,7 +307,7 @@ const MENU_KO: MenuLabels = MenuLabels {
     zoom_out: "축소(&U)",
     zoom_reset: "원래 크기로(&Z)",
     ai_drawer: "AI 어시스트 패널(&A)",
-    ai_subtitle: "AI 실시간 자막(&L)",
+    ai_subtitle: "AI 화면 번역・자막(&L)",
     settings: "설정(&S)",
     config: "환경 설정(&C)…",
     macro_menu: "키보드 매크로(&M)…",
@@ -373,7 +373,7 @@ pub fn build_menu(app: &AppHandle, lang: &str) -> tauri::Result<(Menu<Wry>, Menu
         .item(&item("zoom-reset", m.zoom_reset, "")?)
         .separator()
         .item(&item("ai-drawer", m.ai_drawer, "")?)
-        .item(&item("ai-subtitle", m.ai_subtitle, "")?)
+        .item(&item("ai-subtitle", m.ai_subtitle, "Ctrl+L")?)
         .build()?;
     // The language names are written in their own language, so every user can recognize theirs.
     let language = build_language_submenu(app, m.language, ENABLED_MENU_LANGS)?;
