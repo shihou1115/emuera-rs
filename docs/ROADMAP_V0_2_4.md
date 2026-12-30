@@ -195,8 +195,8 @@ AI 要約の誤認識を手動修正・ロールバックできるようにし�
 
 ### Task 4.1: `v0.2.4` バージョン更新・リリースノート作成・ドラフトリリース
 - **受け入れ条件**:
-  - [ ] `Cargo.toml` / `Cargo.lock`（ワークスペース 9 クレートのみ）/ `apps/tauri/src-tauri/tauri.conf.json` を `0.2.4` に更新
-  - [ ] `docs/RELEASE_NOTES_V0_2_4.md` を作成し、`scripts/package-release.py`（`check-version`・`release-notes`・Windows パッケージング予行）を通過
+  - [x] `Cargo.toml` / `Cargo.lock`（ワークスペース 9 クレートのみ）/ `apps/tauri/src-tauri/tauri.conf.json` を `0.2.4` に更新
+  - [x] `docs/RELEASE_NOTES_V0_2_4.md` を作成し、`scripts/package-release.py`（`check-version`・`release-notes`・Windows パッケージング予行）を通過
   - [ ] PR の CI（`ubuntu-latest` / `windows-latest`）通過後にマージし、`v0.2.4` タグからドラフトリリースを生成・確認する
 - **依存**: Checkpoint 3
 - **規模**: S
