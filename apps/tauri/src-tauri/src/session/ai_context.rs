@@ -146,9 +146,16 @@ pub(super) fn scene_text_from(lines: &[SceneLine]) -> (String, String) {
     let mut picked: Vec<String> = Vec::new();
     let mut chars = 0;
     let mut outfit = String::new();
+    let mut above_table = false;
     for line in lines.iter().rev() {
         let text = strip_html_tags(&line.text);
         let text = text.trim();
+        // `あなた` right above `恭順  0 + 690 = 690` heads that table; it is not story text.
+        let heads_table = above_table && text.chars().count() <= 12 && !has_sentence_mark(text);
+        above_table = is_formula_line(text);
+        if heads_table {
+            continue;
+        }
         if outfit.is_empty() && !line.has_button && is_outfit_line(text) {
             outfit = text.split_whitespace().collect::<Vec<_>>().join(" ");
             continue;
@@ -191,13 +198,110 @@ pub(super) fn is_story_line(text: &str, line: &SceneLine) -> bool {
     if text.chars().filter(|c| GAUGE.contains(c)).count() >= 4 {
         return false;
     }
+    if is_stat_line(text) || is_rule_heading(text) {
+        return false;
+    }
     if line.has_button && meaningful(&strip_html_tags(&line.plain)) < 4 {
         return false;
     }
     // Button lists printed as plain text (`調教終了[999]`, `搾乳[  6]  胸愛撫[ 8]`): numbered
     // brackets with no sentence punctuation around them.
     let (rest, numbered) = strip_numbered_brackets(text);
-    !(numbered > 0 && !rest.chars().any(|c| "。、！？…「」『』!?".contains(c)))
+    !(numbered > 0 && !has_sentence_mark(&rest))
+}
+
+fn has_sentence_mark(text: &str) -> bool {
+    text.chars().any(|c| "。、！？…「」『』!?".contains(c))
+}
+
+/// `====== Act_COM ==【★】=[Ａ]=`: a rule line with a heading inside.
+fn is_rule_heading(text: &str) -> bool {
+    !has_sentence_mark(text) && ["=====", "-----", "*****", "─────", "━━━━━"].iter().any(|rule| text.starts_with(rule))
+}
+
+/// Full-width digits and signs as ASCII, so `好感度＋６０` reads like `好感度+60`.
+fn ascii_numbers(text: &str) -> String {
+    text.chars().map(|c| match c {
+        '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
+        '＋' => '+', '－' | '−' => '-', '＝' => '=', '（' => '(', '）' => ')', '\u{3000}' => ' ',
+        _ => c,
+    }).collect()
+}
+
+/// `恭順  0 + 690 = 690`: a label followed by a calculation.
+fn is_formula_line(text: &str) -> bool {
+    let text = ascii_numbers(text);
+    let Some(start) = text.find(|c: char| c.is_ascii_digit()) else { return false };
+    let sum = &text[start..];
+    sum.chars().all(|c| c.is_ascii_digit() || " +-*/=.,%×()".contains(c))
+        && sum.split_once('=').is_some_and(|(left, right)| {
+            left.contains(['+', '-', '*', '/', '×']) && right.contains(|c: char| c.is_ascii_digit())
+        })
+}
+
+/// Numeric result reports printed after a turn. They say nothing drawable, and long ones
+/// would push the story text out of the scene window.
+fn is_stat_line(text: &str) -> bool {
+    if has_sentence_mark(text) {
+        return false;
+    }
+    if is_formula_line(text) {
+        return true;
+    }
+    let text = ascii_numbers(text);
+    // `数値：好感度 3 ｜ 信頼度 2 ｜ 体力 100/100`
+    let cells: Vec<&str> = text.split(['｜', '|']).map(str::trim).collect();
+    if cells.len() >= 3 && cells.iter().all(|cell| cell.ends_with(|c: char| c.is_ascii_digit())) {
+        return true;
+    }
+    // `体力-50 気力-100 (あなた)`, `歓楽(7424)征服(400)`, `+30分`: nothing but labels with numbers.
+    let chars: Vec<char> = text.chars().collect();
+    let (mut signed, mut in_parens, mut only_stats) = (0, 0, true);
+    let mut label = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let mut end = i + 1;
+        if matches!(c, '+' | '-') && (i == 0 || !chars[i - 1].is_ascii_digit()) {
+            while chars.get(end) == Some(&' ') { end += 1; }
+            let digits = end;
+            while chars.get(end).is_some_and(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '%')) { end += 1; }
+            if end > digits {
+                only_stats &= is_stat_label(&label);
+                label.clear();
+                signed += 1;
+                i = end;
+                continue;
+            }
+            end = i + 1;
+        } else if c == '(' && let Some(len) = chars[i..].iter().position(|&c| c == ')') {
+            let inner: String = chars[i + 1..i + len].iter().collect();
+            if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit() || matches!(c, '/' | ',' | ' ')) {
+                only_stats &= !label.trim().is_empty() && is_stat_label(&label);
+                label.clear();
+                in_parens += 1;
+                i += len + 1;
+                continue;
+            }
+            // `(あなた)` after a change names whose value it is.
+            if signed > 0 && label.trim().is_empty() {
+                i += len + 1;
+                continue;
+            }
+        }
+        label.extend(&chars[i..end]);
+        i = end;
+    }
+    let rest = label.trim();
+    signed >= 3 || (only_stats && (signed > 0 || in_parens >= 2) && matches!(rest, "" | "分" | "時間" | "日" | "円" | "P" | "pt"))
+}
+
+/// A parameter name rather than a clause such as `あなたは藍に酒を飲ませた`.
+fn is_stat_label(label: &str) -> bool {
+    let label = label.trim();
+    // `A-1` is a place or a seat, not a change.
+    let one_letter = label.len() == 1 && label.starts_with(|c: char| c.is_ascii_alphabetic());
+    !one_letter && label.chars().count() <= 12 && !label.contains(['は', 'を', 'が']) && !label.contains(|c: char| c.is_ascii_digit())
 }
 
 /// Removes `[ 12]` / `[-1]` style button numbers; returns the rest and how many were removed.
