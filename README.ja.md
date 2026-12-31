@@ -69,6 +69,7 @@ ComfyUI とつなぐと、ERB の `LLM_IMAGE` で画像を生成し、ゲーム�
 - クレート構成・C# から Rust へのモジュール対応表・VM 設計・Tauri アプリの構成は [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)（英語）を参照してください。
 - LLM 接続設定・AI アシスト機能・デバッグ AI ツール・ERB `#LLM_ENABLE` スクリプト連携の詳細は [`docs/LLM_GUIDE.md`](docs/LLM_GUIDE.md) を参照してください。
 - 実験的な ComfyUI 画像生成連携（モデル系統別の自動プリセット・カスタムワークフロー・AI アシスト「挿絵」タブ・ERB `LLM_IMAGE`・一時画像保存）の How-To ガイドは [`docs/COMFYUI_GUIDE.md`](docs/COMFYUI_GUIDE.md) を参照してください。
+- GPU や ComfyUI がなくても、CPU だけで画像を生成できます。手順は [`docs/CPU_IMAGE_GUIDE.md`](docs/CPU_IMAGE_GUIDE.md) を参照してください。
 
 ## ワークスペースクレート
 

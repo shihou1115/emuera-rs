@@ -48,10 +48,12 @@ ROOT_DOCS = (
     ("LICENSE", "LICENSE"),
     ("docs/LLM_GUIDE.md", "LLM_GUIDE.md"),
     ("docs/COMFYUI_GUIDE.md", "COMFYUI_GUIDE.md"),
+    ("docs/CPU_IMAGE_GUIDE.md", "CPU_IMAGE_GUIDE.md"),
 )
 ARCHIVE_LINK_REWRITES = (
     ("docs/LLM_GUIDE.md", "LLM_GUIDE.md"),
     ("docs/COMFYUI_GUIDE.md", "COMFYUI_GUIDE.md"),
+    ("docs/CPU_IMAGE_GUIDE.md", "CPU_IMAGE_GUIDE.md"),
 )
 # Cargo build output stem -> packaged binary stem.
 BINARIES = (

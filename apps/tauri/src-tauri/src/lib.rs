@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod commands;
+pub mod cpu_image;
 pub mod diag_analysis;
 pub mod diag_batch;
 pub mod diag_report;
@@ -414,10 +415,15 @@ pub fn run() {
             app.state::<ai::AiHub>().set_appearance_dir(
                 handle.path().app_data_dir().ok().map(|dir| dir.join("comfy_appearance")),
             );
+            let image_ready = {
+                let hub = app.state::<ai::AiHub>();
+                hub.cpu_image.set_root(handle.path().app_data_dir().ok().map(|dir| dir.join("cpu_image")));
+                hub.cpu_image.image_ready(&ai_cfg.comfyui)
+            };
             app.manage(SessionHost::new_with_ai_and_data_dir(
                 args,
                 ai_cfg.enabled,
-                ai_cfg.comfyui.enabled,
+                image_ready,
                 handle.path().app_data_dir().ok(),
             ));
             if let Some(window) = app.get_webview_window("main") {
@@ -586,6 +592,10 @@ pub fn run() {
             danbooru_prefetch_cancel,
             draft_character_appearance,
             generate_comfyui_image,
+            cpu_image_status,
+            cpu_image_install,
+            cpu_image_cancel_install,
+            cpu_image_remove,
             list_comfyui_images,
             clear_comfyui_images,
             open_comfyui_temp_dir,
@@ -597,8 +607,13 @@ pub fn run() {
             ui_state::get_ui_state,
             ui_state::save_ui_state,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Emuera");
+        .build(tauri::generate_context!())
+        .expect("failed to run Emuera")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<ai::AiHub>().cpu_image.shutdown();
+            }
+        });
 }
 
 #[cfg(test)]

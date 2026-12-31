@@ -442,6 +442,9 @@ impl Online {
                 if !self.config.comfyui.enabled {
                     return Ok(AsyncLlmResponse::offline(id, "ComfyUI is disabled"));
                 }
+                if self.config.comfyui.uses_cpu() {
+                    return Err(LlmError::InvalidConfig("CPU 画像生成は GUI 版でのみ使えます".into()).into());
+                }
                 let client = ComfyUiClient::new(self.config.comfyui.clone())?;
                 let client = if self.allow_remote { client.with_remote_confirmation() } else { client };
                 let req = ComfyGenerateRequest {

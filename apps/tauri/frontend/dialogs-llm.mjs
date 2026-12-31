@@ -440,7 +440,7 @@ export function createLlmModel(invoke, confirmRemote) {
   return model;
 }
 
-export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDanbooru, translateNames, section }) {
+export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDanbooru, subscribeCpuImage, translateNames, section }) {
   const model = createLlmModel(invoke, async ({ endpoint, preview }) => {
     const before = JSON.stringify(model.config);
     const approved = await showRemoteConfirmDialog({ doc, endpoint, preview });
@@ -586,7 +586,7 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
     comfy?.setBusy(on);
     saveBtn.disabled = on;
   };
-  comfy = createComfyUiSection({ doc, model, invoke, subscribeDanbooru, onError, translateNames, setBusy });
+  comfy = createComfyUiSection({ doc, model, invoke, subscribeDanbooru, subscribeCpuImage, onError, translateNames, setBusy });
 
   const syncFromDraft = () => {
     const c = cfg();
@@ -831,9 +831,11 @@ export async function showLlmDialog({ doc, invoke, onSaved, onError, subscribeDa
     saveBtn,
   );
   baseUrlIn.focus?.();
-  // 1-click recovery: jump to the ComfyUI section or refetch the model list right away.
-  if (section === "comfyui") comfy.element.scrollIntoView?.({ block: "start" });
-  else if (section === "models") fetchBtn.click();
+  // 1-click recovery: jump to the image generation section (opened) or refetch the model list right away.
+  if (section === "comfyui") {
+    comfy.element.open = true;
+    comfy.element.scrollIntoView?.({ block: "start" });
+  } else if (section === "models") fetchBtn.click();
   return { model, modal: m };
 }
 
@@ -845,7 +847,7 @@ export const RECOVERY_LABELS = {
   open_llm_settings: "LLM 接続設定を開く",
   refresh_models: "モデル一覧を再取得",
   switch_offline: "一時オフライン",
-  open_comfy_settings: "ComfyUI 設定を開く",
+  open_comfy_settings: "画像生成設定を開く",
 };
 
 const TRANSIENT_KINDS = new Set(["timeout", "connection_refused", "rate_limited", "server_error", "http"]);

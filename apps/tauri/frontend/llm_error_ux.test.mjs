@@ -91,7 +91,7 @@ const timeoutDetail = {
 test("recovery actions follow the detail and keep the Japanese labels", () => {
   assert.deepEqual(RECOVERY_LABELS, {
     retry: "再試行", open_llm_settings: "LLM 接続設定を開く", refresh_models: "モデル一覧を再取得",
-    switch_offline: "一時オフライン", open_comfy_settings: "ComfyUI 設定を開く",
+    switch_offline: "一時オフライン", open_comfy_settings: "画像生成設定を開く",
   });
   assert.deepEqual(recoveryActionsFor(timeoutDetail), ["retry", "switch_offline"]);
   assert.deepEqual(recoveryActionsFor({ kind: "model_not_found", retryable: false, recovery: "refresh_models",
@@ -791,4 +791,129 @@ test("comfy panel supports one-click generate, reuse, lightbox zoom, progress ba
   plainText = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9";
   clock = 25_000;
   assert.equal(panel.maybeAutoIllustrate({ state, config: cfg, plainText }), false, "cooldown suppresses repeat");
+
+  // The CPU engine draws small and quick, and rests longer, counted from the end of the picture
+  const cpuCfg = { ...cfg, comfyui: { enabled: true, engine: "cpu", base_url: "https://unused.example", remote_policy: "local_only" } };
+  $("ai-image-size").value = "1024x768";
+  clock = 40_000;
+  assert.equal(panel.maybeAutoIllustrate({ state, config: cpuCfg, plainText }), false);
+  clock = 90_000;
+  assert.equal(panel.maybeAutoIllustrate({ state, config: cpuCfg, plainText }), true);
+  const { quality, width, height } = runCalls.at(-1).args;
+  assert.deepEqual({ quality, width, height }, { quality: "fast", width: null, height: null });
+  clock = 120_000;
+  await new Promise((resolve) => setImmediate(resolve));
+  plainText += "\na1\na2\na3\na4";
+  clock = 170_000;
+  assert.equal(panel.maybeAutoIllustrate({ state, config: cpuCfg, plainText }), false, "50 s after the last picture");
+  clock = 181_000;
+  assert.equal(panel.maybeAutoIllustrate({ state, config: cpuCfg, plainText }), true);
+  // A picture asked for by hand keeps the picked size and the configured quality
+  await $("ai-image-auto-generate").click();
+  assert.equal(runCalls.at(-1).args.width, 1024);
+  assert.equal("quality" in runCalls.at(-1).args, false);
+});
+
+test("CPU image engine: preselection, settings, install with consent, progress and removal", async () => {
+  const { showLlmDialog } = await import("./dialogs-llm.mjs");
+  const { preferredImageEngine } = await import("./dialogs-comfyui.mjs");
+  const { formatInstallSize } = await import("./dialogs-cpu-image.mjs");
+  assert.equal(preferredImageEngine(undefined), "cpu");
+  assert.equal(preferredImageEngine({ enabled: true }), "comfyui", "old settings keep ComfyUI");
+  assert.equal(preferredImageEngine({ enabled: false, checkpoint: "a.safetensors" }), "comfyui");
+  assert.equal(preferredImageEngine({ enabled: true, engine: "cpu" }), "cpu");
+  assert.equal(formatInstallSize(2_065_214_887), "2.1 GB");
+  assert.equal(formatInstallSize(21_088_491), "21 MB");
+
+  const doc = testDocument();
+  const status = { supported: true, installed: false, installing: false, running: false, total_bytes: 2e9, missing_bytes: 2e9, has_files: false, dir: "C:\\x" };
+  const calls = [];
+  const errors = [];
+  let listener = null;
+  let finish = null;
+  let saved = null;
+  const invoke = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === "get_llm_config") return { enabled: true, base_url: "http://127.0.0.1:1/v1", api_key: "", model: "" };
+    if (cmd === "cpu_image_status") return { ...status };
+    if (cmd === "cpu_image_install") return new Promise((resolve, reject) => { finish = { resolve, reject }; });
+    if (cmd === "cpu_image_remove") {
+      Object.assign(status, { installed: false, missing_bytes: 2e9, has_files: false });
+      return { ...status };
+    }
+    if (cmd === "save_llm_config") { saved = args.config; return args.config; }
+    return null;
+  };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const { model } = await showLlmDialog({
+    doc, invoke, onError: (e) => errors.push(e),
+    subscribeCpuImage: (fn) => { listener = fn; return () => { listener = null; }; },
+  });
+  await settle();
+  const $ = (id) => doc.getElementById(id);
+  assert.equal($("image-engine").value, "cpu");
+  assert.equal($("cpu-image-box").hidden, false);
+  assert.equal($("comfy-base-url").parentNode.parentNode.parentNode.hidden, true);
+  assert.equal(model.dirty, false, "looking at the settings changes nothing");
+  assert.match($("cpu-image-status").textContent, /未導入（ダウンロード 2\.0 GB）/);
+
+  // No download without consent
+  assert.equal($("cpu-image-install").disabled, true);
+  await $("cpu-image-install").click();
+  assert.equal(calls.some(([c]) => c === "cpu_image_install"), false);
+  $("cpu-image-consent").checked = true;
+  await $("cpu-image-consent").dispatch("change");
+
+  // Cancelled, then failed, then finished
+  let run = $("cpu-image-install").click();
+  assert.equal($("cpu-image-cancel").hidden, false);
+  listener({ stage: "downloading", file: "a", downloaded_bytes: 5e8, total_bytes: 2e9 });
+  assert.equal($("cpu-image-progress").value, 25);
+  assert.match($("cpu-image-note").textContent, /500 MB \/ 2\.0 GB/);
+  await $("cpu-image-cancel").click();
+  assert.ok(calls.some(([c]) => c === "cpu_image_cancel_install"));
+  status.has_files = true;
+  finish.resolve(false);
+  await run;
+  assert.match($("cpu-image-note").textContent, /中止しました/);
+  assert.equal($("cpu-image-remove").hidden, false, "a partial download can be removed");
+  run = $("cpu-image-install").click();
+  finish.reject(new Error("disk full"));
+  await run;
+  assert.equal($("cpu-image-note").textContent, "disk full");
+  assert.equal(errors.length, 1);
+  run = $("cpu-image-install").click();
+  Object.assign(status, { installed: true, missing_bytes: 0 });
+  finish.resolve(true);
+  await run;
+  assert.equal($("cpu-image-install").hidden, true);
+  assert.match($("cpu-image-status").textContent, /導入済み/);
+
+  // Turning it on stores the engine; bad numbers block saving, but not from a hidden part
+  $("comfy-enabled").checked = true;
+  await $("comfy-enabled").dispatch("change");
+  $("cpu-image-quality").value = "high";
+  await $("cpu-image-quality").dispatch("change");
+  $("cpu-image-threads").value = "999";
+  await $("cpu-image-threads").dispatch("input");
+  assert.equal($("cpu-image-threads").classList.contains("invalid"), true);
+  $("image-engine").value = "comfyui";
+  await $("image-engine").dispatch("change");
+  assert.equal($("cpu-image-box").hidden, true);
+  assert.equal($("cpu-image-threads").classList.contains("invalid"), false);
+  $("image-engine").value = "cpu";
+  await $("image-engine").dispatch("change");
+
+  // Removal asks twice
+  await $("cpu-image-remove").click();
+  assert.equal(calls.some(([c]) => c === "cpu_image_remove"), false);
+  await $("cpu-image-remove").click();
+  assert.ok(calls.some(([c]) => c === "cpu_image_remove"));
+  assert.match($("cpu-image-status").textContent, /未導入/);
+
+  await $("llm-save").click();
+  assert.equal(saved.comfyui.engine, "cpu");
+  assert.equal(saved.comfyui.enabled, true);
+  assert.deepEqual(saved.comfyui.cpu, { quality: "high", threads: 0, idle_minutes: 10 });
+  assert.equal(listener, null, "closing the dialog unsubscribes");
 });

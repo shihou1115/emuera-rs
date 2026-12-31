@@ -79,7 +79,7 @@ export function llmStatusView(st) {
 
 export function createAiPanel({
   doc, win, $, invoke, viewport, viewportBox, input, getState, plainLog, focusInput, toast, guarded,
-  onOpenImageTab, onSnapshotChange, onAiTurnReady, onConfigSaved, subscribeDanbooru,
+  onOpenImageTab, onSnapshotChange, onAiTurnReady, onConfigSaved, subscribeDanbooru, subscribeCpuImage,
 }) {
   const llmChip = $("llm-chip");
   // LLM の接続状態 (ステータスバー)。有効時だけ表示し、1 分ごとと設定保存時・ゲーム読み込み時に確認する。
@@ -244,7 +244,7 @@ export function createAiPanel({
 
   function openLlmSettings(section) {
     return guarded(() => showLlmDialog({
-      doc, invoke, section, subscribeDanbooru,
+      doc, invoke, section, subscribeDanbooru, subscribeCpuImage,
       translateNames: (args, opts) => invokeAi("danbooru_translate_names", args, opts),
       onSaved: (config) => { panel.onLlmConfigSaved(config); toast("LLM 接続設定を保存しました", 3000); },
       onError: (e) => toast(String(e), 10000),

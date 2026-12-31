@@ -1019,6 +1019,11 @@ pub fn plan_replacements(
             if !game_dir || target.exists() {
                 planned.push(("COMFYUI_GUIDE.md".to_owned(), target, bytes));
             }
+        } else if name.eq_ignore_ascii_case("CPU_IMAGE_GUIDE.md") {
+            let target = exe_dir.join("CPU_IMAGE_GUIDE.md");
+            if !game_dir || target.exists() {
+                planned.push(("CPU_IMAGE_GUIDE.md".to_owned(), target, bytes));
+            }
         } else if name.eq_ignore_ascii_case("README.md") {
             if !game_dir {
                 planned.push(("README.md".to_owned(), exe_dir.join("README.md"), bytes));
@@ -1332,7 +1337,8 @@ pub fn cleanup_old_update_files_in(exe_path: &Path) {
             || is_backup_for("readme.ja.md")
             || is_backup_for("license")
             || is_backup_for("llm_guide.md")
-            || is_backup_for("comfyui_guide.md");
+            || is_backup_for("comfyui_guide.md")
+            || is_backup_for("cpu_image_guide.md");
         if should_clean {
             let _ = fs::remove_file(&path);
         }
@@ -1353,12 +1359,12 @@ pub fn spawn_restarted_exe_after_exit(exe_path: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use flate2::{Compression, write::DeflateEncoder};
     use std::io::Write;
 
-    pub(super) fn build_test_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    pub(crate) fn build_test_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut cd = Vec::new();
         for &(name, data, deflate) in entries {
@@ -1733,11 +1739,12 @@ mod tests {
             ("LICENSE".into(), b"new license".to_vec()),
             ("LLM_GUIDE.md".into(), b"new guide".to_vec()),
             ("COMFYUI_GUIDE.md".into(), b"new comfy guide".to_vec()),
+            ("CPU_IMAGE_GUIDE.md".into(), b"new cpu guide".to_vec()),
             ("unexpected.dll".into(), b"ignored".to_vec()),
         ];
         let plan = plan_replacements(&main_exe, extracted.clone()).unwrap();
         let names: Vec<_> = plan.iter().map(|(n, _, _)| n.as_str()).collect();
-        assert_eq!(names, ["emuera-rs.exe", "emuera-cli.exe", "README.md", "README.ja.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md"]);
+        assert_eq!(names, ["emuera-rs.exe", "emuera-cli.exe", "README.md", "README.ja.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md", "CPU_IMAGE_GUIDE.md"]);
 
         // Legacy archives containing emuera-tauri.exe still update an emuera-rs.exe install
         let legacy_plan = plan_replacements(

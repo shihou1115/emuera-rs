@@ -401,7 +401,7 @@ pub async fn generate_comfyui_image(
     app: AppHandle, host: State<'_, SessionHost>, hub: State<'_, AiHub>,
     request_id: String, prompt: Option<String>, negative: Option<String>,
     width: Option<u32>, height: Option<u32>, seed: Option<i64>,
-    auto_prompt: Option<bool>, instruction: Option<String>,
+    auto_prompt: Option<bool>, instruction: Option<String>, quality: Option<emuera_llm::CpuImageQuality>,
     allow_remote: Option<bool>, confirm_token: Option<String>,
 ) -> SessionResult<AiCallOutcome<ComfyImageResult>> {
     let config = get_llm_config(app.clone()).await;
@@ -416,6 +416,7 @@ pub async fn generate_comfyui_image(
             width,
             height,
             seed,
+            quality,
             ..Default::default()
         },
         auto_prompt.unwrap_or(false),

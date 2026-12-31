@@ -1,6 +1,7 @@
 // dialogs-comfyui.mjs — ComfyUI config schema/validation, Danbooru bulk lookup, and ComfyUI settings UI.
 
 import { isLoopbackUrl } from "./ui.mjs";
+import { createCpuImageBox } from "./dialogs-cpu-image.mjs";
 import { el, fillPicker, listPicker } from "./dialogs-modal.mjs";
 
 export function isLlmEndpoint(raw) {
@@ -41,7 +42,28 @@ export const DEFAULT_COMFYUI_CONFIG = {
   saved_presets: [],
   temp_max_files: 0,
   temp_max_mb: 0,
+  engine: null,
+  cpu: { quality: "standard", threads: 0, idle_minutes: 10 },
 };
+
+/** `engine` is null in settings saved before the CPU engine existed; those draw with ComfyUI. */
+export function usesCpuImage(comfyui) {
+  return comfyui?.engine === "cpu";
+}
+
+/** Engine to preselect: whoever has not set up ComfyUI starts with the CPU engine. */
+export function preferredImageEngine(comfyui) {
+  if (comfyui?.engine) return comfyui.engine;
+  const c = comfyui ?? {};
+  const configured = c.enabled || c.checkpoint || c.unet_name || c.workflow_json || c.saved_presets?.length;
+  return configured ? "comfyui" : "cpu";
+}
+
+function intInRange(raw, min, max) {
+  const s = String(raw ?? "").trim();
+  const n = Number(s);
+  return s !== "" && Number.isInteger(n) && n >= min && n <= max ? n : null;
+}
 
 const DEFAULT_SINGLE_CLIP_TYPES = [
   "stable_diffusion", "stable_cascade", "sd3", "stable_audio", "mochi",
@@ -64,6 +86,21 @@ export function applyComfyField(target, key, raw) {
     case "free_vram_after":
       target[key] = !!raw;
       return true;
+    case "engine":
+      if (!["comfyui", "cpu"].includes(raw)) return false;
+      target.engine = raw;
+      return true;
+    case "cpu.quality":
+      if (!["fast", "standard", "high"].includes(raw)) return false;
+      target.cpu = { ...DEFAULT_COMFYUI_CONFIG.cpu, ...target.cpu, quality: raw };
+      return true;
+    case "cpu.threads":
+    case "cpu.idle_minutes": {
+      const n = intInRange(raw, 0, key === "cpu.threads" ? 256 : 1440);
+      if (n === null) return false;
+      target.cpu = { ...DEFAULT_COMFYUI_CONFIG.cpu, ...target.cpu, [key.slice(4)]: n };
+      return true;
+    }
     case "remote_policy":
       if (!["local_only", "confirm_remote", "allow_remote"].includes(raw)) return false;
       target.remote_policy = raw;
@@ -328,9 +365,13 @@ export function danbooruSection(doc, invoke, subscribe, onError, translateNames)
   return root;
 }
 
-export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, onError, translateNames, setBusy }) {
+export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, subscribeCpuImage, onError, translateNames, setBusy }) {
   const fillDatalist = (sel, items) => fillPicker(doc, sel, items);
   const comfyEnabledIn = el(doc, "input", { type: "checkbox", id: "comfy-enabled" });
+  const engineSel = el(doc, "select", { id: "image-engine" },
+    el(doc, "option", { value: "cpu", text: "CPU（GPU 不要・この PC で生成）" }),
+    el(doc, "option", { value: "comfyui", text: "ComfyUI（別途用意した ComfyUI で生成）" }),
+  );
   const comfyBaseUrlIn = el(doc, "input", { type: "text", id: "comfy-base-url", placeholder: "http://127.0.0.1:8188" });
   const comfyBadge = el(doc, "span", { class: "llm-endpoint-badge" });
   const comfyPolicySel = el(doc, "select", { id: "comfy-remote-policy", "aria-label": "ComfyUI 外部送信ポリシー" },
@@ -416,7 +457,7 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
   const comfyTestBtn = el(doc, "button", { type: "button", id: "comfy-test-btn", text: "ComfyUI 接続テスト" });
   const comfyResultBox = el(doc, "div", { id: "comfy-test-result", class: "llm-test-result hidden" });
   const comfyTracked = [
-    comfyEnabledIn, comfyBaseUrlIn, comfyPolicySel, comfyApiKeyIn, comfyLoaderModeSel,
+    comfyEnabledIn, engineSel, comfyBaseUrlIn, comfyPolicySel, comfyApiKeyIn, comfyLoaderModeSel,
     comfyCkptIn, comfyUnetIn, comfyUnetDtypeSel, comfyClipIn, comfyClip2In, comfyClipTypeIn,
     comfyVaeIn, comfyLatentSel, comfySamplerIn, comfySchedulerIn,
     comfyWidthIn, comfyHeightIn, comfyStepsIn, comfyCfgIn, comfyTimeoutIn,
@@ -555,9 +596,17 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
     comfyBadge.textContent = local ? "LOCAL" : "REMOTE";
     comfyBadge.dataset.remote = String(!local);
   };
+  const syncEngine = () => {
+    const cpu = engineSel.value === "cpu";
+    cpuBox.element.hidden = !cpu;
+    for (const group of comfyOnly) group.hidden = cpu;
+  };
   const syncComfy = () => {
     const cc = model.comfyDraft();
     comfyEnabledIn.checked = !!cc.enabled;
+    engineSel.value = preferredImageEngine(cc);
+    cpuBox.sync(cc.cpu);
+    syncEngine();
     comfyBaseUrlIn.value = cc.base_url ?? "";
     comfyPolicySel.value = cc.remote_policy ?? "local_only";
     comfyApiKeyIn.value = cc.api_key ?? "";
@@ -598,7 +647,16 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
       input.classList.toggle("invalid", Boolean(input.validity?.badInput) || !model.setComfyField(key, read()));
     });
   };
+  const cpuBox = createCpuImageBox({ doc, invoke, subscribe: subscribeCpuImage, onError, bind: bindComfy });
+  comfyTracked.push(...cpuBox.tracked);
   bindComfy(comfyEnabledIn, "enabled", () => comfyEnabledIn.checked);
+  // Settings without an engine mean ComfyUI, so store the engine the user sees when they turn it on.
+  comfyEnabledIn.addEventListener("change", () => { if (comfyEnabledIn.checked) model.setComfyField("engine", engineSel.value); });
+  engineSel.addEventListener("change", () => {
+    model.setComfyField("engine", engineSel.value);
+    // Refill the inputs: an invalid value in the part now hidden must not block saving.
+    syncComfy();
+  });
   bindComfy(comfyBaseUrlIn, "base_url");
   comfyBaseUrlIn.addEventListener("input", syncComfyEndpoint);
   bindComfy(comfyPolicySel, "remote_policy");
@@ -814,71 +872,99 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
     }
   });
 
-  const element = el(doc, "details", { class: "llm-profiles llm-comfyui" },
-    el(doc, "summary", { text: "ComfyUI 画像生成設定" }),
-    el(doc, "label", { class: "row" }, comfyEnabledIn, "ComfyUI 画像生成を有効にする（LLM_IMAGE_READY() / 挿絵パネル）"),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-base-url", class: "cfg-label", text: "ComfyUI URL" })),
-      el(doc, "div", { class: "cfg-control" }, comfyBaseUrlIn, comfyBadge)),
-    el(doc, "label", { class: "llm-profile-field", text: "ComfyUI 外部送信ポリシー" }, comfyPolicySel),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-api-key", class: "cfg-label", text: "ComfyUI API キー / Bearer" })),
-      el(doc, "div", { class: "cfg-control" }, comfyApiKeyIn, comfyToggleKeyBtn)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-quick-model", class: "cfg-label", text: "モデル選択（自動設定）" }),
-        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "「モデル一覧を取得」後にここから選ぶと CLIP / VAE・方式を自動設定" }))),
-      el(doc, "div", { class: "cfg-control" }, comfyQuickModelSel, comfyFetchBtn)),
-    el(doc, "div", { class: "row" },
-      el(doc, "label", { class: "row" }, comfyAutoDetectIn, "モデル選択時に CLIP / VAE・方式を自動設定"),
-      comfyAutoFillBtn),
-    comfyAutoStatusBox,
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-loader-mode", class: "cfg-label", text: "読込モード" }),
-        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "Checkpoint 一括、または UNET + 外部 CLIP / VAE 個別指定" }))),
-      el(doc, "div", { class: "cfg-control" }, comfyLoaderModeSel)),
-    comfyCkptRow,
-    comfyUnetRow,
-    comfyUnetDtypeRow,
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-clip-name", class: "cfg-label", text: "外部 CLIP 1 (CLIPLoader)" }),
-        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "text_encoders 内（空欄時は Checkpoint 同梱 CLIP）" }))),
-      el(doc, "div", { class: "cfg-control" }, comfyClipIn, comfyClipList)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-clip-name2", class: "cfg-label", text: "外部 CLIP 2 (DualCLIPLoader)" }),
-        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "指定時は DualCLIPLoader を使用（Flux 等）" }))),
-      el(doc, "div", { class: "cfg-control" }, comfyClip2In, comfyClip2List)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-clip-type", class: "cfg-label", text: "CLIP タイプ (CLIPLoader / DualCLIP type)" }),
-        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "Anima=stable_diffusion / Z-Image=lumina2 / Qwen=qwen_image / Flux=flux" }))),
-      el(doc, "div", { class: "cfg-control" }, comfyClipTypeIn, comfyClipTypeList)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-vae-name", class: "cfg-label", text: "外部 VAE (VAELoader)" }),
-        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "空欄時は Checkpoint 同梱 VAE を使用" }))),
-      el(doc, "div", { class: "cfg-control" }, comfyVaeIn, comfyVaeList)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-latent-type", class: "cfg-label", text: "Latent 形式" })),
-      el(doc, "div", { class: "cfg-control" }, comfyLatentSel)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-sampler-name", class: "cfg-label", text: "サンプラー (sampler_name)" })),
-      el(doc, "div", { class: "cfg-control" }, comfySamplerIn, comfySamplerList)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-scheduler", class: "cfg-label", text: "スケジューラ (scheduler)" })),
-      el(doc, "div", { class: "cfg-control" }, comfySchedulerIn, comfySchedulerList)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-width", class: "cfg-label", text: "幅 (64〜4096 px)" })),
-      el(doc, "div", { class: "cfg-control" }, comfyWidthIn)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-height", class: "cfg-label", text: "高さ (64〜4096 px)" })),
-      el(doc, "div", { class: "cfg-control" }, comfyHeightIn)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-steps", class: "cfg-label", text: "ステップ数 (1〜150)" })),
-      el(doc, "div", { class: "cfg-control" }, comfyStepsIn)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-cfg", class: "cfg-label", text: "CFG スケール (0〜30)" })),
-      el(doc, "div", { class: "cfg-control" }, comfyCfgIn)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-timeout", class: "cfg-label", text: "タイムアウト（5〜600 秒）" })),
-      el(doc, "div", { class: "cfg-control" }, comfyTimeoutIn)),
+  // Rows only ComfyUI uses; the rest applies to both engines.
+  const comfyOnly = [
+    el(doc, "div", {},
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-base-url", class: "cfg-label", text: "ComfyUI URL" })),
+        el(doc, "div", { class: "cfg-control" }, comfyBaseUrlIn, comfyBadge)),
+      el(doc, "label", { class: "llm-profile-field", text: "ComfyUI 外部送信ポリシー" }, comfyPolicySel),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-api-key", class: "cfg-label", text: "ComfyUI API キー / Bearer" })),
+        el(doc, "div", { class: "cfg-control" }, comfyApiKeyIn, comfyToggleKeyBtn)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-quick-model", class: "cfg-label", text: "モデル選択（自動設定）" }),
+          el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "「モデル一覧を取得」後にここから選ぶと CLIP / VAE・方式を自動設定" }))),
+        el(doc, "div", { class: "cfg-control" }, comfyQuickModelSel, comfyFetchBtn)),
+      el(doc, "div", { class: "row" },
+        el(doc, "label", { class: "row" }, comfyAutoDetectIn, "モデル選択時に CLIP / VAE・方式を自動設定"),
+        comfyAutoFillBtn),
+      comfyAutoStatusBox,
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-loader-mode", class: "cfg-label", text: "読込モード" }),
+          el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "Checkpoint 一括、または UNET + 外部 CLIP / VAE 個別指定" }))),
+        el(doc, "div", { class: "cfg-control" }, comfyLoaderModeSel)),
+      comfyCkptRow,
+      comfyUnetRow,
+      comfyUnetDtypeRow,
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-clip-name", class: "cfg-label", text: "外部 CLIP 1 (CLIPLoader)" }),
+          el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "text_encoders 内（空欄時は Checkpoint 同梱 CLIP）" }))),
+        el(doc, "div", { class: "cfg-control" }, comfyClipIn, comfyClipList)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-clip-name2", class: "cfg-label", text: "外部 CLIP 2 (DualCLIPLoader)" }),
+          el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "指定時は DualCLIPLoader を使用（Flux 等）" }))),
+        el(doc, "div", { class: "cfg-control" }, comfyClip2In, comfyClip2List)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-clip-type", class: "cfg-label", text: "CLIP タイプ (CLIPLoader / DualCLIP type)" }),
+          el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "Anima=stable_diffusion / Z-Image=lumina2 / Qwen=qwen_image / Flux=flux" }))),
+        el(doc, "div", { class: "cfg-control" }, comfyClipTypeIn, comfyClipTypeList)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-vae-name", class: "cfg-label", text: "外部 VAE (VAELoader)" }),
+          el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "空欄時は Checkpoint 同梱 VAE を使用" }))),
+        el(doc, "div", { class: "cfg-control" }, comfyVaeIn, comfyVaeList)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-latent-type", class: "cfg-label", text: "Latent 形式" })),
+        el(doc, "div", { class: "cfg-control" }, comfyLatentSel)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-sampler-name", class: "cfg-label", text: "サンプラー (sampler_name)" })),
+        el(doc, "div", { class: "cfg-control" }, comfySamplerIn, comfySamplerList)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-scheduler", class: "cfg-label", text: "スケジューラ (scheduler)" })),
+        el(doc, "div", { class: "cfg-control" }, comfySchedulerIn, comfySchedulerList)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-width", class: "cfg-label", text: "幅 (64〜4096 px)" })),
+        el(doc, "div", { class: "cfg-control" }, comfyWidthIn)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-height", class: "cfg-label", text: "高さ (64〜4096 px)" })),
+        el(doc, "div", { class: "cfg-control" }, comfyHeightIn)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-steps", class: "cfg-label", text: "ステップ数 (1〜150)" })),
+        el(doc, "div", { class: "cfg-control" }, comfyStepsIn)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-cfg", class: "cfg-label", text: "CFG スケール (0〜30)" })),
+        el(doc, "div", { class: "cfg-control" }, comfyCfgIn)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-timeout", class: "cfg-label", text: "タイムアウト（5〜600 秒）" })),
+        el(doc, "div", { class: "cfg-control" }, comfyTimeoutIn)),
+    ),
+    el(doc, "div", {},
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-default-negative", class: "cfg-label", text: "既定ネガティブ" })),
+        el(doc, "div", { class: "cfg-control" }, comfyNegIn)),
+      el(doc, "label", { class: "row" }, comfyFreeVramIn, "生成後に ComfyUI の VRAM を解放する (/free)"),
+      el(doc, "p", { class: "llm-caution", text: "※ 単一 GPU (VRAM 16GB クラス) でローカル LLM（LM Studio 等）と併用する場合、VRAM 溢れや極端な速度低下を防ぐためオン推奨です。" }),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "span", { class: "cfg-label", text: "名前付き構成プリセット" }),
+          el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "URL・API キー・一時保存上限はそのままに、モデル・LoRA・生成設定を切替（最大 32 件）" }))),
+        el(doc, "div", { class: "cfg-control" },
+          el(doc, "div", { class: "row" }, comfySavedPresetSel, comfySavedPresetApplyBtn, comfySavedPresetDeleteBtn),
+          el(doc, "div", { class: "row" }, comfySavedPresetNameIn, comfySavedPresetSaveBtn),
+          comfySavedPresetStatus)),
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "span", { class: "cfg-label", text: "組み込み LoRA（最大 4 件）" }),
+          el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "標準 txt2img 時に LoraLoader を直列接続（有効チェック・ファイル名・モデル強度・CLIP 強度）" }))),
+        el(doc, "div", { class: "cfg-control" }, comfyLorasHost, comfyLoraAddBtn)),
+    ),
+    el(doc, "div", {},
+      el(doc, "div", { class: "cfg-row" },
+        el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-workflow-json", class: "cfg-label", text: "カスタムワークフロー JSON" })),
+        el(doc, "div", { class: "cfg-control" }, comfyWorkflowIn)),
+      el(doc, "div", { class: "row" }, comfyTestBtn),
+      comfyResultBox,
+    ),
+  ];
+  const styleRows = el(doc, "div", {},
     el(doc, "div", { class: "cfg-row" },
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-style-prefix", class: "cfg-label", text: "スタイル接頭辞" })),
       el(doc, "div", { class: "cfg-control" }, comfyStyleIn)),
@@ -886,33 +972,27 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-prompt-style", class: "cfg-label", text: "プロンプト形式" }),
         el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "挿絵タブの自動プロンプトをモデルに合う書き方で作成" }))),
       el(doc, "div", { class: "cfg-control" }, comfyPromptStyleSel)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-default-negative", class: "cfg-label", text: "既定ネガティブ" })),
-      el(doc, "div", { class: "cfg-control" }, comfyNegIn)),
-    el(doc, "label", { class: "row" }, comfyFreeVramIn, "生成後に ComfyUI の VRAM を解放する (/free)"),
-    el(doc, "p", { class: "llm-caution", text: "※ 単一 GPU (VRAM 16GB クラス) でローカル LLM（LM Studio 等）と併用する場合、VRAM 溢れや極端な速度低下を防ぐためオン推奨です。" }),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "span", { class: "cfg-label", text: "名前付き構成プリセット" }),
-        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "URL・API キー・一時保存上限はそのままに、モデル・LoRA・生成設定を切替（最大 32 件）" }))),
-      el(doc, "div", { class: "cfg-control" },
-        el(doc, "div", { class: "row" }, comfySavedPresetSel, comfySavedPresetApplyBtn, comfySavedPresetDeleteBtn),
-        el(doc, "div", { class: "row" }, comfySavedPresetNameIn, comfySavedPresetSaveBtn),
-        comfySavedPresetStatus)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "span", { class: "cfg-label", text: "組み込み LoRA（最大 4 件）" }),
-        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "標準 txt2img 時に LoraLoader を直列接続（有効チェック・ファイル名・モデル強度・CLIP 強度）" }))),
-      el(doc, "div", { class: "cfg-control" }, comfyLorasHost, comfyLoraAddBtn)),
+  );
+  const tempRows = el(doc, "div", {},
     el(doc, "div", { class: "cfg-row" },
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-temp-max-files", class: "cfg-label", text: "一時保存ファイル数上限（0=無制限）" })),
       el(doc, "div", { class: "cfg-control" }, comfyTempMaxFilesIn)),
     el(doc, "div", { class: "cfg-row" },
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-temp-max-mb", class: "cfg-label", text: "一時保存容量上限 MB（0=無制限）" })),
       el(doc, "div", { class: "cfg-control" }, comfyTempMaxMbIn)),
+  );
+  const element = el(doc, "details", { class: "llm-profiles llm-comfyui" },
+    el(doc, "summary", { text: "画像生成設定" }),
+    el(doc, "label", { class: "row" }, comfyEnabledIn, "画像生成を有効にする（LLM_IMAGE_READY() / 挿絵パネル）"),
     el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-workflow-json", class: "cfg-label", text: "カスタムワークフロー JSON" })),
-      el(doc, "div", { class: "cfg-control" }, comfyWorkflowIn)),
-    el(doc, "div", { class: "row" }, comfyTestBtn),
-    comfyResultBox,
+      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "image-engine", class: "cfg-label", text: "生成方法" })),
+      el(doc, "div", { class: "cfg-control" }, engineSel)),
+    cpuBox.element,
+    comfyOnly[0],
+    styleRows,
+    comfyOnly[1],
+    tempRows,
+    comfyOnly[2],
   );
   const danbooruEl = danbooruSection(doc, invoke, subscribeDanbooru, onError, translateNames);
   element.appendChild(danbooruEl);
@@ -921,7 +1001,7 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, on
     element,
     sync: syncComfy,
     tracked: comfyTracked,
-    dispose: () => danbooruEl.dispose?.(),
+    dispose: () => { danbooruEl.dispose?.(); cpuBox.dispose(); },
     setBusy: (on) => {
       comfyFetchBtn.disabled = on;
       comfyTestBtn.disabled = on;

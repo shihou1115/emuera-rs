@@ -8,7 +8,7 @@ use std::{fs, path::{Path, PathBuf}, process::Command, sync::Mutex, time::{Syste
 use tokio::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, net::TcpListener};
 
 const NAME: &str = "emuera-rs-v0.1.8-windows-x64.zip";
-const ROOT_FILES: [&str; 7] = ["emuera-rs.exe", "emuera-cli.exe", "README.md", "README.ja.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md"];
+const ROOT_FILES: [&str; 8] = ["emuera-rs.exe", "emuera-cli.exe", "README.md", "README.ja.md", "LICENSE", "LLM_GUIDE.md", "COMFYUI_GUIDE.md", "CPU_IMAGE_GUIDE.md"];
 
 struct Fixture(PathBuf);
 impl Drop for Fixture {

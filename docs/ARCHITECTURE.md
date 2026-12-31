@@ -15,7 +15,7 @@ Nine crates: eight under `crates/` and the Tauri app under `apps/tauri/src-tauri
 | `emuera-console` | core | Headless virtual console: line buffer and log, `PRINT*` formatting, button parsing, `HTML_PRINT` parser / layout, style and `StringMeasure`, `FrontendEvent`. |
 | `emuera-data` | core | `GAMEBASE.CSV`, `VariableCode`, `ConstantData`, character and variable storage, ERD, EM extension data (`em_ext/`: XML, XPath subset, MAP, DataTable). |
 | `emuera-script` | core, data | Lexed expressions to AST, evaluator, built-in expression methods (`methods/`), `ERH` header loader, ERB parser and loader (`erb_loader/`), `program/packed.rs` (`PackedBody` `zlib-rs` deflate storage), identifier dictionary, instruction and argument definitions. |
-| `emuera-llm` | — | OpenAI-compatible HTTP client (chat, SSE streaming, embeddings, structured output), send policy, scheduler, ComfyUI client, Danbooru helpers. |
+| `emuera-llm` | — | OpenAI-compatible HTTP client (chat, SSE streaming, embeddings, structured output), send policy, scheduler, ComfyUI client, CPU image engine client, Danbooru helpers. |
 | `emuera-runtime` | core, content, console, data, script | Step/yield VM (`process/`), system flow, save/load (`save_load/`), differential hot reload, debug commands, script-side `LLM_*` state. Does not depend on `emuera-llm` or any GUI. |
 | `emuera-cli` | core, content, data, script, runtime, llm | `inspect`, `check`, `eval`, `run`, `bench`, `ai-playtest`, `replay`. |
 | `emuera-tauri` | core, content, console, data, runtime, llm | Tauri 2 desktop app (section 5). Frontend in `apps/tauri/frontend`. |
@@ -63,7 +63,7 @@ The VM never blocks on a UI message loop. `Process::run(step_limit)` executes un
 |---|---|
 | `WaitInput(InputRequest)` | Collect input, then `Process::submit_input`. |
 | `Await { ms }` | Wait, then continue (`AWAIT` / `REDRAW`). |
-| `AwaitAsync(AsyncLlmRequest)` | Perform the LLM or ComfyUI request off the session thread, then resume with the result. |
+| `AwaitAsync(AsyncLlmRequest)` | Perform the LLM or image request off the session thread, then resume with the result. |
 | `Quit` | End the session. |
 | `StepLimitReached { steps }` | Runaway-script guard. |
 
@@ -73,7 +73,7 @@ Display changes reach the frontend as serializable `FrontendEvent` values (print
 
 ### 5.1 Session thread and IPC
 
-All engine state lives on one dedicated `emuera-session` thread. `SessionHost` (`commands/`) queues jobs to it over a channel and catches panics there. `session/` (`AppSession`) holds the loaded game and builds the `SessionSnapshot` returned to the frontend. Commands are `#[tauri::command]` functions; progress and streaming use events (`llm-stream`, `llm-async-chunk`, `comfyui-progress`, `danbooru-progress`, `updater-progress`, `erb-reloaded`, `menu-action`). Native menus are built in `lib.rs` in five languages.
+All engine state lives on one dedicated `emuera-session` thread. `SessionHost` (`commands/`) queues jobs to it over a channel and catches panics there. `session/` (`AppSession`) holds the loaded game and builds the `SessionSnapshot` returned to the frontend. Commands are `#[tauri::command]` functions; progress and streaming use events (`llm-stream`, `llm-async-chunk`, `comfyui-progress`, `danbooru-progress`, `cpu-image-install-progress`, `updater-progress`, `erb-reloaded`, `menu-action`). Native menus are built in `lib.rs` in five languages.
 
 A session *epoch* guards late results: replies produced for an earlier game session are discarded.
 
@@ -84,6 +84,7 @@ A session *epoch* guards late results: replies produced for an earlier game sess
 | `commands/` | IPC command layer and `SessionHost` (including per-profile model fetch/test, scene Q&A, translation glossary, bookmark editing/history, and diagnostic context with related definitions). |
 | `session/` | Game session, snapshots, input handling, `emuera://` asset handling, and diagnostic definition extraction. |
 | `ai/` | `AiHub`: AI assist features, remote-send confirmation, traces (with prompt/completion tokens and `tok/s`), LLM circuit breaker, generated-image cache. |
+| `cpu_image/` | CPU image engine: consented download with SHA-256 pinning, `sd-server` process (loopback only, low priority, stopped when idle), files under `<app_data>/cpu_image/`. |
 | `ui_error.rs` | Structured, localizable errors, recovery actions, and UI language mapping. |
 | `diag_analysis.rs` | Offline, deterministic ERB diagnostic analysis and quick fixes. |
 | `diag_batch.rs` | Batch analysis for the quick-fix count badges. |

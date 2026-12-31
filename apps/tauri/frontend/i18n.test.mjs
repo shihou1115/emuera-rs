@@ -648,7 +648,7 @@ test("ComfyUI enhancement strings are translated across all 5 languages", () => 
     "シード（空欄=ランダム）",
     "シード",
     "ランダム",
-    "ローカル接続または「常に許可」設定時のみ自動実行します（GPU 負荷に注意）",
+    "ローカル接続または「常に許可」設定時のみ自動実行します（GPU・CPU の負荷に注意）",
     "場面変化で自動挿絵",
     "設定を再利用",
     "拡大表示",
@@ -658,7 +658,7 @@ test("ComfyUI enhancement strings are translated across all 5 languages", () => 
     "選択中の画像の設定を入力欄へ復元しました",
     "一時保存フォルダを開きました: {0}",
     "自動挿絵 OFF",
-    "自動挿絵を使うには LLM と ComfyUI の両方を有効にしてください",
+    "自動挿絵を使うには LLM と画像生成の両方を有効にしてください",
     "自動挿絵はローカル接続または「常に許可」設定時のみ動作します",
     "自動挿絵 ON（次の場面変化で生成します）",
     "保存済み ComfyUI プリセット",
@@ -687,4 +687,23 @@ test("ComfyUI enhancement strings are translated across all 5 languages", () => 
     "フォルダを開くための OS 既定アプリが見つかりません。",
     "一時画像保存フォルダを開けませんでした: {0}",
   ]) expectTranslated(ja);
+});
+
+test("CPU image engine texts, from the dialog and from Rust, are translated everywhere", () => {
+  const jp = /[\u3040-\u30ff\u4e00-\u9fff]/;
+  const kana = /[\u3040-\u30ff]/;
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r/g, "");
+  const quoted = (source) => [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`([^`]*)`/g)].map((m) => m[1] ?? m[2]);
+  const rust = ["cpu_image/mod.rs", "cpu_image/install.rs", "cpu_image/process.rs", "commands/cpu_image.rs"]
+    .map((f) => read(`../src-tauri/src/${f}`))
+    .concat(read("../../../crates/emuera-llm/src/cpu_image.rs").split("#[cfg(test)]")[0]);
+  const texts = [...quoted(read("./dialogs-cpu-image.mjs")), ...rust.flatMap(quoted)]
+    .filter((s) => jp.test(s))
+    .map((s) => s.replace("{MAX_CPU_IMAGE_THREADS}", "256").replace("{MAX_CPU_IMAGE_IDLE_MINUTES}", "1440")
+      .replace(/\$?\{[^}]*(?:\([^)]*\))?[^}]*\}/g, "X1"));
+  assert.ok(texts.length > 40);
+  for (const [lang, dict] of [["en", EN], ["zh-CN", ZH_CN], ["zh-TW", ZH_TW], ["ko", KO]]) {
+    const compiled = compileDictionary(dict);
+    for (const text of texts) assert.doesNotMatch(translateWith(compiled, text), kana, `${lang}: ${text}`);
+  }
 });

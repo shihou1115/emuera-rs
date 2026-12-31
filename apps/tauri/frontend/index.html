@@ -171,6 +171,7 @@
         <div class="ai-image-options">
           <select id="ai-image-size" aria-label="生成サイズ">
             <option value="">設定の既定サイズ</option>
+            <option value="512x512">512×512</option>
             <option value="768x1024">768×1024</option>
             <option value="1024x768">1024×768</option>
             <option value="1024x1024">1024×1024</option>
@@ -180,7 +181,7 @@
           <input id="ai-image-seed" type="number" min="0" placeholder="シード（空欄=ランダム）" aria-label="シード">
           <button id="ai-image-seed-random" type="button">ランダム</button>
         </div>
-        <label class="ai-image-auto-row" title="ローカル接続または「常に許可」設定時のみ自動実行します（GPU 負荷に注意）">
+        <label class="ai-image-auto-row" title="ローカル接続または「常に許可」設定時のみ自動実行します（GPU・CPU の負荷に注意）">
           <input id="ai-image-auto-mode" type="checkbox">
           場面変化で自動挿絵
         </label>
@@ -198,7 +199,7 @@
       <p id="ai-image-status" class="ai-image-status" role="status"></p>
       <progress id="ai-image-progress" class="ai-image-progress hidden" value="0" max="100"></progress>
       <figure id="ai-image-preview" class="ai-image-preview hidden">
-        <img id="ai-image-img" alt="ComfyUI 生成画像">
+        <img id="ai-image-img" alt="生成画像">
         <figcaption id="ai-image-caption"></figcaption>
       </figure>
       <div id="ai-image-gallery" class="ai-image-gallery" aria-label="生成履歴"></div>
