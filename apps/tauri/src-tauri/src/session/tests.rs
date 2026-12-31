@@ -57,11 +57,11 @@ mod scene_text_tests {
 
     #[test]
     fn outfit_lines_need_two_non_numeric_items() {
-        assert!(is_outfit_line("[冠] [単]"));
-        assert!(is_outfit_line("［制服］ ［靴下］"));
-        assert!(!is_outfit_line("[冠]"));
-        assert!(!is_outfit_line("[0] [1]"));
-        assert!(!is_outfit_line("[冠] 単"));
+        assert!(bracketed_items("[冠] [単]").is_some());
+        assert!(bracketed_items("［制服］ ［靴下］").is_some());
+        assert!(!bracketed_items("[冠]").is_some());
+        assert!(!bracketed_items("[0] [1]").is_some());
+        assert!(!bracketed_items("[冠] 単").is_some());
     }
 
     #[test]
@@ -108,6 +108,55 @@ mod scene_text_tests {
         // A bare name stays when dialogue follows it; only table headings go.
         let (scene, _) = scene_text_from(&[line("藍", None), line("「おはよう」", None)]);
         assert_eq!(scene, "藍\n「おはよう」");
+    }
+
+    #[test]
+    fn command_rows_and_headings_are_not_story() {
+        for row in [
+            "頭を撫でる 321[単発]     [----]", "胸の音を聴く    [----]     [----]", "あなた  男 [  ] [情報]Ｃ  Ｖ  Ａ",
+            "[-]  [MAP]  [STATUS]  [ITEM]  [TRADE]", "1[ 亜種異聞録Ｉ　英霊大戦 ]   　デフォルトシナリオ", "412",
+            "□ Talk -トーク- □------------------", "——————————【メインメニュー】——————————", "◇現在の状態◇     [絞り込み:無効]  [表示:詳細]",
+        ] {
+            assert!(!is_story_line(row, &line(row, None)), "{row}");
+        }
+        for story in ["素質：[照れ屋]、[猫好き]、[努力家]、[コーヒー通]", "――そして、朝が来た", "季節:春　TIME:7:00　現在地:私室", "[藍]と[紫]が来た"] {
+            assert!(is_story_line(story, &line(story, None)), "{story}");
+        }
+        let (scene, _) = scene_text_from(&[
+            line("——▼[－]【春の月  1日目(月) 8時 0分 天気(晴れ)[食事可]】寝室　——————————", None),
+            line("場所 <宮殿内><img src='x'>", None),
+            line("┃          ┃あなたは勉強をした　　┃", None),
+        ]);
+        assert_eq!(scene, "——▼[－]【春の月  1日目(月) 8時 0分 天気(晴れ)[食事可]】寝室\n場所 <宮殿内>\nあなたは勉強をした");
+    }
+
+    #[test]
+    fn outfit_hint_is_the_newest_clothing_list() {
+        let outfit = |lines: &[&str]| scene_text_from(&lines.iter().map(|text| line(text, None)).collect::<Vec<_>>()).1;
+        assert_eq!(outfit(&["[青いメイド服][桃色のガーターベルト(下)][白いヘッドドレス]", "[ローション×5] [エーテル×3]", "[人外] [妖怪] [妖獣]"]),
+            "[青いメイド服][桃色のガーターベルト(下)][白いヘッドドレス]");
+        assert_eq!(outfit(&["┃       ┃【赤キャップ】【靴】【靴下】…"]), "【赤キャップ】【靴】【靴下】…");
+        assert_eq!(outfit(&["[人外] [妖怪] [妖獣]"]), "");
+    }
+
+    #[test]
+    fn narration_names_the_partner_when_target_does_not() {
+        let names = [(1, vec!["博麗霊夢", "霊夢"]), (21, vec!["藍", "藍"]), (22, vec!["紫", "紫"])];
+        let scene = "あなたは藍とじゃれ合いながら話をした\n「霊夢も紫も元気だよ」\n紫色の空の下、藍は会話を楽しんでいる";
+        let narrated = narrated_characters(scene, &names);
+        assert_eq!(narrated, [21]);
+        let mut roles = vec![(1, "target"), (0, "player")];
+        apply_narrated_target(&mut roles, &narrated);
+        assert_eq!(roles, [(21, "target"), (1, "other"), (0, "player")]);
+        let names = [(1, vec!["メイ"]), (2, vec!["ゆき"]), (3, vec!["にとり"]), (4, vec!["八雲 藍", "藍"])];
+        assert_eq!(narrated_characters("メインメニュー\n今日はゆきが降る\n藍色の布", &names), Vec::<usize>::new());
+        assert_eq!(narrated_characters("メイはにとりと話した\nにとりが笑った\n八雲 藍(好感度: S)", &names), [3, 4, 1]);
+        // Nothing changes when the narration names someone already in the scene, or nobody.
+        for narrated in [vec![21, 1], vec![], vec![0]] {
+            let mut roles = vec![(1, "target"), (0, "player")];
+            apply_narrated_target(&mut roles, &narrated);
+            assert_eq!(roles, [(1, "target"), (0, "player")]);
+        }
     }
 
     #[test]

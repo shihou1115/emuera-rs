@@ -93,7 +93,9 @@ A non-empty `hint` is the player's request and takes priority over the log. \
 `characters` lists who is in the scene, each with a `role`: `target` is the character the player is dealing with and is the main subject; \
 `companion` and `assistant` are also present and appear only if the newest lines involve them; \
 `player` is the protagonist and the viewer: do not draw the player unless the action needs them, and then only partially (hands, pov) and faceless. \
-Never add named characters who are not listed. \
+When `player` is the only one listed, look in the newest lines for someone else who speaks or acts: if there is one, that person is the main subject, described only as far as the log does. \
+If there is nobody, do not invent a person: start with `no humans` instead of a subject count and draw the place and the things in use, seen from the player's eyes. \
+Otherwise never add named characters who are not listed. \
 When a character has `appearance`, copy those features exactly. When it is empty and the character is a well-known character from an existing work (use `title` to tell), use their canonical look. \
 `traits` are game attributes in Japanese; use only the visible ones (body type, species, apparent age). \
 `outfit_hint`, when non-empty, is the newest line of bracketed items from the game screen, usually what the main character is wearing right now in Japanese terms (e.g. [袴] = hakama); turn those into English clothing tags and let them override the outfit in `appearance`. Take the location, time of day, weather, clothing state, expression and action from the log. ";
