@@ -146,29 +146,41 @@ pub(super) fn scene_text_from(lines: &[SceneLine]) -> (String, String) {
     let mut picked: Vec<String> = Vec::new();
     let mut chars = 0;
     let mut outfit = String::new();
+    let mut above_table = false;
     for line in lines.iter().rev() {
         let text = strip_html_tags(&line.text);
-        let text = text.trim();
-        if outfit.is_empty() && !line.has_button && is_outfit_line(text) {
-            outfit = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = text.trim_matches(|c: char| c.is_whitespace() || is_frame(c));
+        // `あなた` right above `恭順  0 + 690 = 690` heads that table; it is not story text.
+        let heads_table = above_table && text.chars().count() <= 12 && !has_sentence_mark(text);
+        above_table = is_formula_line(text);
+        if heads_table {
+            continue;
+        }
+        if !line.has_button && let Some(items) = bracketed_items(text) {
+            if outfit.is_empty() && items.iter().any(|item| is_clothing(item)) {
+                outfit = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
             continue;
         }
         if picked.len() >= SCENE_MAX_LINES || chars >= SCENE_MAX_CHARS || !is_story_line(text, line) {
             continue;
         }
+        let text = shorten_rules(text);
         chars += text.chars().count();
-        picked.push(text.to_owned());
+        picked.push(text);
     }
     picked.reverse();
     (picked.join("\n"), outfit)
 }
 
+/// Drops `<img …>` and `</b>`, but keeps text in angle brackets such as `<宮殿内>`.
 pub(super) fn strip_html_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_tag = false;
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
-            '<' => in_tag = true,
+            '<' if chars.peek().is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!')) => in_tag = true,
             '>' if in_tag => in_tag = false,
             _ if !in_tag => out.push(c),
             _ => {}
@@ -191,13 +203,176 @@ pub(super) fn is_story_line(text: &str, line: &SceneLine) -> bool {
     if text.chars().filter(|c| GAUGE.contains(c)).count() >= 4 {
         return false;
     }
+    if is_stat_line(text) || is_rule_heading(text) || is_command_row(text) {
+        return false;
+    }
     if line.has_button && meaningful(&strip_html_tags(&line.plain)) < 4 {
         return false;
     }
     // Button lists printed as plain text (`調教終了[999]`, `搾乳[  6]  胸愛撫[ 8]`): numbered
     // brackets with no sentence punctuation around them.
     let (rest, numbered) = strip_numbered_brackets(text);
-    !(numbered > 0 && !rest.chars().any(|c| "。、！？…「」『』!?".contains(c)))
+    !(numbered > 0 && !has_sentence_mark(&rest))
+}
+
+fn has_sentence_mark(text: &str) -> bool {
+    text.chars().any(|c| "。、！？…「」『』!?".contains(c))
+}
+
+fn is_rule_char(c: char) -> bool {
+    matches!(c, '=' | '-' | '*' | '_' | '―' | '—' | '─' | '━' | '＿' | '＝')
+}
+
+/// Box drawing around a panel (`┃ … ┃`).
+fn is_frame(c: char) -> bool {
+    ('\u{2500}'..='\u{257f}').contains(&c)
+}
+
+/// Rule runs of five or more characters become one space: `——▼【春の月 1日目】寝室————————`.
+fn shorten_rules(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    for c in text.chars().map(Some).chain([None]) {
+        if c.is_some_and(|c| is_rule_char(c) && !run.chars().next().is_some_and(|first| first != c)) {
+            run.extend(c);
+            continue;
+        }
+        out.push_str(if run.chars().count() >= 5 { " " } else { &run });
+        run.clear();
+        match c {
+            Some(c) if is_rule_char(c) => run.push(c),
+            Some(c) => out.push(c),
+            None => {}
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// A rule line with a heading inside: `====== Act_COM ==【★】=[Ａ]=`, `□ Talk -トーク- □--------`,
+/// or a panel title: `◇現在の状態◇ [表示:詳細]`.
+/// Lines that also give the date or time are kept, since they set the scene.
+fn is_rule_heading(text: &str) -> bool {
+    let ends_in_rule = |chars: &mut dyn Iterator<Item = char>| {
+        let first = chars.next();
+        first.is_some_and(is_rule_char) && chars.take(4).filter(|c| Some(*c) == first).count() == 4
+    };
+    !has_sentence_mark(text) && !has_clock(text)
+        && (text.starts_with('◇') && text.matches('◇').count() == 2 || ends_in_rule(&mut text.chars()) || ends_in_rule(&mut text.chars().rev()))
+}
+
+/// `9時19分`, `1日目`, `7:00`.
+fn has_clock(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().filter(|c| *c != ' ').collect();
+    chars.windows(2).any(|w| w[0].is_ascii_digit() && matches!(w[1], '時' | '日'))
+        || chars.windows(3).any(|w| w[0].is_ascii_digit() && w[1] == ':' && w[2].is_ascii_digit())
+}
+
+/// A row of commands or panel switches printed as text: `頭を撫でる 321[単発]  [----]`,
+/// `[-] [MAP] [STATUS] [ITEM]`, or an echoed menu number.
+fn is_command_row(text: &str) -> bool {
+    if text.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    if has_sentence_mark(text) || has_clock(text) {
+        return false;
+    }
+    let (mut groups, mut rest) = (0, text);
+    while let Some(open) = rest.find('[') {
+        let Some(len) = rest[open..].find(']') else { break };
+        let inner = &rest[open + 1..open + len];
+        let numbered = rest[..open].ends_with(|c: char| c.is_ascii_digit());
+        if numbered || !inner.chars().any(char::is_alphanumeric) {
+            return true;
+        }
+        groups += 1;
+        rest = &rest[open + len + 1..];
+    }
+    groups >= 4
+}
+
+/// Full-width digits and signs as ASCII, so `好感度＋６０` reads like `好感度+60`.
+fn ascii_numbers(text: &str) -> String {
+    text.chars().map(|c| match c {
+        '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
+        '＋' => '+', '－' | '−' => '-', '＝' => '=', '（' => '(', '）' => ')', '\u{3000}' => ' ',
+        _ => c,
+    }).collect()
+}
+
+/// `恭順  0 + 690 = 690`: a label followed by a calculation.
+fn is_formula_line(text: &str) -> bool {
+    let text = ascii_numbers(text);
+    let Some(start) = text.find(|c: char| c.is_ascii_digit()) else { return false };
+    let sum = &text[start..];
+    sum.chars().all(|c| c.is_ascii_digit() || " +-*/=.,%×()".contains(c))
+        && sum.split_once('=').is_some_and(|(left, right)| {
+            left.contains(['+', '-', '*', '/', '×']) && right.contains(|c: char| c.is_ascii_digit())
+        })
+}
+
+/// Numeric result reports printed after a turn. They say nothing drawable, and long ones
+/// would push the story text out of the scene window.
+fn is_stat_line(text: &str) -> bool {
+    if has_sentence_mark(text) {
+        return false;
+    }
+    if is_formula_line(text) {
+        return true;
+    }
+    let text = ascii_numbers(text);
+    // `数値：好感度 3 ｜ 信頼度 2 ｜ 体力 100/100`
+    let cells: Vec<&str> = text.split(['｜', '|']).map(str::trim).collect();
+    if cells.len() >= 3 && cells.iter().all(|cell| cell.ends_with(|c: char| c.is_ascii_digit())) {
+        return true;
+    }
+    // `体力-50 気力-100 (あなた)`, `歓楽(7424)征服(400)`, `+30分`: nothing but labels with numbers.
+    let chars: Vec<char> = text.chars().collect();
+    let (mut signed, mut in_parens, mut only_stats) = (0, 0, true);
+    let mut label = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let mut end = i + 1;
+        if matches!(c, '+' | '-') && (i == 0 || !chars[i - 1].is_ascii_digit()) {
+            while chars.get(end) == Some(&' ') { end += 1; }
+            let digits = end;
+            while chars.get(end).is_some_and(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '%')) { end += 1; }
+            if end > digits {
+                only_stats &= is_stat_label(&label);
+                label.clear();
+                signed += 1;
+                i = end;
+                continue;
+            }
+            end = i + 1;
+        } else if c == '(' && let Some(len) = chars[i..].iter().position(|&c| c == ')') {
+            let inner: String = chars[i + 1..i + len].iter().collect();
+            if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit() || matches!(c, '/' | ',' | ' ')) {
+                only_stats &= !label.trim().is_empty() && is_stat_label(&label);
+                label.clear();
+                in_parens += 1;
+                i += len + 1;
+                continue;
+            }
+            // `(あなた)` after a change names whose value it is.
+            if signed > 0 && label.trim().is_empty() {
+                i += len + 1;
+                continue;
+            }
+        }
+        label.extend(&chars[i..end]);
+        i = end;
+    }
+    let rest = label.trim();
+    signed >= 3 || (only_stats && (signed > 0 || in_parens >= 2) && matches!(rest, "" | "分" | "時間" | "日" | "円" | "P" | "pt"))
+}
+
+/// A parameter name rather than a clause such as `あなたは藍に酒を飲ませた`.
+fn is_stat_label(label: &str) -> bool {
+    let label = label.trim();
+    // `A-1` is a place or a seat, not a change.
+    let one_letter = label.len() == 1 && label.starts_with(|c: char| c.is_ascii_alphabetic());
+    !one_letter && label.chars().count() <= 12 && !label.contains(['は', 'を', 'が']) && !label.contains(|c: char| c.is_ascii_digit())
 }
 
 /// Removes `[ 12]` / `[-1]` style button numbers; returns the rest and how many were removed.
@@ -220,14 +395,100 @@ pub(super) fn strip_numbered_brackets(text: &str) -> (String, usize) {
     (rest, count)
 }
 
-/// `[冠] [単] [袴]`: two or more bracketed non-numeric items and nothing else.
-pub(super) fn is_outfit_line(text: &str) -> bool {
-    let items: Vec<&str> = text.split_whitespace().collect();
-    items.len() >= 2 && items.iter().all(|item| {
-        let inner = item.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
-            .or_else(|| item.strip_prefix('［').and_then(|s| s.strip_suffix('］')));
-        inner.is_some_and(|s| !s.is_empty() && !s.trim().chars().all(|c| c.is_ascii_digit() || c == ' '))
-    })
+/// `[冠] [単] [袴]`, `[青いメイド服][白いヘッドドレス]`, `【靴】【靴下】…`: two or more bracketed
+/// non-numeric items and nothing else.
+pub(super) fn bracketed_items(text: &str) -> Option<Vec<&str>> {
+    let mut items = Vec::new();
+    let mut rest = text.trim_end_matches('…').trim();
+    while !rest.is_empty() {
+        let close = match rest.chars().next()? {
+            '[' => ']',
+            '［' => '］',
+            '【' => '】',
+            _ => return None,
+        };
+        let end = rest.find(close)?;
+        let inner = rest[close.len_utf8()..end].trim();
+        if inner.is_empty() || inner.chars().all(|c| c.is_ascii_digit() || c == ' ') {
+            return None;
+        }
+        items.push(inner);
+        rest = rest[end + close.len_utf8()..].trim_start();
+    }
+    (items.len() >= 2).then_some(items)
+}
+
+/// Clothing, as opposed to species, traits or items gained that games list the same way.
+fn is_clothing(item: &str) -> bool {
+    const WORDS: [&str; 40] = [
+        "服", "衣", "袴", "着物", "和装", "浴衣", "振袖", "小袖", "襦袢", "帯", "靴", "帽", "冠", "足袋", "手袋", "水着",
+        "下着", "褌", "鎧", "裸", "スカート", "シャツ", "ブラウス", "ズボン", "パンツ", "ショーツ", "トランクス", "ブラジャー",
+        "ドレス", "ジャケット", "コート", "セーター", "エプロン", "マント", "ローブ", "ソックス", "タイツ", "ストッキング",
+        "ブーツ", "リボン",
+    ];
+    // `[コンドーム×5]` counts items.
+    !item.contains('×') && WORDS.iter().any(|word| item.contains(word))
+}
+
+/// How many times narration (text outside 「…」) in the newest scene lines names each character;
+/// `names` holds (index, names) and the result is ordered by count, then by newest mention.
+pub(super) fn narrated_characters(scene: &str, names: &[(usize, Vec<&str>)]) -> Vec<usize> {
+    const LINES: usize = 12;
+    // Names must not be part of a longer word: `藍` in `藍色`, `メイ` in `メインメニュー`.
+    let script = |c: char| match c {
+        '\u{3400}'..='\u{9fff}' | '々' => 1,
+        'ァ'..='ヺ' | 'ー' => 2,
+        c if c.is_ascii_alphanumeric() => 3,
+        _ => 0,
+    };
+    let mut depth = 0usize;
+    let narration: String = scene.chars().filter(|&c| {
+        match c {
+            '「' | '『' => depth += 1,
+            '」' | '』' => { depth = depth.saturating_sub(1); return false; }
+            '\n' => depth = 0,
+            _ => {}
+        }
+        depth == 0
+    }).collect();
+    let lines: Vec<&str> = narration.lines().collect();
+    let recent = &*lines[lines.len().saturating_sub(LINES)..].join("\n");
+    let mut found: Vec<(usize, usize, usize)> = Vec::new();
+    for (index, names) in names {
+        let hits: std::collections::BTreeSet<usize> = names.iter().filter(|name| !name.is_empty()).flat_map(|name| {
+            let edge = |c: Option<char>, side: Option<char>| match (c.map(script), side.map(script)) {
+                (Some(a), Some(b)) => a != 0 && a == b,
+                _ => false,
+            };
+            // Short kana names (`ゆき`) match inside ordinary words too easily.
+            let usable = name.chars().any(|c| script(c) != 0) || name.chars().count() >= 3;
+            recent.match_indices(*name).filter(move |(at, _)| {
+                usable && !edge(name.chars().next(), recent[..*at].chars().next_back())
+                    && !edge(name.chars().next_back(), recent[at + name.len()..].chars().next())
+            }).map(|(at, _)| at + name.len())
+        }).collect();
+        if let Some(&last) = hits.last() {
+            found.push((hits.len(), last, *index));
+        }
+    }
+    found.sort_by(|a, b| b.cmp(a));
+    found.into_iter().map(|(_, _, index)| index).collect()
+}
+
+/// Some games (eratohoK) keep the partner in their own variables and leave TARGET unset or stale.
+/// When the narration names other characters but nobody TARGET/ASSI points at, the one named
+/// most is the subject, and the stale ones leave the scene.
+pub(super) fn apply_narrated_target(roles: &mut Vec<(usize, &'static str)>, narrated: &[usize]) {
+    let in_scene = |role: &str| matches!(role, "target" | "companion" | "assistant");
+    if roles.iter().any(|(index, role)| in_scene(role) && narrated.contains(index)) {
+        return;
+    }
+    let Some(&main) = narrated.iter().find(|index| !roles.iter().any(|(i, role)| i == *index && *role == "player")) else { return };
+    for (_, role) in roles.iter_mut().filter(|(_, role)| in_scene(role)) {
+        *role = "other";
+    }
+    roles.retain(|(index, _)| *index != main);
+    roles.insert(0, (main, "target"));
 }
 
 pub(super) fn logical_lines(log: &str) -> Vec<&str> {
@@ -528,7 +789,12 @@ impl AppSession {
             let image_tag_slots: Vec<usize> = game.constant.csv_name_list(CsvNameTable::Cstr).iter().enumerate()
                 .filter(|(_, name)| name.as_deref().is_some_and(|n| IMAGE_TAG_CSTR_NAMES.iter().any(|k| n.eq_ignore_ascii_case(k))))
                 .map(|(i, _)| i).collect();
-            for (index, role) in scene_roles(vars) {
+            let mut roles = scene_roles(vars);
+            let names: Vec<(usize, Vec<&str>)> = vars.characters.iter().enumerate()
+                .filter(|(index, _)| i64::try_from(*index).is_ok_and(|index| index != vars.master()))
+                .map(|(index, chara)| (index, vec![chara.name(), chara.callname()])).collect();
+            apply_narrated_target(&mut roles, &narrated_characters(&scene_tail, &names));
+            for (index, role) in roles {
                 let chara = &vars.characters[index];
                 let mut attributes = Vec::new();
                 let mut talents = Vec::new();
