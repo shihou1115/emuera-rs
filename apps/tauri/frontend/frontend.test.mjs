@@ -1696,6 +1696,14 @@ test("LlmDialog model handles ComfyUI validation, legacy preservation, checkpoin
   assert.equal(invoke.of("save_llm_config")[0].config.comfyui.free_vram_after, true);
 });
 
+test("scene log export only invokes the local save command", async () => {
+  const { calls, $ } = await testBoot({ save_scene_log: () => "scene.json" });
+  const before = calls.length;
+  await $("ai-image-save-scene").click();
+  await flush();
+  assert.deepEqual(calls.slice(before).map(([cmd]) => cmd), ["save_scene_log"]);
+});
+
 test("image tab character appearance tags: load, LLM draft, save, and prompt style in status", async () => {
   const saved = [];
   const { calls, $ } = await testBoot({
@@ -1787,6 +1795,11 @@ test("image tab Danbooru search picks a character tag, fills tags, and can be un
   assert.match(status.textContent, /yakumo_ran を登録しました/);
   assert.match(ran.textContent, /Danbooru: yakumo_ran/);
   assert.equal(panel.hidden, true);
+  ranTags.value = "custom hair";
+  await ran.children[3].children.find((c) => c.textContent === "Danbooru から再取得").click();
+  await flush();
+  assert.ok(calls.some(([cmd, args]) => cmd === "danbooru_pick" && args.tag === "yakumo_ran" && args.refresh === true));
+  assert.equal(ranTags.value, "custom hair");
 
   // LLM translation: the translated queries are searched and merged without duplicates.
   await searchBtn.click();

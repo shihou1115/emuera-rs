@@ -671,6 +671,8 @@ export const EN = {
   "LLM で英訳して検索": "Translate with LLM and search",
   "LLM でローマ字・英語名・Danbooru タグ候補に直してから検索します":
     "Has the LLM turn the name into romaji, an English name and Danbooru tag guesses, then searches",
+  "Danbooru から再取得": "Refresh from Danbooru",
+  "辞書を更新しました。手入力・保存済みのタグは変更していません。": "Dictionary updated. Manually entered and saved tags are unchanged.",
   "該当なしにする": "Mark as no match",
   "一括取得でこの名前を飛ばします": "The bulk lookup skips this name",
   "外見タグを取得中…": "Fetching appearance tags…",
@@ -1052,6 +1054,9 @@ export const EN = {
 
   // ---- ComfyUI enhancements (#1, #2, #3, #4 image_prompt, #11)
   "場面から一発生成": "Generate from scene",
+  "場面ログを保存": "Save scene log",
+  "直近のログ最大200行・選択コマンド・登場人物をJSONで保存します": "Save the last 200 log lines, selected command and characters as JSON",
+  "場面ログを保存しました: {0}": "Scene log saved: {0}",
   "生成サイズ": "Output size",
   "設定の既定サイズ": "Default size from settings",
   "シード（空欄=ランダム）": "Seed (blank = random)",
@@ -1098,7 +1103,13 @@ export const EN = {
   "画像生成を有効にする（LLM_IMAGE_READY() / 挿絵パネル）": "Enable image generation (LLM_IMAGE_READY() / illustration panel)",
   "画像生成設定を開く": "Open image generation settings",
   "ローカル接続または「常に許可」設定時のみ自動実行します（GPU・CPU の負荷に注意）": "Runs automatically only on local endpoints or when set to \"Always allow\" (mind the GPU and CPU load)",
-  "自動挿絵を使うには LLM と画像生成の両方を有効にしてください": "Enable both LLM and image generation to use auto-illustrate",
+  "画像生成を有効にし、軽量モードを選ぶか LLM を有効にしてください": "Enable image generation and either select lightweight mode or enable the LLM",
+  "プロンプト作成方法": "Prompt creation",
+  "標準（LLM）": "Standard (LLM)",
+  "軽量（辞書・LLM 不要）": "Lightweight (dictionary, no LLM)",
+  "選んだコマンド名・場面の文章・補足を辞書と照合して英語タグを作ります。": "Matches the selected command, scene text and hint against a dictionary to create English tags.",
+  "追加辞書（任意）": "Custom dictionary (optional)",
+  "1 行に「日本語=英語タグ」を入力します。同じ語は上書きし、形式が違う行は無視します。": "Enter Japanese=English tags, one entry per line. Matching terms are overridden. Invalid lines are ignored.",
   "生成方法": "Generate with",
   "CPU（GPU 不要・この PC で生成）": "CPU (no GPU needed, runs on this PC)",
   "ComfyUI（別途用意した ComfyUI で生成）": "ComfyUI (uses your own ComfyUI)",

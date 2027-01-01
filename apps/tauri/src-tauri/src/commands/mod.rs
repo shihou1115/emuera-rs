@@ -4,6 +4,7 @@ mod llm;
 #[macro_use]
 mod ai_assist;
 mod comfyui;
+mod light_prompt;
 mod cpu_image;
 mod danbooru;
 mod updater;

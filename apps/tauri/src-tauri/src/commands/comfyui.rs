@@ -5,8 +5,8 @@ use emuera_llm::{
     ComfyPresetSuggestion, ComfyUiClient, ComfyUiConfig,
     LlmConfig, compose_prompts, suggest_comfy_preset,
     APPEARANCE_DRAFT_INSTRUCTION,
-    clean_appearance_tags, ensure_appearance, resolve_prompt_style,
-    scene_prompt_instruction,
+    clean_appearance_tags, solo_scene_prompt, resolve_prompt_style,
+    scene_prompt_instruction, scene_negative,
 };
 use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
@@ -181,7 +181,7 @@ pub(super) async fn generate_scene_prompt_inner(
     approval: RemoteApproval<'_>,
     bundled: Option<BundledAutoApproval>,
 ) -> SessionResult<AiCallOutcome<ScenePromptResult>> {
-    let snapshot = host.call_await(|session| Ok(session.snapshot_player_context(28, 3000))).await?;
+    let mut snapshot = host.call_await(|session| Ok(session.snapshot_player_context(28, 3000))).await?;
     if !snapshot.loaded {
         return reconcile_ai_outcome(host, AiCallOutcome::empty(snapshot.epoch).fail("ゲームが読み込まれていません。")).await;
     }
@@ -191,8 +191,13 @@ pub(super) async fn generate_scene_prompt_inner(
     let variant = variant_folder_name(snapshot.game_dir.as_deref(), &snapshot.title);
     let book = hub.appearance_book(&variant);
     let danbooru = hub.danbooru_dict();
-    // Only characters known to be in the scene; `other` is filler that would invite wrong people.
-    let scene: Vec<_> = snapshot.characters.iter().filter(|c| c.role != "other").collect();
+    let player = snapshot.characters.iter().find(|c| c.role == "player");
+    snapshot.scene_tail = without_player_clothing(&snapshot.scene_tail, player);
+    snapshot.light_tail = without_player_clothing(&snapshot.light_tail, player);
+    snapshot.light_action = without_player_clothing(&snapshot.light_action, player);
+    // Only the partner's identity and features belong in an illustration request.
+    let target = snapshot.characters.iter().find(|c| c.role == "target");
+    let subject = light_prompt::subject(target, &snapshot.light_tail);
     // Saved tags first, then the Danbooru dictionary, then the game's own CSTR tags.
     let appearance_of = |c: &CharaBriefSnapshot| {
         book.get(&c.name)
@@ -200,24 +205,29 @@ pub(super) async fn generate_scene_prompt_inner(
             .or_else(|| danbooru.appearance_for(&variant, &c.name).map(|a| a.prompt_tags()))
             .unwrap_or_else(|| clean_appearance_tags(&c.image_tags))
     };
-    let chars: Vec<_> = scene
-        .iter()
+    let main_appearance = target.map(appearance_of).unwrap_or_default();
+    if config.comfyui.light_prompt {
+        let draft = light_prompt::draft(&snapshot, subject, &main_appearance, instruction.as_deref().unwrap_or_default(), &config.comfyui);
+        return reconcile_ai_outcome(host, AiCallOutcome::success(snapshot.epoch, draft)).await;
+    }
+    let chars: Vec<_> = target
+        .into_iter()
         .map(|c| json!({
             "name": c.name,
             "callname": c.callname,
             "role": c.role,
-            "appearance": appearance_of(c),
+            "appearance": main_appearance,
             "traits": c.talents.iter().take(30).collect::<Vec<_>>(),
         }))
         .collect();
-    let main_appearance = scene.iter().find(|c| c.role == "target").map(|c| appearance_of(c)).unwrap_or_default();
     let context = json!({
         "title": snapshot.title,
         "hint": instruction.as_deref().unwrap_or("").trim(),
         "prompt_style": style.as_str(),
         "characters": chars,
-        "outfit_hint": snapshot.outfit_hint,
-        "plain_tail": if snapshot.scene_tail.is_empty() { &snapshot.plain_tail } else { &snapshot.scene_tail },
+        "subject": subject,
+        "outfit_hint": if target.is_some() { snapshot.outfit_hint.as_str() } else { "" },
+        "plain_tail": snapshot.scene_tail,
     })
     .to_string();
     let string = json!({"type": "string"});
@@ -249,7 +259,13 @@ pub(super) async fn generate_scene_prompt_inner(
 
     let comfy_cfg = config.comfyui.clone();
     let mapped = outcome.map(|data| {
-        let raw_prompt = ensure_appearance(data["prompt"].as_str().unwrap_or_default(), style, &main_appearance);
+        let raw = data["prompt"].as_str().unwrap_or_default();
+        let mut appearance = main_appearance.clone();
+        if target.is_some() && emuera_llm::multiple_subjects(raw) && !snapshot.outfit_hint.is_empty() {
+            appearance.push_str(", ");
+            appearance.push_str(&light_prompt::outfit_tags(&snapshot.outfit_hint));
+        }
+        let raw_prompt = solo_scene_prompt(raw, style, subject, &appearance);
         let llm_negative = data["negative"].as_str().unwrap_or_default().trim().to_owned();
         let summary_ja = data["summary_ja"].as_str().unwrap_or_default().trim().to_owned();
         let model = data["model"].as_str().unwrap_or_default().to_owned();
@@ -259,21 +275,22 @@ pub(super) async fn generate_scene_prompt_inner(
             &comfy_cfg,
             &ComfyGenerateRequest { prompt: raw_prompt, ..Default::default() },
         );
-        let negative = match (base_neg.is_empty(), llm_negative.is_empty()) {
-            (true, true) => String::new(),
-            (false, true) => base_neg,
-            (true, false) => llm_negative,
-            (false, false) => {
-                if base_neg.to_ascii_lowercase().contains(&llm_negative.to_ascii_lowercase()) {
-                    base_neg
-                } else {
-                    format!("{base_neg}, {llm_negative}")
-                }
-            }
-        };
+        let negative = scene_negative(&base_neg, &llm_negative);
         ScenePromptResult { prompt, negative, summary_ja, model, elapsed_ms, prompt_style: style.as_str().into() }
     });
     reconcile_ai_outcome(host, mapped).await
+}
+
+fn without_player_clothing(text: &str, player: Option<&CharaBriefSnapshot>) -> String {
+    let mut names = vec!["あなた", "主人公", "<player>"];
+    if let Some(c) = player {
+        names.extend([c.name.as_str(), c.callname.as_str()].into_iter().filter(|s| !s.is_empty()));
+    }
+    text.split_inclusive(['。', '、', '\n']).filter(|part| {
+        !crate::session::is_clothing(part) || !names.iter().any(|name| {
+            part.split_once(name).is_some_and(|(_, rest)| rest.starts_with(['は', 'の', 'が', '：', ':', '】', '〈']))
+        })
+    }).collect()
 }
 
 /// Characters in the current scene (MASTER excluded) with their game and saved appearance tags.
@@ -291,7 +308,7 @@ pub fn scene_characters_with_config(
     let variant = variant_folder_name(snapshot.game_dir.as_deref(), &snapshot.title);
     let book = hub.appearance_book(&variant);
     let danbooru = hub.danbooru_dict();
-    let style = resolve_prompt_style(comfy);
+    let style = if comfy.light_prompt { emuera_llm::PromptStyle::Tags } else { resolve_prompt_style(comfy) };
     let characters = snapshot.characters.iter()
         .filter(|c| !matches!(c.role.as_str(), "player" | "other") && !c.name.is_empty())
         .map(|c| SceneCharacterAppearance {
@@ -446,17 +463,20 @@ pub async fn generate_comfyui_image_with_config(
     let mut bundled = None;
 
     if auto_prompt && req.prompt.trim().is_empty() {
-        match hub.authorize_auto_comfyui(
-            &config,
-            &config.comfyui,
-            &request_id,
-            epoch,
-            instruction.as_deref(),
-            &req,
-            approval,
-        ) {
-            Ok(proof) => bundled = proof,
-            Err(decision) => return reconcile_ai_outcome(host, decision.into_outcome(epoch)).await,
+        // Local drafts have no LLM send. The image endpoint still checks the actual prompt below.
+        if !config.comfyui.light_prompt {
+            match hub.authorize_auto_comfyui(
+                &config,
+                &config.comfyui,
+                &request_id,
+                epoch,
+                instruction.as_deref(),
+                &req,
+                approval,
+            ) {
+                Ok(proof) => bundled = proof,
+                Err(decision) => return reconcile_ai_outcome(host, decision.into_outcome(epoch)).await,
+            }
         }
         emit(ComfyProgressEvent {
             request_id: request_id.clone(),
@@ -573,6 +593,33 @@ pub fn open_comfyui_temp_dir_with(
     Ok(dir_str)
 }
 
+/// Capture before opening the dialog so the text and cast come from the same turn.
+/// Deliberately keep the raw log, including menus and stats, for manual annotation.
+pub async fn scene_log_snapshot(host: &SessionHost) -> SessionResult<serde_json::Value> {
+    let scene = host.call_await(|session| Ok(session.snapshot_player_context(200, usize::MAX))).await?;
+    if !scene.loaded { return Err("ゲームが読み込まれていません。".into()); }
+    let variant = variant_folder_name(scene.game_dir.as_deref(), &scene.title);
+    let title = if scene.light_action.is_empty() { &scene.title } else { &scene.light_action };
+    let characters: Vec<_> = scene.characters.iter().filter(|c| c.role != "other").map(|c| json!({
+        "name": c.name, "callname": c.callname, "role": c.role, "talents": c.talents, "image_tags": c.image_tags,
+    })).collect();
+    Ok(json!({
+        "variant": variant, "title": title, "command": scene.light_action,
+        "log": scene.plain_tail, "characters": characters,
+    }))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn save_scene_log(app: AppHandle, host: State<'_, SessionHost>) -> SessionResult<Option<String>> {
+    let scene = scene_log_snapshot(&host).await?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let name = format!("scene-{}-{now}.json", scene["variant"].as_str().unwrap_or_default());
+    let Some(path) = choose_export_path(app, &name, "JSON", &["json"]).await? else { return Ok(None); };
+    let bytes = serde_json::to_vec_pretty(&scene).map_err(|error| error.to_string())?;
+    std::fs::write(&path, bytes).map_err(|error| format!("場面ログの保存に失敗しました: {error}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn save_comfyui_image(app: AppHandle, hub: State<'_, AiHub>, image_id: String) -> SessionResult<Option<String>> {
     let Some((bytes, mime_type)) = hub.get_comfy_image(&image_id) else {
@@ -585,21 +632,24 @@ pub async fn save_comfyui_image(app: AppHandle, hub: State<'_, AiHub>, image_id:
         _ => "png",
     };
     let default_name = format!("{image_id}.{ext}");
+    let Some(path) = choose_export_path(app, &default_name, "Image", &["png", "webp", "jpg", "jpeg", "gif"]).await? else {
+        return Ok(None);
+    };
+    std::fs::write(&path, &bytes).map_err(|error| format!("画像の保存に失敗しました: {error}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+async fn choose_export_path(app: AppHandle, name: &str, filter: &str, extensions: &[&str]) -> SessionResult<Option<std::path::PathBuf>> {
     let (send, receive) = mpsc::sync_channel(1);
     app.dialog()
         .file()
-        .set_file_name(&default_name)
-        .add_filter("Image", &["png", "webp", "jpg", "jpeg", "gif"])
+        .set_file_name(name)
+        .add_filter(filter, extensions)
         .save_file(move |file| {
             let _ = send.send(file);
         });
     let chosen = tauri::async_runtime::spawn_blocking(move || receive.recv().ok().flatten())
         .await
         .map_err(|error| error.to_string())?;
-    let Some(file_path) = chosen else {
-        return Ok(None);
-    };
-    let path = file_path.into_path().map_err(|error| error.to_string())?;
-    std::fs::write(&path, &bytes).map_err(|error| format!("画像の保存に失敗しました: {error}"))?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    chosen.map(|file| file.into_path().map_err(|error| error.to_string())).transpose()
 }

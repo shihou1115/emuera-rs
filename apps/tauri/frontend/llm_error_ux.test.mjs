@@ -654,6 +654,18 @@ test("comfy panel helpers parse size/seed, guard auto-illustrate, and detect sce
   assert.equal(canAutoIllustrate(state, { ...localCfg, profiles: { image_prompt: { base_url: "https://api.example/v1" } } }, {}), false);
   assert.equal(canAutoIllustrate(state, { ...localCfg, remote_policy: "allow_remote", profiles: { image_prompt: { base_url: "https://api.example/v1" } } }, {}), true);
   assert.equal(canAutoIllustrate(state, { ...localCfg, comfyui: { enabled: true, base_url: "https://comfy.example", remote_policy: "confirm_remote" } }, {}), false);
+  const light = {
+    ...localCfg, enabled: false, base_url: "https://unused.example/v1",
+    comfyui: { ...localCfg.comfyui, light_prompt: true, engine: "cpu" },
+  };
+  assert.equal(canAutoIllustrate(state, light, { paused: true }), true);
+  assert.equal(canAutoIllustrate(state, light, { offline: true }), false);
+  assert.equal(canAutoIllustrate({ ...state, aiInputSensitive: true }, light), false);
+  assert.equal(canAutoIllustrate(state, { ...light, comfyui: { ...light.comfyui, enabled: false } }), false);
+  assert.equal(canAutoIllustrate(state, { ...light, comfyui: { ...light.comfyui, light_prompt: false } }), false);
+  assert.equal(canAutoIllustrate(state, { ...light, comfyui: {
+    ...light.comfyui, engine: "comfyui", base_url: "https://comfy.example", remote_policy: "confirm_remote",
+  } }), false);
 
   const s1 = sceneChangeSignature("-----\n行1\n行2");
   const s2 = sceneChangeSignature("-----\n行1\n行2\n行3\n行4\n行5");
@@ -852,6 +864,8 @@ test("CPU image engine: preselection, settings, install with consent, progress a
   await settle();
   const $ = (id) => doc.getElementById(id);
   assert.equal($("image-engine").value, "cpu");
+  assert.equal($("image-prompt-method").value, "llm");
+  assert.equal($("image-light-dictionary").parentNode.hidden, true);
   assert.equal($("cpu-image-box").hidden, false);
   assert.equal($("comfy-base-url").parentNode.parentNode.parentNode.hidden, true);
   assert.equal(model.dirty, false, "looking at the settings changes nothing");
@@ -892,6 +906,14 @@ test("CPU image engine: preselection, settings, install with consent, progress a
   // Turning it on stores the engine; bad numbers block saving, but not from a hidden part
   $("comfy-enabled").checked = true;
   await $("comfy-enabled").dispatch("change");
+  $("llm-enabled").checked = false;
+  await $("llm-enabled").dispatch("change");
+  $("image-prompt-method").value = "light";
+  await $("image-prompt-method").dispatch("change");
+  assert.equal($("image-light-dictionary").parentNode.hidden, false);
+  assert.equal($("comfy-prompt-style").parentNode.parentNode.hidden, true);
+  $("image-light-dictionary").value = "お茶=tea, cup\n走る=running";
+  await $("image-light-dictionary").dispatch("input");
   $("cpu-image-quality").value = "high";
   await $("cpu-image-quality").dispatch("change");
   $("cpu-image-threads").value = "999";
@@ -913,6 +935,9 @@ test("CPU image engine: preselection, settings, install with consent, progress a
 
   await $("llm-save").click();
   assert.equal(saved.comfyui.engine, "cpu");
+  assert.equal(saved.enabled, false);
+  assert.equal(saved.comfyui.light_prompt, true);
+  assert.equal(saved.comfyui.light_dictionary, "お茶=tea, cup\n走る=running");
   assert.equal(saved.comfyui.enabled, true);
   assert.deepEqual(saved.comfyui.cpu, { quality: "high", threads: 0, idle_minutes: 10 });
   assert.equal(listener, null, "closing the dialog unsubscribes");

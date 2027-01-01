@@ -32,6 +32,8 @@ export const DEFAULT_COMFYUI_CONFIG = {
   default_negative: "lowres, bad anatomy, bad hands, text, error, watermark, blurry",
   style_prefix: "",
   prompt_style: "auto",
+  light_prompt: false,
+  light_dictionary: "",
   width: 768,
   height: 1024,
   steps: 20,
@@ -83,6 +85,7 @@ export const EMPTY_COMFY_CATALOG = {
 export function applyComfyField(target, key, raw) {
   switch (key) {
     case "enabled":
+    case "light_prompt":
     case "free_vram_after":
       target[key] = !!raw;
       return true;
@@ -116,6 +119,10 @@ export function applyComfyField(target, key, raw) {
     case "latent_type":
       if (!["standard", "sd3"].includes(raw)) return false;
       target.latent_type = raw;
+      return true;
+    case "light_dictionary":
+      if (typeof raw !== "string" || raw.length > 16000) return false;
+      target.light_dictionary = raw;
       return true;
     case "prompt_style":
       if (!["auto", "tags", "mixed", "natural"].includes(raw)) return false;
@@ -368,6 +375,18 @@ export function danbooruSection(doc, invoke, subscribe, onError, translateNames)
 export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, subscribeCpuImage, onError, translateNames, setBusy }) {
   const fillDatalist = (sel, items) => fillPicker(doc, sel, items);
   const comfyEnabledIn = el(doc, "input", { type: "checkbox", id: "comfy-enabled" });
+  const promptMethod = el(doc, "select", { id: "image-prompt-method" },
+    el(doc, "option", { value: "llm", text: "標準（LLM）" }),
+    el(doc, "option", { value: "light", text: "軽量（辞書・LLM 不要）" }),
+  );
+  const dictionary = el(doc, "textarea", { id: "image-light-dictionary", class: "llm-textarea", rows: 4,
+    maxlength: 16000, spellcheck: "false", placeholder: "お茶を淹れる=holding cup, tea" });
+  const dictionaryBox = el(doc, "div", {},
+    el(doc, "p", { text: "選んだコマンド名・場面の文章・補足を辞書と照合して英語タグを作ります。" }),
+    el(doc, "label", { for: "image-light-dictionary", class: "cfg-label", text: "追加辞書（任意）" }),
+    el(doc, "p", { class: "cfg-meta", text: "1 行に「日本語=英語タグ」を入力します。同じ語は上書きし、形式が違う行は無視します。" }),
+    dictionary,
+  );
   const engineSel = el(doc, "select", { id: "image-engine" },
     el(doc, "option", { value: "cpu", text: "CPU（GPU 不要・この PC で生成）" }),
     el(doc, "option", { value: "comfyui", text: "ComfyUI（別途用意した ComfyUI で生成）" }),
@@ -457,7 +476,7 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, su
   const comfyTestBtn = el(doc, "button", { type: "button", id: "comfy-test-btn", text: "ComfyUI 接続テスト" });
   const comfyResultBox = el(doc, "div", { id: "comfy-test-result", class: "llm-test-result hidden" });
   const comfyTracked = [
-    comfyEnabledIn, engineSel, comfyBaseUrlIn, comfyPolicySel, comfyApiKeyIn, comfyLoaderModeSel,
+    comfyEnabledIn, engineSel, promptMethod, dictionary, comfyBaseUrlIn, comfyPolicySel, comfyApiKeyIn, comfyLoaderModeSel,
     comfyCkptIn, comfyUnetIn, comfyUnetDtypeSel, comfyClipIn, comfyClip2In, comfyClipTypeIn,
     comfyVaeIn, comfyLatentSel, comfySamplerIn, comfySchedulerIn,
     comfyWidthIn, comfyHeightIn, comfyStepsIn, comfyCfgIn, comfyTimeoutIn,
@@ -601,10 +620,17 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, su
     cpuBox.element.hidden = !cpu;
     for (const group of comfyOnly) group.hidden = cpu;
   };
+  const syncMethod = () => {
+    dictionaryBox.hidden = promptMethod.value !== "light";
+    promptStyleRow.hidden = !dictionaryBox.hidden;
+  };
   const syncComfy = () => {
     const cc = model.comfyDraft();
     comfyEnabledIn.checked = !!cc.enabled;
     engineSel.value = preferredImageEngine(cc);
+    promptMethod.value = cc.light_prompt ? "light" : "llm";
+    dictionary.value = cc.light_dictionary ?? "";
+    syncMethod();
     cpuBox.sync(cc.cpu);
     syncEngine();
     comfyBaseUrlIn.value = cc.base_url ?? "";
@@ -650,6 +676,9 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, su
   const cpuBox = createCpuImageBox({ doc, invoke, subscribe: subscribeCpuImage, onError, bind: bindComfy });
   comfyTracked.push(...cpuBox.tracked);
   bindComfy(comfyEnabledIn, "enabled", () => comfyEnabledIn.checked);
+  bindComfy(promptMethod, "light_prompt", () => promptMethod.value === "light");
+  promptMethod.addEventListener("change", syncMethod);
+  bindComfy(dictionary, "light_dictionary");
   // Settings without an engine mean ComfyUI, so store the engine the user sees when they turn it on.
   comfyEnabledIn.addEventListener("change", () => { if (comfyEnabledIn.checked) model.setComfyField("engine", engineSel.value); });
   engineSel.addEventListener("change", () => {
@@ -964,14 +993,15 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, su
       comfyResultBox,
     ),
   ];
+  const promptStyleRow = el(doc, "div", { class: "cfg-row" },
+    el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-prompt-style", class: "cfg-label", text: "プロンプト形式" }),
+      el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "挿絵タブの自動プロンプトをモデルに合う書き方で作成" }))),
+    el(doc, "div", { class: "cfg-control" }, comfyPromptStyleSel));
   const styleRows = el(doc, "div", {},
     el(doc, "div", { class: "cfg-row" },
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-style-prefix", class: "cfg-label", text: "スタイル接頭辞" })),
       el(doc, "div", { class: "cfg-control" }, comfyStyleIn)),
-    el(doc, "div", { class: "cfg-row" },
-      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "comfy-prompt-style", class: "cfg-label", text: "プロンプト形式" }),
-        el(doc, "div", { class: "cfg-meta" }, el(doc, "span", { text: "挿絵タブの自動プロンプトをモデルに合う書き方で作成" }))),
-      el(doc, "div", { class: "cfg-control" }, comfyPromptStyleSel)),
+    promptStyleRow,
   );
   const tempRows = el(doc, "div", {},
     el(doc, "div", { class: "cfg-row" },
@@ -987,6 +1017,10 @@ export function createComfyUiSection({ doc, model, invoke, subscribeDanbooru, su
     el(doc, "div", { class: "cfg-row" },
       el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "image-engine", class: "cfg-label", text: "生成方法" })),
       el(doc, "div", { class: "cfg-control" }, engineSel)),
+    el(doc, "div", { class: "cfg-row" },
+      el(doc, "div", { class: "cfg-text" }, el(doc, "label", { for: "image-prompt-method", class: "cfg-label", text: "プロンプト作成方法" })),
+      el(doc, "div", { class: "cfg-control" }, promptMethod)),
+    dictionaryBox,
     cpuBox.element,
     comfyOnly[0],
     styleRows,

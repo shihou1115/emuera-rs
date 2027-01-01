@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fs, path::{Path, PathBuf}, time::{Duration, Ins
 use emuera_console::{CbgViewSnapshot, FrontendEvent, SoundCommand};
 use emuera_core::{Config, ScriptPosition, Warning, decode_era_bytes, encode_era_str};
 use emuera_core::key_macro::{KeyMacroStore, MAX_FKEY, MAX_GROUP};
-use emuera_runtime::{HeadlessConsole, InputRequest, InputResponse, InputType, Process, RunOutcome, RuntimeGame};
+use emuera_runtime::{HeadlessConsole, InputRequest, InputResponse, InputType, Process, RunOutcome, RuntimeGame, SystemStateCode};
 use emuera_runtime::HotReloadOutcome;
 use crate::erb_reload::{ReloadErbMode, ReloadErbReport, ReloadErbResult, ReloadFallbackReason, ReloadOutcome, saturating_u32};
 
@@ -167,6 +167,7 @@ impl AppSession {
 
     pub fn load_game(&mut self, game_dir: PathBuf, save_dir: Option<PathBuf>, debug_mode: bool) -> SessionSnapshot {
         self.advance_epoch();
+        self.light_turn = LightTurn::default();
         if let Some(mut previous) = self.process.take() {
             previous.unload_all_contents();
             // 大きなバリアントでは数百万行分の解放に 1 秒近くかかるので、読み込みを待たせないよう別スレッドで捨てる。
@@ -287,6 +288,7 @@ impl AppSession {
         let previous_error = self.error.clone();
         if !self.quit && let Some(process) = self.process.as_mut() {
             let steps = process.total_steps();
+            let previous_slot = process.game().var_data.last_load_no;
             match process.run(self.step_budget) {
                 Ok(outcome) => {
                     self.quit = outcome == RunOutcome::Quit;
@@ -300,6 +302,9 @@ impl AppSession {
                     self.error = Some(error.to_string());
                     self.outcome = None;
                 }
+            }
+            if previous_slot != process.game().var_data.last_load_no {
+                self.light_turn = LightTurn::default();
             }
             self.warnings.extend(process.game_mut().diag.drain());
             if steps != process.total_steps() || previous_await != self.await_until
@@ -336,11 +341,25 @@ impl AppSession {
     }
 
     pub(super) fn submit(&mut self, response: InputResponse, mes_skip: bool) -> StepBatch {
+        self.submit_with_button(response, mes_skip, false)
+    }
+
+    fn submit_with_button(&mut self, response: InputResponse, mes_skip: bool, primitive_button: bool) -> StepBatch {
         if self.pending().is_none() { return self.batch(true, None); }
         // `pending()` implies a process, but never panic on the IPC path if that ever changes.
         let Some(process) = self.process.as_mut() else { return self.batch(true, None); };
+        let console = process.console();
+        let turn = if matches!(process.state().system_state(), SystemStateCode::LoadGameWaitInput | SystemStateCode::LoadGameOpenningWaitInput) {
+            // Also cover reloading the same slot, where last_load_no does not change.
+            Some(LightTurn::default())
+        } else {
+            LightTurn::capture(console.display_lines(), console.last_button_generation(), &response, primitive_button)
+        };
         if let Err(error) = process.submit_input(response) {
             return self.batch(true, Some(error.to_string()));
+        }
+        if let Some(turn) = turn {
+            self.light_turn = turn;
         }
         process.console_mut().set_messkip(mes_skip);
         self.advance_epoch();
@@ -460,6 +479,8 @@ impl AppSession {
         let px = x.unwrap_or(i64::from(self.mouse_pos.0));
         let py_top = y.unwrap_or(i64::from(self.mouse_pos.1));
         let py_bottom = py_top - i64::from(height);
+        // An off-button click also reports result5 = 0. Keep it distinct from clicking [0].
+        let primitive_button = button_int.is_some() || button_str.is_some();
         let response = match kind {
             1 => {
                 let cbg_hit = self.process.as_ref().map_or(-1, |p| p.cbg_hit_test(px as i32, py_top as i32, height));
@@ -480,7 +501,7 @@ impl AppSession {
             },
             _ => return self.batch(true, Some("不正なプリミティブ入力種別です。".into())),
         };
-        self.submit(response, false)
+        self.submit_with_button(response, false, primitive_button)
     }
 
     pub fn submit_timeout(&mut self, request_id: u64) -> StepBatch {
@@ -491,6 +512,7 @@ impl AppSession {
     }
 
     pub fn goto_title(&mut self) -> SessionSnapshot {
+        self.light_turn = LightTurn::default();
         if let Some(process) = self.process.as_mut() {
             process.goto_title();
             self.advance_epoch();

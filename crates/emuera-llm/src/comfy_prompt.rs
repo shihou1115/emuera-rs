@@ -90,24 +90,23 @@ pub fn resolve_prompt_style(config: &ComfyUiConfig) -> PromptStyle {
 const SCENE_RULES: &str = "Convert the current scene of a Japanese Era text game into an image prompt for ComfyUI. \
 Depict the moment written at the END of `plain_tail` (the newest lines); older lines are only background. \
 A non-empty `hint` is the player's request and takes priority over the log. \
-`characters` lists who is in the scene, each with a `role`: `target` is the character the player is dealing with and is the main subject; \
-`companion` and `assistant` are also present and appear only if the newest lines involve them; \
-`player` is the protagonist and the viewer: do not draw the player unless the action needs them, and then only partially (hands, pov) and faceless. \
-When `player` is the only one listed, look in the newest lines for someone else who speaks or acts: if there is one, that person is the main subject, described only as far as the log does. \
-If there is nobody, do not invent a person: start with `no humans` instead of a subject count and draw the place and the things in use, seen from the player's eyes. \
-Otherwise never add named characters who are not listed. \
-When a character has `appearance`, copy those features exactly. When it is empty and the character is a well-known character from an existing work (use `title` to tell), use their canonical look. \
+`player` is the protagonist (あなた) and is always off camera. Never include the player, their hands, body, shadow or reflection, even when requested in the hint. \
+Use `subject` as the framing constraint. Show only the one character in `characters`, alone. Describe the visible reaction, pose and objects in that character's own hands. \
+For example, show the recipient holding a cup, or looking down sadly after a cold reply. Never describe both sides of the exchange or mention the player in the image prompt. \
+For `no humans` depict only the surroundings and objects. For `solo` with no character record, depict only the non-player speaker from the newest lines. \
+When a character has `appearance`, copy those features exactly. Never guess conflicting colors, hair length or species from the name or role. Do not restate features in the action sentence. When it is empty and the character is a well-known character from an existing work (use `title` to tell), use their canonical look. \
+Describe only visible details. Convey conversation through facial expressions, gaze and gestures. Omit dialogue, quotes, lettering, captions, speech bubbles and field labels from `prompt`, even as negations. Put exclusions only in `negative`. \
 `traits` are game attributes in Japanese; use only the visible ones (body type, species, apparent age). \
-`outfit_hint`, when non-empty, is the newest line of bracketed items from the game screen, usually what the main character is wearing right now in Japanese terms (e.g. [袴] = hakama); turn those into English clothing tags and let them override the outfit in `appearance`. Take the location, time of day, weather, clothing state, expression and action from the log. ";
+`outfit_hint` belongs only to the target. Translate it to English clothing tags and prefer it over the outfit in `appearance`. Never borrow clothing or accessories from the player, another character, or an unlabelled equipment list. If uncertain omit the garment. Take the location, time of day, weather, expression and action from the log. ";
 
 /// System instruction for `generate_scene_prompt` in the given style.
 pub fn scene_prompt_instruction(style: PromptStyle) -> String {
     let body = match style {
         PromptStyle::Tags => "Fill `prompt` with 20 to 45 comma-separated English Danbooru tags, lowercase, spaces instead of underscores, in this order: \
-subject count (1girl, 2girls, 1boy, solo), character name tags when the character is known (e.g. hakurei reimu), appearance, expression, pose or action, clothing, \
+subject tags from `subject`, character name tag when the character is known (e.g. hakurei reimu), appearance, expression, pose or action, clothing, \
 framing (upper body, cowboy shot, full body, pov, from above), background and location, lighting and time of day. No sentences and no quality tags such as masterpiece.",
         PromptStyle::Mixed => "Fill `prompt` with comma-separated English Danbooru tags, lowercase, spaces instead of underscores, in this order: \
-subject count (1girl, 2girls, 1boy, solo), character name tags when known, appearance, expression, pose or action, clothing, framing, background, lighting; \
+subject tags from `subject`, character name tag when known, appearance, expression, pose or action, clothing, framing, background, lighting; \
 then finish with one short English sentence that describes the action and composition. No quality tags such as masterpiece.",
         PromptStyle::Natural => "Fill `prompt` with 2 to 4 English sentences of plain descriptive prose, not a tag list: \
 who is in the picture and what they look like, what they are doing and their expression, their clothing, the camera framing, the setting, and the lighting. \
@@ -128,16 +127,226 @@ Fill `tags` with 8 to 20 comma-separated lowercase tags (spaces instead of under
 body type, and the signature outfit and accessories. Do not include expression, pose, background, quality tags or the subject count. \
 Fill `note_ja` with one short Japanese sentence on what the look is based on.";
 
+/// Merge exclusions only for automatic drafts. The CPU engine ignores negatives, so also
+/// keep dialogue and formatting instructions out of the positive prompt.
+pub fn scene_negative(base: &str, extra: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    [base, extra, "text, subtitles, caption, speech bubble, watermark, signature, multiple people, extra hands, disembodied hands"]
+        .into_iter()
+        .flat_map(split_tags)
+        .filter(|tag| seen.insert(normalize_tag(tag)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn visual_description(prompt: &str, style: PromptStyle) -> String {
+    use std::sync::LazyLock;
+    static QUOTES: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)(?:(?:says?|asks?|replies|shouts?|whispers?)\s*[:,]?\s*)?(?:"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』)"#).unwrap()
+    });
+    static LABEL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:short sentence|sentence|prompt|tags|description)\s*:\s*").unwrap()
+    });
+    static DIALOGUE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:asks?|answers?|says?|replies|explains?|talking about|listens? to .+ explanation)\b").unwrap()
+    });
+    let clean = QUOTES.replace_all(prompt, "");
+    let mut parts = Vec::new();
+    for part in split_tags(&clean) {
+        let tag = LABEL.replace(part, "");
+        let key = normalize_tag(tag.trim_end_matches(['.', ':']));
+        let bare = key.strip_prefix("no ").unwrap_or(&key);
+        if ["caption:", "dialogue:", "subtitle:", "text:", "speech bubble:"].iter().any(|p| key.starts_with(p)) {
+            continue;
+        }
+        // Anima often renders a transcript even for indirect speech. Keep the visual
+        // tags when the LLM appended a line of dialogue instead of a visible action.
+        if style.is_tag_list() && !parts.is_empty() && DIALOGUE.is_match(&key) {
+            if let Some((_, objects)) = key.split_once("talking about ") {
+                parts.push(objects.to_owned());
+            }
+            continue;
+        }
+        match bare {
+            "" | "quality tags" | "anima mixed" | "two-shot composition" | "two shot composition" | "text" | "lettering" | "subtitle" | "subtitles" | "caption"
+            | "captions" | "speech bubble" | "speech bubbles" | "speech balloon" | "thought bubble"
+            | "dialogue" | "dialog box" | "watermark" | "signature" | "english text" | "japanese text" => continue,
+            "talking" | "speaking" | "explaining" | "conversation" if bare == key => {
+                if !parts.iter().any(|s| s == "parted lips") {
+                    parts.push("parted lips".to_owned());
+                }
+            }
+            _ => parts.push(tag.into_owned()),
+        }
+    }
+    parts.join(", ")
+}
+
+// Match complete features only. Free prose about multiple people has no reliable owner.
+fn align_features(prompt: &str, wanted: &[&str]) -> String {
+    use std::sync::LazyLock;
+    static FEATURE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:(?:(?:light|dark)[ _])?(?:black|white|grey|gray|silver|blonde?|brown|red|pink|purple|violet|blue|aqua|green|orange|yellow)[ _](?:hair|eyes)|(?:very[ _])?(?:short|medium|long)[ _]hair|(?:fox|cat|wolf|dog|rabbit|horse|mouse|lion|tiger)[ _](?:ears|tail))\b").unwrap()
+    });
+    let group = |tag: &str| {
+        let key = normalize_tag(tag).replace("blond ", "blonde ");
+        crate::danbooru::exclusive_group(&key.trim_start_matches("very ").replace(' ', "_"))
+    };
+    let fixed: Vec<_> = wanted.iter().filter_map(|s| group(s).map(|g| (g, *s))).collect();
+    if fixed.is_empty() {
+        return prompt.to_owned();
+    }
+    if multiple_subjects(prompt) {
+        return prompt.to_owned();
+    }
+    let mut parts = Vec::new();
+    for part in split_tags(prompt) {
+        let replacement = |s: &str| {
+            let category = group(s)?;
+            let mut choices = fixed.iter().filter(|(g, _)| *g == category);
+            let (_, first) = choices.next()?;
+            (normalize_tag(s) != normalize_tag(first)
+                && !choices.any(|(_, other)| normalize_tag(s) == normalize_tag(other))).then_some(*first)
+        };
+        if FEATURE.find(part).is_some_and(|m| m.as_str() == part) && replacement(part).is_some() {
+            continue; // Missing registered tags are inserted once after the subject count.
+        }
+        parts.push(FEATURE.replace_all(part, |cap: &regex::Captures<'_>| {
+            replacement(&cap[0]).unwrap_or(&cap[0]).to_owned()
+        }));
+    }
+    parts.join(", ")
+}
+
+// In a multi-person draft the clothes have no reliable owner. Reinsert only
+// independently supplied target features after removing the other subjects.
+fn clothing_tag(key: &str) -> bool {
+    matches!(key.split_whitespace().last(), Some(
+        "cap" | "hat" | "headdress" | "headband" | "shirt" | "t-shirt" | "blouse" | "jacket" |
+        "vest" | "coat" | "sweater" | "hoodie" | "cardigan" | "dress" | "uniform" | "outfit" |
+        "suit" | "clothes" | "clothing" | "pants" | "trousers" | "jeans" | "shorts" | "skirt" |
+        "boots" | "shoes" | "socks" | "gloves" | "robe" | "robes" | "kimono" | "hakama" |
+        "apron" | "belt" | "scarf" | "necktie" | "tie" | "cape" | "cloak" | "underwear" |
+        "bra" | "panties" | "stockings" | "thighhighs" | "pantyhose" | "swimsuit" | "bikini"
+    ))
+}
+
+pub fn multiple_subjects(raw: &str) -> bool {
+    let mut found = false;
+    for part in split_tags(raw) {
+        let key = normalize_tag(part);
+        if matches!(key.as_str(), "couple" | "duo" | "two people" | "group" | "two-shot composition") {
+            return true;
+        }
+        if matches!(key.as_str(), "solo" | "solo focus" | "no humans") { continue; }
+        if is_count_tag(&key) {
+            if found || !matches!(key.as_str(), "1girl" | "1boy" | "1other") { return true; }
+            found = true;
+        }
+    }
+    false
+}
+
+/// Frame automatic drafts before restoring appearance. Never run on a user's final prompt.
+pub fn solo_scene_prompt(raw: &str, style: PromptStyle, subject: &str, appearance: &str) -> String {
+    use std::sync::LazyLock;
+    static PLAYER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)\b(?:player|protagonist|you|your|yours|pov|first[- ]person|faceless (?:man|male|boy|woman)|",
+            r"(?:viewer|someone|another person|male|offscreen|off-screen)(?:['’]s)? (?:hand|arm|body|shadow|reflection)s?|",
+            r"(?:another|second|other|beside|from|with|by|to) (?:an? |the )?(?:person|man|woman|boy|girl|maid)|beside (?:him|her)|",
+            r"couple|two people|both characters|[0-9]+(?:girls?|boys?))\b|あなた"
+        )).unwrap()
+    });
+    static PERSON: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)\b(?:man|woman|girl|boy|person|people|he|she|hands?|empty-handed|standing|sitting|",
+            r"smiling|smile|blush|waiting|studying|resting|expression|pose|hair|eyes|face|outfit|wearing|",
+            r"cap|hat|jacket|blouse|shirt|dress|skirt|pants|socks|shoes|uniform|gloves|apron)\b"
+        )).unwrap()
+    });
+    let scenery = subject == "no humans";
+    let mixed = style.is_tag_list() && multiple_subjects(raw);
+    let mut parts = Vec::new();
+    let mut genders = Vec::new();
+    let units = if style.is_tag_list() {
+        split_tags(raw)
+    } else {
+        raw.split_inclusive(['.', '!', '?']).map(str::trim).collect()
+    };
+    for part in units {
+        let key = normalize_tag(part.trim_end_matches('.'));
+        if (mixed || scenery) && clothing_tag(&key) { continue; }
+        if is_count_tag(&key) {
+            let noun = key.trim_start_matches(|c: char| c.is_ascii_digit() || c == '+');
+            if matches!(noun, "girl" | "girls" | "boy" | "boys") {
+                let gender = if noun.starts_with('g') { "1girl" } else { "1boy" };
+                if !genders.contains(&gender) { genders.push(gender); }
+            }
+            continue;
+        }
+        if scenery {
+            if !PLAYER.is_match(&key) && !PERSON.is_match(&key) && key != "no other humans" {
+                parts.push(part);
+            }
+            continue;
+        }
+        if PLAYER.is_match(&key) {
+            if let Some((_, objects)) = part.split_once("talking about ") && !PLAYER.is_match(objects) {
+                parts.push(objects);
+            }
+            continue;
+        }
+        let pose = match key.as_str() {
+            "male focus" | "female focus" | "group" | "duo" | "two shot" | "two-shot"
+            | "male" | "female" | "man" | "woman" | "boy" | "girl"
+            | "extra hands" | "disembodied hands" | "hand on head" | "hand from offscreen" => continue,
+            "standing beside" => "standing",
+            "holding hands" | "handshake" => "outstretched hand",
+            "hug" | "hugging" | "embrace" => "open arms",
+            "kissing" | "kiss" | "french kiss" | "kiss on cheek" | "kiss on neck" => "closed eyes, close-up",
+            "headpat" | "head pat" | "being petted" => "lowered head, relaxed expression",
+            "cuddling" | "lap pillow" => "relaxed expression",
+            "sex" | "missionary" | "cowgirl position" | "reverse cowgirl position" | "doggy style"
+            | "face-to-face sitting" | "handjob" | "fellatio" | "cunnilingus" | "paizuri"
+            | "breast grab" | "ass grab" | "ear licking" | "nipple lick" | "caressing" | "massage" => "face focus, close-up",
+            _ => part,
+        };
+        if !pose.is_empty() { parts.push(pose); }
+    }
+    if raw.trim().is_empty() { return String::new(); }
+    let body = parts.join(if style.is_tag_list() { ", " } else { " " });
+    if scenery {
+        return if style.is_tag_list() {
+            visual_description(&format!("no humans, {body}"), style)
+        } else {
+            format!("An unoccupied scene. {}", visual_description(&body, style)).trim_end().to_owned()
+        };
+    }
+    if style.is_tag_list() {
+        let count = if subject == "solo" && genders.len() == 1 {
+            format!("{}, solo", genders[0])
+        } else {
+            subject.to_owned()
+        };
+        ensure_appearance(&format!("{count}, {body}"), style, appearance)
+    } else {
+        ensure_appearance(&format!("A single person alone. {body}"), style, appearance)
+    }
+}
+
 /// Makes sure the main subject's appearance survives in the final prompt even when the LLM
 /// dropped some of it. Tag styles get the missing tags right after the subject-count tags;
 /// prose gets one trailing sentence.
 pub fn ensure_appearance(prompt: &str, style: PromptStyle, appearance: &str) -> String {
+    let prompt = visual_description(prompt, style);
     let wanted = split_tags(appearance);
-    if wanted.is_empty() {
+    if wanted.is_empty() || prompt.is_empty() || prompt.split(',').any(|t| normalize_tag(t) == "no humans") {
         return prompt.trim().to_owned();
     }
+    let prompt = align_features(&prompt, &wanted);
     if !style.is_tag_list() {
-        let haystack = normalize_tag(prompt);
+        let haystack = normalize_tag(&prompt);
         let missing: Vec<&str> = wanted.iter().copied().filter(|tag| !haystack.contains(&normalize_tag(tag))).collect();
         let prompt = prompt.trim();
         if missing.is_empty() {
@@ -147,7 +356,7 @@ pub fn ensure_appearance(prompt: &str, style: PromptStyle, appearance: &str) -> 
         return if prompt.is_empty() { sentence } else { format!("{prompt} {sentence}") };
     }
 
-    let mut tags = split_tags(prompt);
+    let mut tags = split_tags(&prompt);
     let present: Vec<String> = tags.iter().map(|tag| normalize_tag(tag)).collect();
     let missing: Vec<&str> = wanted.into_iter().filter(|tag| !present.contains(&normalize_tag(tag))).collect();
     if missing.is_empty() {
@@ -311,6 +520,58 @@ mod tests {
         assert!(scene_prompt_instruction(PromptStyle::Tags).contains("Danbooru tags"));
         assert!(scene_prompt_instruction(PromptStyle::Mixed).contains("one short English sentence"));
         assert!(scene_prompt_instruction(PromptStyle::Natural).contains("not a tag list"));
+    }
+
+    #[test]
+    fn solo_draft_restores_only_the_partners_outfit_from_a_shared_tea_scene() {
+        let raw = "1girl, 1boy, maid, blue maid outfit, white headdress, pink garter belt, drinking tea, red cap, red jacket, blouse, pants, indoors";
+        let outfit = "blue maid dress, white apron, white headdress, pink garter belt";
+        assert_eq!(solo_scene_prompt(raw, PromptStyle::Mixed, "1girl, solo", outfit),
+                   format!("1girl, solo, {outfit}, maid, drinking tea, indoors"));
+        assert_eq!(solo_scene_prompt("1boy, solo, red cap, red jacket", PromptStyle::Tags, "1boy, solo", ""),
+                   "1boy, solo, red cap, red jacket");
+    }
+
+    #[test]
+    fn solo_drafts_keep_the_partner_and_remove_the_camera_side() {
+        let raw = "1boy, 1girl, pov, faceless male, male hands, blue hair, headpat, smiling, kitchen, The player pats her head.";
+        let fixed = solo_scene_prompt(raw, PromptStyle::Mixed, "1girl, solo", "blonde hair");
+        assert_eq!(fixed, "1girl, solo, blonde hair, lowered head, relaxed expression, smiling, kitchen");
+        assert_eq!(solo_scene_prompt("2girls, hug, holding hands", PromptStyle::Tags, "1boy, solo", ""),
+                   "1boy, solo, open arms, outstretched hand");
+        assert_eq!(solo_scene_prompt("1boy, solo, waiting, standing, red jacket, serious expression, private room, bed", PromptStyle::Tags, "no humans", ""),
+                   "no humans, private room, bed");
+        assert_eq!(solo_scene_prompt("Your hands offer a cup. She holds it with her own hands.", PromptStyle::Natural, "solo", ""),
+                   "A single person alone. She holds it with her own hands.");
+        assert_eq!(solo_scene_prompt("1girl, looking at viewer, hands on hips", PromptStyle::Tags, "solo", ""),
+                   "1girl, solo, looking at viewer, hands on hips");
+    }
+
+    #[test]
+    fn automatic_drafts_keep_visual_actions_out_of_dialogue() {
+        let raw = r#"Anima mixed, 1girl, talking, explaining, two-shot composition, no text, speech_bubble, subtitles, "Hello, world!", short sentence: She holds a cup."#;
+        assert_eq!(ensure_appearance(raw, PromptStyle::Mixed, ""), "1girl, parted lips, She holds a cup.");
+        let office = "1girl, 1boy, talking, explaining, office interior, safehouse, warm lighting, medium shot, two-shot composition, Mayone explains the office and work to the player";
+        assert_eq!(ensure_appearance(office, PromptStyle::Mixed, ""),
+                   "1girl, 1boy, parted lips, office interior, safehouse, warm lighting, medium shot");
+        assert_eq!(ensure_appearance("1girl, talking about flowers and old books", PromptStyle::Mixed, ""),
+                   "1girl, flowers and old books");
+        assert_eq!(scene_negative("lowres, TEXT", "speech_bubble, lowres"),
+                   "lowres, TEXT, speech_bubble, subtitles, caption, watermark, signature, multiple people, extra hands, disembodied hands");
+    }
+
+    #[test]
+    fn registered_features_override_conflicts_without_recoloring_other_subjects() {
+        let look = "yakumo ran, blonde hair, short hair, yellow eyes, fox ears, fox tail";
+        let raw = "1girl, solo, blue_hair, very long hair, green eyes, cat ears, cat tail, red dress, smile";
+        let fixed = ensure_appearance(raw, PromptStyle::Mixed, look);
+        assert_eq!(fixed, format!("1girl, solo, {look}, red dress, smile"));
+        assert_eq!(ensure_appearance(&fixed, PromptStyle::Mixed, look), fixed);
+        assert_eq!(ensure_appearance("A woman with blue hair holds a cup.", PromptStyle::Natural, "blonde hair"),
+                   "A woman with blonde hair holds a cup.");
+        assert_eq!(ensure_appearance("2girls, blue hair, green eyes", PromptStyle::Tags, "red hair"),
+                   "2girls, red hair, blue hair, green eyes");
+        assert_eq!(ensure_appearance("no humans, room", PromptStyle::Tags, look), "no humans, room");
     }
 
     #[test]

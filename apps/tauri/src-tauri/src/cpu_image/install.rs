@@ -51,7 +51,7 @@ pub struct EngineFiles {
 }
 
 fn models() -> Vec<Asset> {
-    // The same files, by hash, as anima-cpu v1.4.
+    // Same four base files, by hash, as anima-cpu v1.5.1 (normal mode).
     vec![
         Asset::new("anima-q4.gguf", 1_384_407_168, "709fceeec6b4f0eb155330c83fd2539406e86c01e431407276a1f31095484782",
             "https://huggingface.co/vanes430/Anima-Turbo-V1.1-GGUF/resolve/main/anima-turbo-v1.1-Q4_K_M.gguf"),
@@ -71,9 +71,9 @@ pub fn engine_files() -> Option<EngineFiles> {
             "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1352-400a530/sd-master-400a530-bin-win-cpu-x64.zip"),
             "engine-master-1352-400a530", "sd-server.exe")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        (Asset::new("engine.zip", 36_067_938, "2b862e82ab72d71c20512e6bea404c3158c254a76f6f6e6c7985dc6c0e19f9fa",
-            "https://github.com/sepiablue-ai/stable-diffusion.cpp/releases/download/anima-lowmem-7/sd-anima-lowmem-7-bin-Linux-Ubuntu-24.04-x86_64.zip"),
-            "engine-anima-lowmem-7", "sd-server")
+        (Asset::new("engine.zip", 38_850_654, "249635ad680c4ad67fff10f1f07cfd9bd9acf2016a4304ad6549407ea12e60a6",
+            "https://github.com/sepiablue-ai/stable-diffusion.cpp/releases/download/anima-lowmem-9/sd-anima-lowmem-9-bin-Linux-Ubuntu-24.04-x86_64.zip"),
+            "engine-anima-lowmem-9", "sd-server")
     } else {
         return None;
     };

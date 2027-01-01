@@ -2,7 +2,7 @@ use std::{collections::HashSet, fs, path::{Path, PathBuf}};
 
 use emuera_console::DisplayLine;
 use emuera_core::{Config, ScriptPosition, decode_era_bytes};
-use emuera_runtime::{DefinedNameType, IdentifierDictionary, InputRequest, InputType, Process};
+use emuera_runtime::{DefinedNameType, IdentifierDictionary, InputRequest, InputResponse, InputType, Process};
 use serde::{Deserialize, Serialize};
 use emuera_data::{CsvNameTable, VariableCode};
 
@@ -57,7 +57,12 @@ pub struct PlayerContextSnapshot {
     /// The newest story lines only: menus of buttons, separators, gauges and blank lines removed.
     #[serde(default)]
     pub scene_tail: String,
-    /// The newest line that lists bracketed items (e.g. `[冠] [単] [袴]`), often worn clothing.
+    /// Local dictionary inputs only. Never add button labels to the remote LLM payload.
+    #[serde(skip)]
+    pub light_action: String,
+    #[serde(skip)]
+    pub light_tail: String,
+    /// Newest clothing list attributable to the selected target.
     #[serde(default)]
     pub outfit_hint: String,
     pub total_lines: usize,
@@ -106,6 +111,53 @@ pub(super) const SCENE_MAX_CHARS: usize = 2400;
 /// How far back (logical lines) to look for story text and an outfit line.
 pub(super) const SCENE_SCAN_LINES: usize = 400;
 
+/// Remember the last accepted choice across WAITs, without retaining the entire console.
+#[derive(Default)]
+pub(super) struct LightTurn {
+    pub(super) action: String,
+    boundary: Option<(i32, String)>,
+}
+
+impl LightTurn {
+    pub(super) fn capture(display: &[DisplayLine], generation: i64, response: &InputResponse, primitive_button: bool) -> Option<Self> {
+        let (number, string) = match response {
+            InputResponse::Int(n) | InputResponse::IntMouse { value: n, .. } => (Some(*n), None),
+            InputResponse::Str(s) | InputResponse::StrMouse { value: s, .. } => (None, Some(s.as_str())),
+            InputResponse::MouseKey { result0: 1, result5, results, .. } if primitive_button =>
+                (results.is_none().then_some(*result5), results.as_deref()),
+            InputResponse::Timeout => (None, None),
+            _ => return None,
+        };
+        let mut action = String::new();
+        // Mirror the active-button generation cutoff used by VirtualConsole.
+        for button in display.iter().rev().take(SCENE_SCAN_LINES).flat_map(|line| line.buttons.iter().rev()) {
+            if !button.is_button { continue; }
+            if button.generation < generation { break; }
+            if (button.is_integer && number == Some(button.input_int))
+                || (string.is_some() && button.input_str.as_deref() == string)
+            {
+                let (label, _) = strip_numbered_brackets(&button.to_plain_text());
+                action = label.trim().chars().take(128).collect();
+                break;
+            }
+        }
+        Some(Self { action, boundary: display.last().map(|line| (line.line_no, line.to_plain_text())) })
+    }
+
+    pub(super) fn tail(&self, display: &[DisplayLine]) -> String {
+        // CLEARLINE and full redraws can reuse line numbers. Check the content as well.
+        let start = self.boundary.as_ref().and_then(|(number, text)| {
+            display.iter().rev().take(SCENE_SCAN_LINES).position(|line|
+                line.line_no == *number && line.to_plain_text() == *text
+            ).map(|offset| display.len() - offset)
+        });
+        let lines = &display[start.unwrap_or(0)..];
+        let story = scene_text_from(&scene_lines(lines, true));
+        if start.is_some() { return story; }
+        story.lines().skip(story.lines().count().saturating_sub(8)).collect::<Vec<_>>().join("\n")
+    }
+}
+
 /// One logical console line split into all text and the part outside buttons.
 pub(super) struct SceneLine {
     pub(super) text: String,
@@ -113,8 +165,7 @@ pub(super) struct SceneLine {
     pub(super) has_button: bool,
 }
 
-/// Story text and outfit hint from the newest display lines (see `PlayerContextSnapshot`).
-pub(super) fn scene_text(display: &[DisplayLine]) -> (String, String) {
+pub(super) fn scene_lines(display: &[DisplayLine], plain_only: bool) -> Vec<SceneLine> {
     let mut lines: Vec<SceneLine> = Vec::new();
     let mut current: Option<SceneLine> = None;
     for line in display.iter().rev() {
@@ -122,7 +173,7 @@ pub(super) fn scene_text(display: &[DisplayLine]) -> (String, String) {
         for button in &line.buttons {
             let text = button.to_plain_text();
             if button.is_button { part.has_button = true; } else { part.plain.push_str(&text); }
-            part.text.push_str(&text);
+            if !plain_only || !button.is_button { part.text.push_str(&text); }
         }
         // Walking backwards: continuations come before the logical line that starts them.
         let merged = match current.take() {
@@ -139,13 +190,39 @@ pub(super) fn scene_text(display: &[DisplayLine]) -> (String, String) {
         }
     }
     lines.reverse();
-    scene_text_from(&lines)
+    lines
 }
 
-pub(super) fn scene_text_from(lines: &[SceneLine]) -> (String, String) {
+// Status panels can belong to MASTER even while TARGET is set. Do not carry an
+// owner across another panel, or infer ownership from the nearest bit of dialogue.
+pub(super) fn target_outfit(lines: &[SceneLine], target: &CharaBriefSnapshot) -> String {
+    for (i, line) in lines.iter().enumerate().rev() {
+        if line.has_button { continue; }
+        let raw = strip_html_tags(&line.text);
+        let text = raw.trim_matches(|c: char| c.is_whitespace() || is_frame(c));
+        let Some(items) = bracketed_items(text) else { continue };
+        if !items.iter().any(|item| is_clothing(item)) { continue; }
+        for above in lines[..i].iter().rev().take(8) {
+            let header = strip_html_tags(&above.text);
+            let header = header.trim_matches(|c: char| c.is_whitespace() || is_frame(c));
+            if header.is_empty() || header.contains('▅') || header.starts_with("□ 服装") { continue; }
+            let (header, _) = strip_numbered_brackets(header);
+            let header = header.trim();
+            if [&target.name, &target.callname].iter().any(|name| {
+                !name.is_empty() && (header == name.as_str() || header.starts_with(&format!("【{name}】"))
+                    || header.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with(['[', '［', ' ', '　', '：', ':'])))
+            }) {
+                return text.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            break;
+        }
+    }
+    String::new()
+}
+
+pub(super) fn scene_text_from(lines: &[SceneLine]) -> String {
     let mut picked: Vec<String> = Vec::new();
     let mut chars = 0;
-    let mut outfit = String::new();
     let mut above_table = false;
     for line in lines.iter().rev() {
         let text = strip_html_tags(&line.text);
@@ -156,10 +233,7 @@ pub(super) fn scene_text_from(lines: &[SceneLine]) -> (String, String) {
         if heads_table {
             continue;
         }
-        if !line.has_button && let Some(items) = bracketed_items(text) {
-            if outfit.is_empty() && items.iter().any(|item| is_clothing(item)) {
-                outfit = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            }
+        if !line.has_button && bracketed_items(text).is_some() {
             continue;
         }
         if picked.len() >= SCENE_MAX_LINES || chars >= SCENE_MAX_CHARS || !is_story_line(text, line) {
@@ -170,7 +244,7 @@ pub(super) fn scene_text_from(lines: &[SceneLine]) -> (String, String) {
         picked.push(text);
     }
     picked.reverse();
-    (picked.join("\n"), outfit)
+    picked.join("\n")
 }
 
 /// Drops `<img …>` and `</b>`, but keeps text in angle brackets such as `<宮殿内>`.
@@ -419,7 +493,7 @@ pub(super) fn bracketed_items(text: &str) -> Option<Vec<&str>> {
 }
 
 /// Clothing, as opposed to species, traits or items gained that games list the same way.
-fn is_clothing(item: &str) -> bool {
+pub(crate) fn is_clothing(item: &str) -> bool {
     const WORDS: [&str; 40] = [
         "服", "衣", "袴", "着物", "和装", "浴衣", "振袖", "小袖", "襦袢", "帯", "靴", "帽", "冠", "足袋", "手袋", "水着",
         "下着", "褌", "鎧", "裸", "スカート", "シャツ", "ブラウス", "ズボン", "パンツ", "ショーツ", "トランクス", "ブラジャー",
@@ -782,8 +856,11 @@ impl AppSession {
         let mut characters = Vec::new();
         let mut buttons = Vec::new();
         let (mut scene_tail, mut outfit_hint) = (String::new(), String::new());
+        let mut light_tail = String::new();
         if let Some(process) = &self.process {
-            (scene_tail, outfit_hint) = scene_text(process.console().display_lines());
+            let lines = scene_lines(process.console().display_lines(), false);
+            scene_tail = scene_text_from(&lines);
+            light_tail = self.light_turn.tail(process.console().display_lines());
             let game = process.game();
             let vars = &game.var_data;
             let image_tag_slots: Vec<usize> = game.constant.csv_name_list(CsvNameTable::Cstr).iter().enumerate()
@@ -818,6 +895,9 @@ impl AppSession {
                     role: role.into(), talents, image_tags,
                 });
             }
+            if let Some(target) = characters.iter().find(|c| c.role == "target") {
+                outfit_hint = target_outfit(&lines, target);
+            }
             let display = process.console().display_lines();
             let last_gen = process.console().last_button_generation();
             buttons = display[display.len().saturating_sub(tail_lines)..].iter()
@@ -829,6 +909,7 @@ impl AppSession {
                 }).collect();
         }
         PlayerContextSnapshot {
+            light_action: self.light_turn.action.clone(), light_tail,
             loaded: self.process.is_some(), game_dir: self.game_dir.clone(), title: self.window_title(),
             plain_tail, scene_tail, outfit_hint, total_lines: lines.len(), characters, buttons, pending_input: self.pending(), epoch: self.session_epoch,
         }

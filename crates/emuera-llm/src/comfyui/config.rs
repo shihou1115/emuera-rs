@@ -271,6 +271,11 @@ pub(super) const VALID_UNET_WEIGHT_DTYPES: &[&str] = &["default", "fp8_e4m3fn", 
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComfyUiConfig {
+    /// Build scene prompts locally, independently of the selected image engine.
+    #[serde(default)]
+    pub light_prompt: bool,
+    #[serde(default)]
+    pub light_dictionary: String,
     #[serde(default)]
     pub enabled: bool,
     /// `None`: settings saved before the CPU engine existed, which mean ComfyUI.
@@ -340,6 +345,8 @@ pub struct ComfyUiConfig {
 impl Default for ComfyUiConfig {
     fn default() -> Self {
         Self {
+            light_prompt: false,
+            light_dictionary: String::new(),
             enabled: false,
             engine: None,
             cpu: CpuImageConfig::default(),

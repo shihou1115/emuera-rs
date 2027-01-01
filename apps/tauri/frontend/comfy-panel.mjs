@@ -37,16 +37,23 @@ function canSendAutoImage(comfyui) {
   return usesCpuImage(comfyui) || canSendAutoUrl(comfyui.base_url, comfyui.remote_policy);
 }
 
+function autoImageEnabled(config) {
+  return config?.comfyui?.enabled && (config.comfyui.light_prompt || config.enabled);
+}
+
+function autoEndpointsAllowed(config) {
+  if (!canSendAutoImage(config.comfyui)) return false;
+  if (config.comfyui.light_prompt) return true;
+  const profile = config.profiles?.image_prompt ?? config.profiles?.structured_json;
+  return canSendAutoUrl(profile?.base_url ?? config.base_url, config.remote_policy);
+}
+
 export function canAutoIllustrate(state, config, { paused = false, offline = false } = {}) {
-  if (paused || offline) return false;
+  if (offline || (paused && !config?.comfyui?.light_prompt)) return false;
   if (!state?.snapshot?.loaded || !state.pending || state.busy || state.quit) return false;
   if (isUnsafeForAiAuto(state.pending, state.aiInputSensitive)) return false;
-  if (!config?.enabled || !config?.comfyui?.enabled) return false;
-  const promptProfile = config.profiles?.image_prompt ?? config.profiles?.structured_json;
-  const llmUrl = promptProfile?.base_url ?? config.base_url;
-  if (!canSendAutoUrl(llmUrl, config.remote_policy)) return false;
-  if (!canSendAutoImage(config.comfyui)) return false;
-  return true;
+  if (!autoImageEnabled(config)) return false;
+  return autoEndpointsAllowed(config);
 }
 
 export function sceneChangeSignature(plainText) {
@@ -274,6 +281,10 @@ export function createComfyPanel({
   // The Japanese summary of the last drafted prompt, attached to the image while the prompt is unchanged.
   let draftedPrompt = null;
   $("ai-image-auto-generate")?.addEventListener("click", () => runAutoGenerate());
+  $("ai-image-save-scene")?.addEventListener("click", () => guarded(async () => {
+    const path = await invoke("save_scene_log", {});
+    if (path) toast(`場面ログを保存しました: ${path}`, 4000);
+  }));
   $("ai-image-seed-random")?.addEventListener("click", () => {
     const seedIn = $("ai-image-seed");
     if (seedIn) seedIn.value = "";
@@ -309,12 +320,9 @@ export function createComfyPanel({
     if (!cachedConfig) {
       try { cachedConfig = await invoke("get_llm_config", {}); } catch { /* ignore */ }
     }
-    if (!cachedConfig?.enabled || !cachedConfig?.comfyui?.enabled) {
-      toast("自動挿絵を使うには LLM と画像生成の両方を有効にしてください");
-    } else if (!canSendAutoUrl(
-      (cachedConfig.profiles?.image_prompt ?? cachedConfig.profiles?.structured_json)?.base_url ?? cachedConfig.base_url,
-      cachedConfig.remote_policy,
-    ) || !canSendAutoImage(cachedConfig.comfyui)) {
+    if (!autoImageEnabled(cachedConfig)) {
+      toast("画像生成を有効にし、軽量モードを選ぶか LLM を有効にしてください");
+    } else if (!autoEndpointsAllowed(cachedConfig)) {
       toast("自動挿絵はローカル接続または「常に許可」設定時のみ動作します");
     }
     autoBaseline = sceneChangeSignature(getPlainLog?.() ?? "");
@@ -481,6 +489,29 @@ export function createComfyPanel({
       onChange();
     }));
     line.appendChild(forget);
+    if (chara.danbooru_tag) {
+      const refresh = doc.createElement("button");
+      refresh.type = "button";
+      refresh.textContent = "Danbooru から再取得";
+      refresh.addEventListener("click", () => guarded(async () => {
+        const tag = chara.danbooru_tag;
+        refresh.disabled = forget.disabled = true;
+        status.textContent = "外見タグを取得中…";
+        try {
+          const picked = await invoke("danbooru_pick", { name: chara.name, tag, refresh: true });
+          if (chara.danbooru_tag !== tag) return;
+          chara.danbooru_tags = picked.tags;
+          onChange();
+          status.textContent = "辞書を更新しました。手入力・保存済みのタグは変更していません。";
+        } catch (e) {
+          status.textContent = `取得に失敗しました: ${e?.message ?? e}`;
+          throw e;
+        } finally {
+          refresh.disabled = forget.disabled = false;
+        }
+      }));
+      line.appendChild(refresh);
+    }
   }
 
   function buildDanbooruPanel(panel, chara, status, onPick) {
@@ -635,6 +666,7 @@ export function createComfyPanel({
 
   function syncLoaded(loaded) {
     $("ai-image-draft").disabled = !loaded;
+    if ($("ai-image-save-scene")) $("ai-image-save-scene").disabled = !loaded;
     if ($("ai-image-auto-generate")) $("ai-image-auto-generate").disabled = !loaded;
   }
 

@@ -1,0 +1,330 @@
+action	お茶|紅茶|緑茶|煎茶|麦茶|湯呑|湯のみ|茶を淹|茶を入れ	holding cup, tea
+action	コーヒー|珈琲|カフェラテ|カプチーノ	coffee cup
+action	ケーキ|ショートケーキ	cake
+action	クッキー|ビスケット	cookie
+action	アイスクリーム|ソフトクリーム	ice cream
+action	お菓子|おやつ|スイーツ	sweets
+action	おにぎり|握り飯	rice ball
+action	お弁当|弁当箱|弁当を	bento
+action	ラーメン|うどん|蕎麦を	noodles, chopsticks
+action	サンドイッチ|サンドウィッチ	sandwich
+action	パンを食べ|パンを焼|パン作り	bread
+action	乾杯|グラスを合わせ	toasting, drinking glass
+action	ビール|麦酒	beer mug
+action	晩酌|日本酒|酒を飲|お酒|飲酒|酒盛り	sake cup
+action	ワイン|葡萄酒	wine glass
+action	ジュース|水を飲|飲み物|飲みもの	holding drinking glass
+action	料理を作|料理する|料理して|料理した|料理中|調理|自炊|食事を作|ご飯を作|食事の準備|食事を用意|料理の手伝い	cooking, kitchen
+action	包丁|野菜を切	cutting board, kitchen knife
+action	皿洗い|食器洗い|皿を洗|食器を洗	washing dishes, sink
+action	配膳|給仕|接客|お盆を|トレイを|料理を運	holding tray
+action	食事する|食事をする|食事中|一緒に食事|食べる|食べて|食べた|食べながら|頬張|ほおば|もぐもぐ	eating, food
+action	朝食|朝ご飯|朝ごはん|朝飯	breakfast
+action	昼食|昼ご飯|昼ごはん|昼飯|ランチ	lunch
+action	夕食|晩御飯|夕飯|晩ごはん|ディナー	dinner
+action	読書|本を読|本を開|書物を読|小説を読|教科書|参考書|ページをめく|頁をめく	reading, book
+action	漫画を読|マンガを読	reading manga
+action	新聞を読|新聞に目	reading newspaper
+action	勉強|学習|宿題|自習|予習|復習|試験対策	desk, open book, notebook
+action	書き物|日記を|書き込ん|メモを取|ノートに|執筆|ペンを握	writing, pen, paper
+action	手紙を|便箋|封筒を	letter, envelope
+action	仕事中|事務作業|書類を|書類仕事|デスクワーク|執務	desk, paperwork
+action	パソコン|コンピュータ|キーボードを|タイピング	computer, keyboard
+action	スマホ|スマートフォン|携帯電話|携帯を|電話をかけ|通話	holding phone
+action	テレビを|テレビ鑑賞|映画鑑賞|映画を観	watching tv
+action	ゲームをする|ゲームで遊|ゲームをして|テレビゲーム|ゲーム対戦	game controller
+action	トランプ|カードゲーム|カードを引|カードを出	playing cards
+action	将棋|チェス|ボードゲーム	board game
+action	掃除|清掃|床を掃|箒を|ほうきで	cleaning, broom
+action	片付け|片づけ|整理整頓	tidying up
+action	洗濯|洗い物を干|服を干	laundry, clothesline
+action	裁縫|縫い物|刺繍|繕い物	sewing, needle, thread
+action	編み物|マフラーを編	knitting, yarn
+action	花に水|水やり|水遣り|水をや|水をあげ	watering plants, watering can
+action	園芸|ガーデニング|庭の手入れ	gardening, flowers
+action	花束|花を渡|花を贈|花を摘	holding bouquet
+action	農作業|畑仕事|畑を耕	farming, field
+action	魚釣り|釣りを|釣り竿|釣竿|魚を釣	fishing, fishing rod
+action	買い物|買物|ショッピング|買い出し	shopping, shopping bag
+action	散歩|散策|歩いて|歩き出|歩き始|歩いた|歩く|出歩|街を歩	walking
+action	走る|駆け出|走っ|ジョギング|ランニング|全力疾走	running
+action	跳び|飛び跳|ジャンプ|跳ねる	jumping
+action	泳ぐ|泳い|水泳|海水浴|遊泳	swimming
+action	筋トレ|筋力トレーニング|鍛錬|トレーニング|運動する|特訓|訓練する	exercising
+action	柔軟体操|ストレッチ|伸びを|背伸び|腕を伸ば	stretching
+action	ヨガ|瞑想	meditating, sitting cross-legged
+action	自転車|サイクリング	riding bicycle
+action	馬に乗|乗馬	horseback riding
+action	ドライブ|車を運転	driving, steering wheel
+action	傘をさ|傘を差|相合傘|相合い傘	holding umbrella
+action	ピクニック|遠足	picnic, picnic basket
+action	花見|桜を見る	cherry blossoms, petals
+action	花火|線香花火	fireworks
+action	雪だるま|雪ダルマ|雪達磨	snowman
+action	星を見る|星を眺|天体観測|星空を	stargazing, starry sky
+action	歌唱|歌う|歌っ|唄う|口ずさ|カラオケ	singing
+action	演奏|楽器を弾	playing instrument
+action	ピアノ|鍵盤を弾	playing piano
+action	ギター|弦を弾	playing guitar
+action	音楽を聴|音楽鑑賞|音楽を聞	listening to music, headphones
+action	踊る|踊っ|ダンス|舞い踊	dancing
+action	写真を撮|記念撮影|撮影する|撮影会	holding camera
+action	絵を描|お絵描き|スケッチ|絵画制作	drawing, sketchbook
+action	ベッドに腰|ベッドに座|ベッドの上に座|ベッドの端に	sitting on bed
+action	椅子に座|椅子に腰|イスに座	sitting on chair
+action	ソファに|ソファーに	sitting on couch
+action	正座|膝を揃えて座	seiza
+action	腰かけ|腰掛け|座っ|座る|座り込|着席|座り直	sitting
+action	膝をつ|ひざまず|跪い|跪く	kneeling
+action	しゃが|屈み込|かがみ込	crouching
+action	寄りかか|もたれ|寄り掛か	leaning
+action	立ち上が|立ってい|立ち尽く|立ち止ま|起立	standing
+action	横にな|寝転|寝そべ|横たわ	lying
+action	眠っ|眠る|寝てい|眠りに|就寝|睡眠|昼寝|仮眠|居眠り|寝る|寝息|熟睡|うたた寝	sleeping, closed eyes
+action	起床|目を覚ま|目が覚め|起き上が|寝起き	waking up, bed
+action	休憩|ひと休み|一休み|のんびり|くつろ|寛い|休息	relaxing
+action	歯磨き|歯を磨|歯みがき	brushing teeth, toothbrush
+action	髪をとか|髪を梳|髪を整|ブラッシング	brushing hair, hairbrush
+action	化粧を|メイクを	applying makeup, mirror
+action	鏡を見る|鏡に向か|鏡に映	looking at mirror
+action	握手|手を握|手をつな|手を繋|手を取っ|手を取り合|手繋ぎ	holding hands
+action	抱きし|抱き締|抱きつ|抱き付|抱き合|抱き寄|ハグ|抱擁	hug, facing viewer
+action	口づけ|口付け|くちづけ|接吻|キスする|キスを|キスし|キスさ|唇を重ね	kissing
+action	ディープキス|深いキス|舌を絡め|濃厚なキス	french kiss
+action	頬にキス|ほっぺにキス	kiss on cheek
+action	首筋にキス|首に口づけ	kiss on neck
+action	耳を舐め|耳舐め|耳なめ	ear licking
+action	キスマーク|吸い痕	hickey
+action	愛撫|身体を撫で|体をなで|肌を撫で	caressing
+action	胸を揉|胸をもむ|胸をもみ|胸をもん|胸揉み|乳揉み|乳房を揉	breast grab
+action	胸を舐め|乳首を舐め|乳首舐め	nipple lick
+action	尻を撫で|お尻を触|尻を揉|尻を掴	ass grab
+action	マッサージ|身体を揉	massage
+action	脱衣|服を脱|服をぬ|服を剥|脱がせ	undressing
+action	スカートをめく|スカート捲り|スカートめくり	skirt lift
+action	シャツをまく|シャツを捲|シャツをめく	shirt lift
+action	下着を脱|パンツを脱|ショーツを脱	removing underwear
+action	ブラを外|ブラジャーを外	removing bra
+action	添い寝|一緒に寝|寄り添って眠	cuddling, lying on bed
+action	自慰|オナニー|ひとりエッチ	masturbation
+action	手淫|手コキ|手こき	handjob
+action	フェラチオ|フェラする|フェラを	fellatio
+action	クンニリングス|クンニを	cunnilingus
+action	性交|セックス|性行為|身体を重ね|体を重ね	sex
+action	正常位|対面正常位	missionary
+action	騎乗位|対面騎乗位	cowgirl position
+action	背面騎乗位	reverse cowgirl position
+action	後背位|バックで挿入	doggy style
+action	対面座位	face-to-face sitting
+action	パイズリ|乳交	paizuri
+action	じゃれ合|じゃれる|じゃれつ|戯れ合|ふざけ合	playful
+action	頭を撫|頭をなで|頭撫で|なでなで|撫でる|なでる	headpat
+action	膝枕|ひざまくら	lap pillow
+action	寄り添|側に近|そばに近|横に来|隣に来|近寄|身を寄|顔を近|そばに寄|側に寄|隣に寄	close to viewer, facing viewer
+action	差し出|手渡|手を伸ば|手を差|手をさし|受け取|手をのば	reaching towards viewer
+action	手伝いを申し出|手伝いをする|お手伝い|手伝う|手伝って|手を貸す	helping, reaching towards viewer
+action	プレゼント|贈り物|贈物|差し入れ|おみやげ|お土産|贈呈	holding gift
+action	手を振|手をふ|手を挙げ|手を上げ|挨拶|あいさつ	waving
+action	指差|指さ|指をさ|指を差|指し示	pointing
+action	拍手|手を叩|手をたた	clapping
+action	お辞儀|頭を下|頭をさげ|会釈|一礼|深々と礼	bowing
+action	祈る|祈っ|お祈り|参拝|手を合わせ	praying, own hands together
+action	腕を組|腕組み	crossed arms
+action	腰に手|手を腰	hands on hips
+action	頬杖|ほおづえ|頬づえ	head rest, hand on cheek
+action	肩をすく|肩を竦	shrugging
+action	振り向|振り返|ふり返|ふりむ	looking back
+action	見上げ|空を仰	looking up
+action	見下ろ|うつむ|俯い|俯く|目を伏せ	looking down
+action	見つめ|見詰め|見つめ合|見つめ返|目を合わせ|目が合|目を見て	looking at viewer
+action	目を逸|目をそら|視線を外|視線を逸|視線をそら	looking away
+action	覗き込|のぞき込|覗きこ|身を乗り出|顔を覗	leaning forward, looking at viewer
+action	耳打ち|囁く|囁い|ささや|小声で	whispering
+action	会話|お喋り|喋っ|喋る|おしゃべり|雑談|談笑|話す|話した|話しかけ|話をし|話を聞|話題を|話し合|説明する|説明した|相談|お話し|対話|説得|交渉|語りかけ	talking
+action	叫ぶ|叫ん|怒鳴|大声で|絶叫	shouting, open mouth
+action	剣を抜|剣を構|剣を振|刀を抜|抜刀|剣術|剣の稽古	holding sword
+action	弓を引|弓を構|弓術|弓道	holding bow, arrow
+action	銃を構|銃を抜|射撃|発砲	holding gun
+action	魔法を|魔術を|呪文を|詠唱|魔法訓練	casting spell, magic circle
+action	戦闘|戦う|戦っ|攻撃する|格闘|模擬戦|決闘|迎撃	fighting stance
+action	応急処置|手当て|包帯を|手当する	first aid, bandages
+expression	不敵に笑|にやり|ニヤリ|口角を上|薄く笑|ほくそ笑|にやにや|ニヤニヤ	smirk
+expression	微笑|ほほえ|笑顔|笑み|笑っ|笑う|にっこり|ニッコリ|にこにこ|ニコニコ|にこり|ニコリ	smile
+expression	うれし|嬉し|喜ん|喜ぶ|大喜び|楽しそう|楽しげ|楽しい|楽しん|美味し|おいしそう|ご機嫌|上機嫌|はしゃ|満足そう|明るく	happy, smile
+expression	大笑い|爆笑|吹き出|声を上げて笑|笑い出	laughing, closed eyes
+expression	穏やか|おだやか|優しく笑|優しい笑|やさしく笑|柔らかく笑|ほっとし|安堵	gentle smile
+expression	凛と|真剣|真面目|まじめ|真顔|険しい|引き締め	serious
+expression	無表情|表情を変えず|淡々と|平然と	expressionless
+expression	怒っ|怒る|怒りを|怒り出|激怒|憤慨|腹を立|苛立|いらいら|イライラ|不機嫌	angry
+expression	睨む|睨ん|にらみ|にらん|睨み	glaring
+expression	頬を膨|頬をふく|頬をぷく|むくれ|拗ね|すねた|ふくれっ面	pout
+expression	泣き|泣い|泣く|泣け|涙を流|号泣|すすり泣|泣かせ	crying, tears
+expression	涙目|目に涙|涙ぐ|うるうる|潤んだ目	teary eyes
+expression	悲し|寂し|淋し|さみし|しょんぼり|落ち込|がっかり|残念そう|切なげ	sad
+expression	照れ|赤らめ|顔を赤|頬を赤|恥ずかし|赤面|はにか|もじもじ	blush, shy
+expression	驚い|驚き|驚く|びっくり|ビックリ|目を丸|目を見開|仰天|意外そう|息を呑	surprised, wide eyes
+expression	困惑|困った|困り顔|戸惑|とまど|狼狽|混乱|きょとん	confused
+expression	首を傾|首をかし|小首を|不思議そう	head tilt
+expression	怖が|怯え|おびえ|恐怖|震え上|青ざめ	scared
+expression	心配そう|心配げ|不安そう|不安げ|気遣わしげ|眉をひそ|眉を寄	worried
+expression	緊張し|緊張気味|そわそわ|ドキドキ|どきどき|慌て|焦っ	nervous, sweatdrop
+expression	疲れた|疲れ切|ぐったり|へとへと|くたくた|息を切ら	tired
+expression	眠そう|眠たげ|眠気|眠い|ウトウト|うとうと|寝ぼけ|あくび|欠伸	sleepy, half-closed eyes
+expression	目を細|薄目で|じと目|ジト目	half-closed eyes
+expression	目を閉|瞳を閉|目を瞑|目をつぶ|目をつむ	closed eyes
+expression	ウインク|ウィンク|片目を閉	one eye closed
+expression	苦笑|ひきつった笑|苦い笑	forced smile
+expression	得意げ|自慢げ|誇らしげ|自信満々|ドヤ顔	smug
+expression	考え込|思案|考え事|悩ん|思い悩|考える	thoughtful, hand on chin
+expression	ため息|溜息|溜め息|呆れ|あきれ	sigh
+expression	退屈そう|つまらなそう|暇そう	bored
+expression	真っ青|顔面蒼白|顔色が悪	pale face
+expression	目を輝|目をきら|目をキラ|瞳を輝	sparkling eyes
+outfit	青いメイド服|青のメイド服|ブルーメイド服|青メイド服	blue maid dress, white apron
+outfit	白いヘッドドレス|白のヘッドドレス	white headdress
+outfit	桃色のガーターベルト|ピンクのガーターベルト	pink garter belt
+outfit	メイド服|メイドドレス|メイド衣装	maid dress, maid headdress
+outfit	道士服|道服|道士装束	taoist robes
+outfit	巫女服|巫女装束|巫女衣装	miko, white kimono, red hakama
+outfit	和服|着物|振袖|小袖	kimono
+outfit	[袴]|【袴】|〈袴〉|袴姿|袴下|袴風|緋袴|女袴|男袴	hakama
+outfit	浴衣|ゆかた	yukata
+outfit	チャイナ服|チャイナドレス	china dress
+outfit	民族衣装|伝統衣装	traditional clothes
+outfit	ゴシックドレス|ゴスロリ	gothic dress
+outfit	ウェディングドレス|花嫁衣装	wedding dress
+outfit	ワンピース|ワンピ服	one-piece dress
+outfit	ドレス姿|礼服ドレス|イブニングドレス|ロングドレス	long dress
+outfit	スーツ姿|背広|ビジネススーツ|パンツスーツ|スーツ上下	business suit
+outfit	白衣|研究服	lab coat
+outfit	看護服|ナース服	nurse uniform
+outfit	軍服|軍装	military uniform
+outfit	セーラー服|セーラー襟	sailor collar, sailor uniform
+outfit	学生服|学校制服|学園制服|学校の制服|制服姿	school uniform
+outfit	ブレザー	blazer
+outfit	ジャージ|運動着|体操服	tracksuit
+outfit	パジャマ|寝間着|寝巻|寝衣	pajamas
+outfit	下着姿|下着のみ|下着上下	underwear
+outfit	ランジェリー|レースの下着	lingerie
+outfit	ブラジャー|スポーツブラ	bra
+outfit	ショーツ|パンティー	panties
+outfit	ガーターベルト	garter belt
+outfit	ビキニ	bikini
+outfit	水着姿|水着	swimsuit
+outfit	全裸|一糸まとわぬ	nude
+outfit	上半身裸|トップレス	topless
+outfit	下半身裸|ボトムレス	bottomless
+outfit	部屋着|普段着|私服	casual clothes
+outfit	白ブラウス|白いブラウス|白のブラウス	white blouse
+outfit	ブラウス	blouse
+outfit	ワイシャツ|Ｙシャツ|Yシャツ|襟付きシャツ	collared shirt
+outfit	Ｔシャツ|Tシャツ|ティーシャツ	t-shirt
+outfit	タートルネック	turtleneck
+outfit	セーター|ニット服	sweater
+outfit	カーディガン|カーデガン	cardigan
+outfit	パーカー|フード付き上着	hoodie
+outfit	ベスト|チョッキ	vest
+outfit	ジャケット|上着	jacket
+outfit	コート|外套	coat
+outfit	マント|ケープ	cloak
+outfit	ローブ|法衣	robe
+outfit	エプロン|前掛け	apron
+outfit	ロングスカート|長いスカート	long skirt
+outfit	スカート	skirt
+outfit	ジーンズ|ジーパン|デニムパンツ	jeans
+outfit	ズボン|スラックス	trousers
+outfit	半ズボン|ショートパンツ|短パン	shorts
+outfit	ネクタイ|タイピン	necktie
+outfit	リボン|髪飾り	hair ribbon
+outfit	カチューシャ|ヘアバンド	hairband
+outfit	眼鏡|メガネ|めがね	glasses
+outfit	帽子|麦わら帽|ベレー帽	hat
+outfit	マフラー|襟巻き	scarf
+outfit	手袋|手ぶくろ	gloves
+outfit	ブーツ|長靴	boots
+outfit	鎧兜|甲冑|胸当て|[鎧]|【鎧】|〈鎧〉|の鎧|重鎧|軽鎧	armor
+place	喫茶店|喫茶室|喫茶ひだまり|カフェ店内|カフェテラス|カフェで|カフェに|カフェの	cafe interior
+place	事務所|オフィス|執務室|仕事場	office
+place	宮殿|王宮|玉座の間|謁見の間	palace interior
+place	台所|厨房|キッチン	kitchen
+place	居間|リビング|茶の間	living room
+place	寝室|自室|寝部屋|あなたの部屋|ベッドルーム	bedroom
+place	私室|個室|自分の部屋	private room, indoors
+place	客間|客室|応接室	guest room
+place	書斎|勉強部屋	study room, bookshelf
+place	和室|畳の部屋|座敷	japanese room, tatami
+place	浴室|風呂場|脱衣所|バスルーム	bathroom
+place	温泉|露天風呂|大浴場	hot spring
+place	玄関|エントランス|入口ホール	entrance hall
+place	廊下|通路|回廊	hallway
+place	階段|踊り場	stairs
+place	屋上|屋根の上	rooftop
+place	ベランダ|バルコニー	balcony
+place	縁側|濡れ縁	engawa
+place	中庭|庭園|庭先|裏庭|庭に|庭で|庭を	garden
+place	地下室|地下牢	basement
+place	倉庫|物置|貯蔵庫	storage room
+place	研究室|実験室|研究所	laboratory
+place	病院|診療所|医務室|保健室	infirmary
+place	図書館|図書室|書庫	library, bookshelves
+place	教室|講義室	classroom
+place	道場|稽古場	dojo
+place	ジム|訓練場|鍛錬場|体育館	gym
+place	食堂|レストラン|定食屋	restaurant
+place	酒場|居酒屋|バーの店内	tavern, bar counter
+place	宿屋|旅館|ホテル	hotel
+place	商店街|繁華街|市場|商店通り	shopping street
+place	店内に|店内で|雑貨屋|売店|商店の中	shop interior
+place	広場|噴水前	town square
+place	路地|裏通り	alley
+place	街中|街道|街角|大通り|市街地|街並み|町中|通りを	street
+place	神社|境内|鳥居|参道	shrine, torii
+place	寺院|お寺|本堂	temple
+place	教会|礼拝堂	church
+place	公園|児童公園	park
+place	森林|森の中|森に|森で|森を|樹海|林の中|魔法の森	forest
+place	竹林|竹藪	bamboo forest
+place	山道|山頂|山中|山麓	mountain
+place	草原|草地|野原|牧草地	grassland
+place	花畑|花壇|花園	flower field
+place	川辺|河原|川岸|川沿い	riverbank
+place	湖畔|湖岸|湖のほとり|湖の畔	lakeside
+place	海岸|浜辺|海辺|砂浜|ビーチ	beach
+place	洞窟|洞穴|鍾乳洞	cave
+place	駅前|駅構内|駅のホーム	train station
+place	車内|電車の中|車両内	vehicle interior
+place	船上|甲板|船の上	ship deck
+place	野外|屋外|外に出|外へ出	outdoors
+place	室内|屋内|部屋の中|部屋で|部屋に	indoors
+weather	快晴|晴天|晴れ|青空|[晴]|(晴)|【晴】|天候：晴|天気：晴|天候:晴|天気:晴	clear sky
+weather	曇り|曇天|くもり|曇った|[曇]|(曇)|【曇】|天候：曇|天気：曇|天候:曇|天気:曇	cloudy sky
+weather	大雨|豪雨|土砂降り|どしゃ降り	heavy rain
+weather	小雨|雨天|雨降り|雨が|霧雨|降雨|雨模様|[雨]|(雨)|【雨】|天候：雨|天気：雨|天候:雨|天気:雨	rain
+weather	雷雨|雷鳴|稲妻|雷が	thunderstorm, lightning
+weather	吹雪|大雪|猛吹雪|豪雪	heavy snow
+weather	小雪|雪が|降雪|雪降り|粉雪|雪景色|積雪|[雪]|(雪)|【雪】|天候：雪|天気：雪|天候:雪|天気:雪	snow
+weather	濃霧|霧が|霧深|朝霧|霧に包	fog
+wind	強風|風が吹|風の強|突風|暴風	windy
+weather	夕焼け|夕日|夕陽|茜空	sunset
+weather	月明かり|月夜|満月|月光	moonlight
+weather	星空|満天の星	starry sky
+time	夜明け|明け方|早朝|暁方|日の出|朝焼け	dawn
+time	[朝]|【朝】|(朝)|：朝|:朝|朝方|朝の|朝日|午前中|午前|朝を迎|今朝	morning
+time	昼間|昼時|昼下がり|正午|日中|真昼|[昼]|【昼】|(昼)|：昼|:昼	day
+time	午後|昼過ぎ|おやつ時	afternoon
+time	夕方|夕暮れ|夕刻|黄昏|日暮れ|薄暮|[夕]|【夕】|(夕)|：夕|:夕	evening
+time	夜間|夜中|深夜|真夜中|夜更け|夜更かし|夜の|夜に|夜は|今夜|夜空|夜遅|夜半|未明|[夜]|【夜】|(夜)|：夜|:夜	night
+command	料理|料理をする	cooking, kitchen
+command	釣り	fishing, fishing rod
+command	食事	eating, food
+command	運動|訓練	exercising
+command	仕事	desk, paperwork
+command	撮影	holding camera
+command	手紙	letter, envelope
+command	休む	relaxing
+command	手伝い	helping, reaching towards viewer
+command	入浴	bathroom, steam
+command	キス	kissing
+command	フェラ	fellatio
+command	クンニ	cunnilingus
+command	胸を触る|胸を触る（服の上から）	breast grab

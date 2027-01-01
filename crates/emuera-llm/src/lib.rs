@@ -29,7 +29,7 @@ pub use cpu_image::{
 };
 pub use comfy_prompt::{
     APPEARANCE_DRAFT_INSTRUCTION, AppearanceBook, PromptStyle, active_model_name, clean_appearance_tags,
-    detect_prompt_style, ensure_appearance, resolve_prompt_style, scene_prompt_instruction,
+    detect_prompt_style, ensure_appearance, resolve_prompt_style, scene_prompt_instruction, scene_negative, solo_scene_prompt, multiple_subjects,
 };
 mod embeddings;
 mod policy;
