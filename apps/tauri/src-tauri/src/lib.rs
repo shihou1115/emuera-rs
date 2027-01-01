@@ -582,6 +582,7 @@ pub fn run() {
             suggest_comfyui_preset,
             generate_scene_prompt,
             get_scene_characters,
+            save_scene_log,
             save_character_appearance,
             danbooru_search,
             danbooru_translate_names,

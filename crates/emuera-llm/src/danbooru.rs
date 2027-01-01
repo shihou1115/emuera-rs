@@ -195,7 +195,7 @@ impl DanbooruClient {
 }
 
 /// Picks the tags that describe a fixed look (hair, eyes, species features, outfit, accessories)
-/// from co-occurring general tags, dropping composition, expression, state and explicit tags.
+/// from co-occurring general tags, dropping composition, expression and transient actions.
 pub fn select_appearance_tags<'a>(related: impl IntoIterator<Item = (&'a str, f64)>) -> Vec<(String, f64)> {
     let mut candidates: Vec<(String, f64)> = related
         .into_iter()
@@ -229,7 +229,7 @@ const COLOR_WORDS: &[&str] = &[
 
 /// Groups where a character normally has a single value: hair colour, eye colour, hair length,
 /// the animal of the ears, the animal of the tail.
-fn exclusive_group(tag: &str) -> Option<&'static str> {
+pub(crate) fn exclusive_group(tag: &str) -> Option<&'static str> {
     let first = tag.split(['_', '-']).next().unwrap_or_default();
     if matches!(tag, "short_hair" | "medium_hair" | "long_hair") {
         return Some("hair_length");
@@ -257,6 +257,7 @@ const APPEARANCE_SUFFIXES: &[&str] = &[
     "_hairclip", "_ornament", "_uniform", "_cape", "_capelet", "_cloak", "_scarf", "_apron", "_vest",
     "_shorts", "_pants", "_leotard", "_bodysuit", "_armor", "_mask", "_veil", "_collar", "_belt", "_sash",
     "_obi", "_glasses", "_eyewear", "_hood", "_tabard", "_neckerchief", "_hairpin", "_headdress", "_bodystocking",
+    "_underwear", "_lingerie", "_bra", "_panties", "_bikini", "_swimsuit", "_nipples", "_areolae",
 ];
 
 const APPEARANCE_EXACT: &[&str] = &[
@@ -270,6 +271,9 @@ const APPEARANCE_EXACT: &[&str] = &[
     "hair_over_one_eye", "hair_intakes", "crossed_bangs", "blunt_bangs", "swept_bangs", "parted_bangs",
     "bob_cut", "hairband", "headband", "choker", "necktie", "bowtie", "ribbon", "bow", "cape", "scarf",
     "apron", "kimono", "hakama", "obi", "sash", "wings", "horns", "halo", "tail", "animal_ears",
+    "bra", "panties", "underwear", "lingerie", "bikini", "swimsuit", "garter_belt", "thong", "see-through",
+    "bare_shoulders", "cleavage", "breasts", "nipples", "areolae", "covered_nipples", "nude", "naked",
+    "topless", "bottomless", "penis", "pussy", "pubic_hair",
 ];
 
 /// States, expressions and composition that a suffix rule would otherwise let through.
@@ -281,14 +285,13 @@ const NOT_APPEARANCE: &[&str] = &[
     "hair_censor", "tail_wagging", "tail_raised", "shirt_lift", "skirt_lift", "dress_lift", "kimono_lift",
     "open_shirt", "open_jacket", "open_coat", "open_kimono", "torn_dress", "torn_skirt", "torn_shirt",
     "torn_thighhighs", "torn_pantyhose", "wet_shirt", "wet_dress", "untied_bikini", "shirt_pull",
-    "dress_pull", "kimono_pull", "skirt_pull", "pantyhose_pull", "covered_nipples", "bare_shoulders",
+    "dress_pull", "kimono_pull", "skirt_pull", "pantyhose_pull",
 ];
 
-/// Prefixes for states (`no_headwear`, `torn_…`) and explicit content.
+/// Temporary changes and actions that would otherwise match a garment suffix.
 const NOT_APPEARANCE_PREFIXES: &[&str] = &[
-    "no_", "torn_", "wet_", "open_", "untied_", "bare_", "removing_", "holding_", "adjusting_", "lifted_",
-    "pulled_", "unbuttoned_", "see-through", "nipple", "pussy", "penis", "cum", "sex", "nude", "naked",
-    "topless", "bottomless", "panties", "underwear", "lingerie", "areola",
+    "no_", "torn_", "wet_", "open_", "untied_", "removing_", "holding_", "adjusting_", "lifted_",
+    "pulled_", "unbuttoned_",
 ];
 
 fn is_appearance_tag(tag: &str) -> bool {
@@ -712,9 +715,19 @@ mod tests {
         ];
         let tags: Vec<_> = select_appearance_tags(related).into_iter().map(|(t, _)| t).collect();
         assert_eq!(tags, [
-            "animal_ears", "fox_ears", "pink_hair", "long_hair", "fox_tail", "yellow_eyes", "blue_kimono", "detached_sleeves",
-            "multiple_tails",
+            "animal_ears", "fox_ears", "pink_hair", "breasts", "long_hair", "fox_tail", "yellow_eyes", "bare_shoulders",
+            "blue_kimono", "detached_sleeves", "nipples", "multiple_tails",
         ]);
+    }
+
+    #[test]
+    fn appearance_accepts_adult_clothing_without_making_actions_permanent() {
+        let tags = select_appearance_tags([
+            ("see-through_dress", 0.8), ("lingerie", 0.7), ("black_panties", 0.6), ("topless", 0.5),
+            ("holding_bra", 0.9), ("wet_shirt", 0.8), ("red_bikini", 0.1),
+        ]);
+        assert_eq!(tags.iter().map(|(tag, _)| tag.as_str()).collect::<Vec<_>>(),
+            ["see-through_dress", "lingerie", "black_panties", "topless"]);
     }
 
     #[test]

@@ -1,0 +1,287 @@
+<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>場面採集帳 ｜ 挿絵のためのログ抽出</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#203538;background:#f4f5f0;font:14px/1.55 "Yu Gothic UI",sans-serif}header,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{padding:13px 20px;background:#173d40;color:white}h1{font:700 21px serif;letter-spacing:.1em;margin:0}h2{font-size:17px;margin:0 0 9px}small,.muted{color:#526971;font-size:12px}header small{color:#c6ddda}header .grow,.grow{flex:1}button,select,input,textarea{font:inherit;color:inherit;background:white;border:1px solid #c6d2cd;border-radius:7px;padding:7px 10px;min-width:0}button{cursor:pointer;color:#234c4b;font-weight:600}button:hover{background:#e0f3ee;border-color:#43837c}button:disabled{opacity:.45;cursor:default}button.primary{background:#11695d;color:white;border-color:#11695d}header button.primary{color:#153e3d;background:#fad58e}textarea,input:not([type=file]),select{width:100%}textarea{display:block;resize:vertical}label{display:block;margin:10px 0 4px;font-weight:600}main{display:grid;grid-template-columns:218px minmax(340px,1fr) minmax(346px,32%);gap:12px;padding:12px;height:calc(100dvh - 68px)}section,nav,aside,dialog{background:white;border:1px solid #dce3de;border-radius:12px;padding:15px;overflow:auto}nav,section{display:flex;flex-direction:column;gap:9px}nav{padding:12px}#list{overflow:auto;min-height:100px}#list button{display:block;text-align:left;border:1px solid transparent;border-bottom-color:#e3e9e5;border-radius:0;padding:10px;width:100%;overflow-wrap:anywhere}#list .active{background:#e4f4f0;border-left:4px solid #117567;border-radius:5px}#list small{display:block}#list b{float:right;font-size:12px;color:#087361}#raw{font:15px/1.75 "Yu Gothic UI",sans-serif;flex:1;min-height:210px;white-space:pre-wrap;overflow-wrap:anywhere;resize:none;background:#fbfcf9;padding:14px;color:#1e3039}#raw::selection{background:#ffe09a;color:black}#sources button{font-size:13px}#pick{padding:9px 12px;background:#fff5dc;color:#704e18;border-radius:7px;max-height:76px;overflow:auto;overflow-wrap:anywhere}#cats{display:flex;gap:5px;flex-wrap:wrap}#cats button{font-size:13px;padding:6px 10px}#cats button:nth-child(-n+3){background:#dbf2ed;color:#0e594f}#cats button:last-child{color:#a1412e}#group{width:70px}article{border:1px solid #dae4dd;border-radius:8px;padding:10px;margin:9px 0;background:#f9fbf8}article button{padding:3px 7px;font-size:12px}article input{padding:6px;margin-top:5px}.quote{overflow-wrap:anywhere;white-space:pre-wrap;max-height:80px;overflow:auto;margin-top:5px;color:#49605e}.warn{color:#a84629}dialog{margin:auto;width:min(620px,94vw);max-height:92vh}dialog::backdrop{background:#102c3080}summary{cursor:pointer}#status{width:auto}.label{font-size:12px;letter-spacing:.07em;color:#4c716e;font-weight:bold}progress{width:100%;accent-color:#127268}#notice{color:#ffe6ac}#help{font-size:13px}#help p{margin:5px 0}button:focus-visible,textarea:focus,input:focus{outline:2px solid #45998e}
+@media(max-width:980px){main{grid-template-columns:180px minmax(320px,1fr);height:auto}nav,section{height:78vh}aside{grid-column:1/-1}}@media(max-width:620px){main{display:block}nav{height:265px}section{height:auto}#raw{min-height:350px}header .grow{flex-basis:100%}}
+[hidden]{display:none!important}#steps{display:flex;gap:5px;flex-wrap:wrap}#steps button{flex:1;padding:7px 4px;white-space:nowrap;font-size:13px}#steps button.active{background:#175e57;color:white}#steps button.chosen:before{content:"★ ";color:#e0ae32}#summary{font-size:12px;color:#4c716e}#decision{width:auto}#structure{font-weight:bold;background:#ecf6f3}#skipbox{padding:10px;background:#fff5dc;border-radius:8px}#list b{font-size:11px}#title{margin:0}aside label{margin-top:6px}.roles input{width:30%;flex:1}.roles{margin:6px 0}#detail{margin-top:10px}#items article .row select:first-child{width:100%!important}#items .quote{display:block;width:100%;text-align:left}
+.roles label{flex:1;min-width:0;margin:0;color:#49605e;font-size:12px}.roles label input{width:100%;font-size:14px;font-weight:400;color:#203538}#summary{max-height:75px;overflow:auto;overflow-wrap:anywhere}
+</style>
+<header><h1>場面採集帳</h1><small class="grow" id="notice"></small><button id="helpBtn">使い方</button><button id="paste">＋ 貼り付け</button><button id="load">読み込む</button><input type="file" hidden multiple accept=".json,.txt,.log" id="files"><button class="primary" id="save">全件を JSON 保存</button></header>
+<main><nav><div class="row"><strong class="grow">場面一覧</strong><small id="count"></small></div><progress id="meter"></progress><select id="filter" aria-label="作品"></select><select id="stage" aria-label="進捗"><option value="">すべての状態</option><option>未着手</option><option>作業中</option><option>完了</option><option>保留</option></select><select id="typeFilter" aria-label="場面構造"><option value="">すべての型</option><option value="A">A 行動 → 反応</option><option value="B">B 共同動作あり</option><option value="other">例外</option><option value="skip">抽出不要</option><option value="unset">未分類</option></select><input id="find" placeholder="場面・ログ・型を検索"><div id="list"></div></nav>
+<section><div class="row"><span class="label grow" id="variant"></span><button id="prev">← 前</button><button id="next">次 →</button></div>
+<h2 id="title"></h2><div id="steps"></div><div id="summary"></div><div id="sources" class="row"></div>
+<textarea id="raw" readonly aria-label="選択する原文" spellcheck="false"></textarea>
+<div id="pick">原文をドラッグで選択 → 下の分類をクリック</div>
+<div id="tools" class="row"><b>行為</b><select id="group" aria-label="行為番号"></select><small class="grow">同じ行為には同じ番号を使います</small><button id="infer">＋ 推定を入力</button></div>
+<div id="cats"></div></section>
+<aside><div class="row"><h2 class="grow">抽出メモ</h2><select id="status" aria-label="場面の進捗"><option>未着手</option><option>作業中</option><option>完了</option><option>保留</option></select></div>
+<select id="structure" aria-label="場面構造"><option value="unset">型を選択（未分類）</option><option value="A">A　行動 → 反応</option><option value="B">B　働きかけ → 共同動作 → 結果</option><option value="other">例外　自由に候補を追加</option><option value="skip">抽出不要　挿絵を作らない</option></select>
+<label for="pattern">共通パターン名</label><input id="pattern" list="patterns" placeholder="例：相手に物を渡す"><datalist id="patterns"></datalist>
+<div id="skipbox" hidden><label>抽出しない理由<select id="skipType"><option>メニュー・選択待ち</option><option>数値・状態表示</option><option>移動・画面切替</option><option>行動未成立</option><option>描写不足</option><option>その他</option></select></label><label>見分ける条件<textarea id="skipRule" rows="4" placeholder="例：選択肢が並ぶだけで実行結果がない"></textarea></label><small>候補とメモは保持します。採用対象はゼロになります。</small></div>
+<div id="detail"><div class="row"><b class="grow" id="phase"></b><select id="decision" aria-label="候補の採否"><option>未判定</option><option>採用</option><option>見送り</option></select></div>
+<div class="row roles"><label>主体<input id="actor"></label><label>動作・反応<input id="action"></label><label>受け手<input id="receiver"></label></div>
+<label for="partner">共同者・相手の動作</label><input id="partner" placeholder="例：あなたがお茶を手渡す"><label for="moment">描きたい瞬間・構図</label><textarea rows="2" id="moment" placeholder="誰が誰に何をするか、誰を画面に出すか"></textarea>
+<label for="reason">判断の理由・抽出ルール</label><textarea rows="2" id="reason" placeholder="コマンドより結果の文を優先、など"></textarea>
+<label for="ideal">理想のプロンプト（編集可）</label><textarea rows="5" id="ideal" placeholder="日本語の説明、英語タグなど"></textarea>
+<details id="baseline" hidden><summary>DeepSeek の初稿を比較</summary><div style="white-space:pre-wrap;overflow-wrap:anywhere" id="initial"></div></details>
+<hr style="border:0;border-top:1px solid #dde5de;margin:16px 0"><div class="row"><b id="total"></b><small>引用を押すと原文へ移動</small></div><div id="items"></div></div></aside></main>
+<dialog id="help"><h2>原文から正解例を作る</h2>
+<p>最初に右上で型を選びます。A は行動と反応、B は働きかけ・共同動作・結果です。中央上の候補を切り替えて、各候補に主体・動作・受け手、引用、構図、採否を記録します。反応では主体が入れ替わる場合があります。複数採用も可能です。</p>
+<p>「例外」は自由な数の候補に対応します。「抽出不要」はログ全体を除外し、共通パターン名と判定条件を残します。型変更で隠れた候補は元の型に戻すと復元されます。旧版のメモは最初の候補に残り、引用の移動先は各カードで変更できます。</p>
+<p>DeepSeek の下書きは未確認です。右欄を直接修正し、引用と照合してから採否と完了を指定します。以前の編集がある場合はそちらを優先します。初稿との比較はプロンプト欄の下から開けます。</p>
+<p>① 左で場面を選び、中央のログから必要な語句や文章を選択し、分類を押します。「コマンド」「人物情報」も同様に選べます。ログにはメニューや数値も残しています。</p>
+<p>② 例「あなたは藍にお茶を差し出した」なら「あなた」→ 主体、「藍」→ 受け手、「お茶」→ 道具・対象物、「差し出した」→ 動作。別の人物が反応したら行為番号を変えて記録します。原文にない情報は「推定を入力」、拾うべきでない箇所は「除外」にします。</p>
+<p>③ 右で表現を整え、どの瞬間を描くか、選んだ理由を書きます。共通の型には同じパターン名を付け、終わったら「完了」にします。省略・保留も可能です。</p>
+<p>④ ゲームの挿絵タブで「場面ログを保存」し、JSON を「読み込む」で追加します。テキストファイルや貼り付けにも対応。再読込時に同じ原文・作品・コマンドの未編集データは重複させません。</p>
+<p>⑤ 作業はこのブラウザー内に保存されます。ブラウザーの設定やファイルの移動で消えることがあるため、終了前に「全件を JSON 保存」してください。保存した JSON は再読込できます。別の注釈がある場合は別の場面として残します。</p>
+<p>原文・人物情報を含みます。外部通信はありません。共有前に内容を確認してください。</p><button class="primary" onclick="this.parentElement.close()">閉じる</button></dialog>
+<dialog id="entry"><h2>場面を追加</h2><label>作品名<input id="game"></label><label>場面名<input id="name"></label><label>選択コマンド<input id="cmd"></label><label>原文<textarea rows="10" id="text"></textarea></label><div class="row"><button onclick="this.closest('dialog').close()">キャンセル</button><button class="primary" id="add">追加する</button></div></dialog>
+<script type="application/json" id="seed">[]</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), raw=$('raw'), fields=['actor','action','receiver','partner','moment','reason','ideal'], key='emuera.scene-review.v2';
+const kinds=['主体','動作','受け手','道具・対象物','表情','姿勢','服装','外見','場所','時間・天候','構図・視点','結果','その他','除外'];
+const sources={log:'ログ原文',command:'コマンド',characters:'人物情報'};
+const shapes={unset:['start'],A:['start','response'],B:['start','joint','response'],skip:[],other:['start']};
+let active='start';
+const phases=s=>s.structure==='other'?s.order:shapes[s.structure];
+function label(s,id){
+ if(s.structure==='other')return '候補 '+(s.order.indexOf(id)+1);
+ return ({start:s.structure==='B'?'① 働きかけ':s.structure==='A'?'① 行動':'候補 1',joint:'② 共同動作',response:s.structure==='B'?'③ 結果・反応':'② 反応'})[id];
+}
+function candidate(c={}){
+ const obj={decision:['採用','見送り'].includes(c.decision)?c.decision:'未判定'};
+ for(const f of fields)obj[f]=str(c[f]);
+ return obj;
+}
+function slot(){return cur.candidates[active]}
+let scenes=[],cur,src='log',pending=null,dirty=false;
+const str=v=>typeof v==='string'?v:'';
+const originals=new WeakMap();
+function source(s,k){
+ if(k==='characters')return s.characters.map(c=>[c.name,c.callname,c.role,(c.talents||[]).join('、'),c.image_tags||c.appearance].filter(Boolean).join(' ｜ ')).join('\n');
+ return s[k]||'';
+}
+function clean(o){
+ if(!str(o?.log).trim())throw Error('ログが空です');
+ const s={variant:str(o.variant)||'未分類',title:str(o.title)||str(o.command)||'無題',command:str(o.command),log:o.log,
+ characters:Array.isArray(o.characters)?o.characters:[],origin:str(o.origin),status:['未着手','作業中','完了','保留'].includes(o.status)?o.status:'未着手',annotations:[]};
+ for(const k of ['log','command'])s[k]=s[k].replace(/\r\n?/g,'\n');
+ s.modelDraft=str(o.modelDraft);
+ s.structure=Object.hasOwn(shapes,o.structure)?o.structure:'unset';
+ s.pattern=str(o.pattern);s.skipType=str(o.skipType)||'メニュー・選択待ち';s.skipRule=str(o.skipRule);
+ s.order=['start'];s.candidates={start:candidate(o.candidates?.start||o)};
+ for(const [id,c] of Object.entries(o.candidates||{})){
+  if(!/^(start|joint|response|extra[0-9]+)$/.test(id))throw Error('候補IDが不正です');
+  s.candidates[id]=candidate(c);
+ }
+ if(Array.isArray(o.order)&&o.order[0]==='start'&&o.order.every(id=>Object.hasOwn(s.candidates,id)))s.order=[...new Set(o.order)];
+ for(const id of phases(s))s.candidates[id]??=candidate();
+ for(const a of o.annotations||[]){
+  if(!kinds.includes(a.kind)||!Number.isInteger(a.group)||a.group<1||a.group>30)throw Error('分類または行為番号が不正です');
+  if(a.source!=='inferred' && (!Object.hasOwn(sources,a.source)||!Number.isInteger(a.start)||!Number.isInteger(a.end)||a.start<0||a.end<=a.start||a.end>source(s,a.source).length||source(s,a.source).slice(a.start,a.end)!==a.quote))throw Error('引用と原文が一致しません');
+  s.annotations.push({candidate:Object.hasOwn(s.candidates,a.candidate)?a.candidate:"start",source:a.source,start:a.start,end:a.end,quote:str(a.quote),group:a.group,kind:a.kind,value:str(a.value),note:str(a.note)});
+ }
+ return s;
+}
+function merge(input,seed=false){
+ const rows=(Array.isArray(input)?input:input.scenes||[input]).map(clean);
+ let added=0,first;
+ for(const s of rows){
+  const same=scenes.filter(x=>x.variant===s.variant&&x.log===s.log&&x.command===s.command&&source(x,'characters')===source(s,'characters'));
+  const blank=x=>x.structure==='unset'&&!x.pattern&&!x.annotations.length&&x.status==='未着手'&&Object.values(x.candidates).every(c=>fields.every(k=>!c[k])&&c.decision==='未判定');
+  if(seed&&s.modelDraft){
+   for(const x of same){
+    originals.set(x,s);
+    if(!x.modelDraft && x.status==='未着手' && x.structure===s.structure && x.structure!=='unset'){
+     for(const id of phases(x)){
+      const c=x.candidates[id], draft=s.candidates[id];
+      if(draft)for(const f of fields)if(!c[f])c[f]=draft[f];
+     }
+     x.modelDraft=s.modelDraft;
+    }
+   }
+  }
+  if(seed&&same.some(x=>!blank(x)))continue;
+  if(same.some(x=>JSON.stringify(clean(x))===JSON.stringify(s))||(same.length&&blank(s)))continue;
+  const empty=same.find(blank);
+  if(empty)Object.assign(empty,s);else scenes.push(s);
+  if(s.modelDraft)originals.set(empty||s,clean(s));
+  first??=empty||s;added++;
+ }
+ return {added,first};
+}
+function pack(){return {schema:'emuera.scene-review/2',offsets:'UTF-16, LF, [start,end)',scenes:scenes.map(s=>({...s,sequence:phases(s),selected:phases(s).filter(id=>s.candidates[id].decision==='採用')}))}}
+function persist(){
+ dirty=true;
+ try{localStorage.setItem(key,JSON.stringify(pack()));$('notice').textContent='ブラウザー内に保存済み ｜ 終了前に JSON 保存';dirty=false}
+ catch{$('notice').textContent='自動保存できません。JSON を保存してください'}
+}
+addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=true}});
+function el(tag,t,cls){const e=document.createElement(tag);if(t!=null)e.textContent=t;if(cls)e.className=cls;return e}
+function btn(t,fn,cls){const b=el('button',t,cls);b.onclick=fn;return b}
+function options(node,vals){node.replaceChildren(...vals.map(v=>new Option(v,v)))}
+function visible(){return scenes.filter(s=>(!$('filter').value||s.variant===$('filter').value)&&(!$('stage').value||s.status===$('stage').value)&&(!$('typeFilter').value||s.structure===$('typeFilter').value)&&[s.title,s.log,s.command,s.pattern,s.skipRule,...Object.values(s.candidates).flatMap(c=>Object.values(c))].some(v=>v.includes($('find').value)))}
+function sidebar(){
+ const all=visible(),done=scenes.filter(s=>s.status==='完了').length;
+ $('meter').max=scenes.length||1;$('meter').value=done;$('count').textContent=done+' / '+scenes.length+' 完了';
+ $('list').replaceChildren(...all.map(s=>{
+  const b=btn('',()=>openScene(s),cur===s?'active':'');
+  b.append(el('b',s.status),el('small',s.variant+({unset:'',skip:' · 不要',other:' · 例外',A:' · A',B:' · B'})[s.structure]),document.createTextNode(s.title));return b;
+ }));
+ if(!all.length)$('list').append(el('small','該当する場面はありません'));
+ const i=all.indexOf(cur);$('prev').disabled=i<=0;$('next').disabled=!all.length||i===all.length-1;
+ $('patterns').replaceChildren(...[...new Set(scenes.map(s=>s.pattern).filter(Boolean))].map(v=>new Option(v,v)));
+}
+function change(){
+ if(cur.status==='未着手')cur.status='作業中';
+ $('status').value=cur.status;persist();sidebar();
+}
+function choose(k){
+ src=k;pending=null;raw.value=source(cur,k);raw.scrollTop=0;raw.setSelectionRange(0,0);
+ $('sources').replaceChildren(...Object.entries(sources).filter(([j])=>source(cur,j)).map(([j,t])=>btn(t,()=>choose(j),j===k?'primary':'')));
+ if(k==='log'){
+  $('sources').append(el('span','','grow'),btn('先頭',()=>raw.scrollTop=0),btn('末尾',()=>raw.scrollTop=raw.scrollHeight));
+  if(!cur.origin)raw.scrollTop=raw.scrollHeight;
+ }
+ $('pick').textContent='原文をドラッグで選択 → 下の分類をクリック';
+}
+function capture(){
+ const start=raw.selectionStart,end=raw.selectionEnd;
+ if(end>start&&raw.value.slice(start,end).trim()){
+  pending={source:src,start,end,quote:raw.value.slice(start,end)};
+  $('pick').textContent=pending.quote;
+ }else{pending=null;$('pick').textContent='原文をドラッグで選択 → 下の分類をクリック'}
+}
+for(const ev of ['mouseup','keyup','touchend'])raw.addEventListener(ev,capture);
+raw.addEventListener('select',()=>{if(raw.selectionStart!==raw.selectionEnd)capture()});
+function openScene(s){
+ cur=s;sidebar();$('list').querySelector('.active')?.scrollIntoView({block:'nearest'});
+ if(!s)return;
+ $('variant').textContent=s.variant+'　/　'+(s.modelDraft?'DeepSeek 下書き ｜ ':'')+(s.origin||'追加ログ');$('title').textContent=s.title;
+ choose('log');for(const k of ['pattern','status','structure','skipType','skipRule'])$(k).value=s[k];
+ showPhase(phases(s)[0]||'start');document.querySelector('aside').scrollTop=0;
+}
+function reset(s){
+ $('find').value=$('stage').value=$('typeFilter').value='';
+ options($('filter'),[...new Set(scenes.map(s=>s.variant))]);$('filter').prepend(new Option('すべての作品',''));$('filter').value='';
+ for(const id of ['raw','group','infer','status','structure','pattern',...fields])$(id).disabled=!s;
+ openScene(s);
+}
+function steps(){
+ const list=phases(cur);
+ $('steps').replaceChildren(...list.map(id=>{
+  const n=cur.annotations.filter(a=>a.candidate===id).length;
+  const d=cur.candidates[id].decision;
+  return btn(label(cur,id)+' · '+n+(d==='見送り'?' −':''),()=>showPhase(id),(id===active?'active ':'')+(d==='採用'?'chosen':''));
+ }));
+ if(cur.structure==='other')$('steps').append(btn('＋ 候補',()=>{
+  const id='extra'+cur.order.length;cur.order.push(id);cur.candidates[id]=candidate();showPhase(id);change();
+ }));
+ $('summary').textContent=list.length?list.map(id=>{const c=cur.candidates[id];return [c.actor,c.action,c.receiver,c.partner].filter(Boolean).join(' / ')||'未記入'}).join('　→　'):'抽出不要 ｜ '+cur.skipType;
+}
+function showPhase(id){
+ active=id;steps();
+ const draft=originals.get(cur)?.candidates[id];
+ $('baseline').hidden=!draft?.ideal;$('baseline').open=false;
+ $('initial').textContent=draft?[draft.moment,draft.ideal].join('\n'):'';
+ const skip=cur.structure==='skip';
+ for(const k of ['tools','cats','detail','pick'])$(k).hidden=skip;
+ $('skipbox').hidden=!skip;
+ if(skip)return;
+ $('group').value=1;$('phase').textContent=label(cur,id);
+ for(const k of [...fields,'decision'])$(k).value=slot()[k];
+ items();document.querySelector('aside').scrollTop=0;
+}
+$('structure').onchange=()=>{
+ const before=phases(cur);
+ cur.structure=$('structure').value;
+ if(cur.structure==='other')cur.order=[...new Set([...before,...cur.order,...Object.keys(cur.candidates)])];
+ const ids=phases(cur);for(const id of ids)cur.candidates[id]??=candidate();
+ showPhase(ids.includes(active)?active:ids[0]||'start');change();
+};
+for(const f of ['pattern','skipType','skipRule'])$(f).oninput=()=>{cur[f]=$(f).value;steps();change()};
+function add(kind){
+ if(!cur)return;
+ if(!pending){alert('原文を選択するか「推定を入力」を押してください。');return}
+ const group=Number($('group').value);
+ const a={...pending,candidate:active,group,kind,value:pending.value??pending.quote,note:''};
+ if(cur.annotations.some(x=>x.candidate===active&&x.kind===kind&&x.group===group&&x.source===a.source&&x.start===a.start&&x.end===a.end&&x.value===a.value))return;
+ cur.annotations.push(a);change();items();$('items').lastElementChild.scrollIntoView({block:'nearest'});
+ $('pick').textContent='追加しました　'+kind+' ｜ '+a.value;
+ pending=null;raw.setSelectionRange(0,0);
+}
+function items(){
+ steps();const rows=cur.annotations.filter(a=>a.candidate===active);
+ $('total').textContent='拾った情報　'+rows.length+' 件';
+ $('items').replaceChildren(...rows.map(a=>{
+  const box=el('article'),top=el('div',null,'row');
+  const g=el('select'),k=el('select');options(g,Array.from({length:30},(_,i)=>i+1));options(k,kinds);
+  g.style.width='66px';k.style.width='auto';k.className='grow';g.value=a.group;k.value=a.kind;
+  g.onchange=()=>{a.group=Number(g.value);change()};k.onchange=()=>{a.kind=k.value;change()};
+  const dest=el('select');dest.title='引用を別候補へ移動';
+  for(const id of phases(cur))dest.append(new Option(label(cur,id),id));dest.value=active;dest.hidden=phases(cur).length===1;
+  dest.onchange=()=>{a.candidate=dest.value;items();change()};
+  top.append(dest,g,k,btn('削除',()=>{if(confirm('この項目を削除しますか？')){cur.annotations.splice(cur.annotations.indexOf(a),1);change();items()}},'warn'));box.append(top);
+  if(a.source==='inferred')box.append(el('small','推定・補足'));
+  else{
+   const line=source(cur,a.source).slice(0,a.start).split('\n').length;
+   const jump=btn(sources[a.source]+' '+line+'行目 ↗ '+a.quote,()=>{
+    choose(a.source);raw.focus();raw.setSelectionRange(a.start,a.end);
+    const before=raw.value.slice(0,a.start);
+    const mirror=raw.cloneNode();mirror.style.cssText='position:fixed;visibility:hidden;min-height:0;height:1px;width:'+raw.offsetWidth+'px';mirror.removeAttribute('id');
+    const css=getComputedStyle(raw);for(const prop of ['font','lineHeight','padding','whiteSpace','overflowWrap'])mirror.style[prop]=css[prop];
+    mirror.value=before;document.body.append(mirror);raw.scrollTop=Math.max(0,mirror.scrollHeight-raw.clientHeight/2);mirror.remove();capture();
+   },'quote');box.append(jump);
+  }
+  for(const [f,p] of [['value','採用する表現・タグ'],['note','理由・条件・言い換えのメモ']]){
+   const input=el('input');input.placeholder=p;input.title=p;input.value=a[f];input.oninput=()=>{a[f]=input.value;change()};box.append(input);
+  }
+  return box;
+ }));
+}
+options($('group'),Array.from({length:30},(_,i)=>i+1));
+for(const k of kinds)$('cats').append(btn(k,()=>add(k)));
+$('infer').onclick=()=>{const value=prompt('原文から推定・補足する内容を入力し、続けて分類を押します。');if(value?.trim()){raw.setSelectionRange(0,0);pending={source:'inferred',quote:'',start:null,end:null,value};$('pick').textContent='推定：'+value+' → 分類を選択'}};
+for(const f of [...fields,'decision'])$(f).oninput=()=>{slot()[f]=$(f).value;steps();change()};
+$('status').onchange=()=>{cur.status=$('status').value;persist();sidebar()};
+for(const id of ['filter','stage','typeFilter','find'])$(id).oninput=()=>openScene(visible()[0]||cur);
+for(const [k,d] of [['prev',-1],['next',1]])$(k).onclick=()=>{const v=visible();openScene(v[v.indexOf(cur)+d]||cur)};
+$('helpBtn').onclick=()=>$('help').showModal();
+$('paste').onclick=()=>$('entry').showModal();
+$('add').onclick=()=>{
+ if(!$('text').value.trim()){alert('原文を入力してください');return}
+ const r=merge({variant:$('game').value,title:$('name').value,command:$('cmd').value,log:$('text').value});
+ if(!r.added){alert('同じ場面が登録されています');return}
+ $('entry').close();for(const k of ['name','cmd','text'])$(k).value='';reset(r.first);persist();
+};
+$('save').onclick=async()=>{
+ const link=el('a');link.download='scene-review-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';
+ const data=new Blob([JSON.stringify(pack(),null,2)],{type:'application/json'});
+ if(window.showSaveFilePicker){
+  try{
+   const handle=await window.showSaveFilePicker({suggestedName:link.download,types:[{description:'JSON',accept:{'application/json':['.json']}}]});
+   const file=await handle.createWritable();await file.write(data);await file.close();
+   $('notice').textContent='保存しました ｜ '+handle.name;
+   return;
+  }catch(e){if(e.name==='AbortError'||!confirm('保存先を指定できませんでした。ブラウザーのダウンロード機能で保存しますか？'))return}
+ }
+ link.href=URL.createObjectURL(data);link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+};
+addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();$('save').click()}});
+$('load').onclick=()=>$('files').click();
+$('files').onchange=async()=>{
+ let first,n=0,errors=[];
+ for(const f of $('files').files)try{
+  const bytes=await f.arrayBuffer();let text;
+  try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}catch{text=new TextDecoder('shift_jis').decode(bytes)}
+  const result=merge(/\.json$/i.test(f.name)?JSON.parse(text):{variant:$('filter').value||'テキスト',title:f.name,log:text});
+  n+=result.added;first??=result.first;
+ }catch(e){errors.push(f.name+' '+e.message)}
+ $('files').value='';if(n){reset(first);persist()}alert(n+' 件を追加・復元しました。'+errors.join('\n'));
+};
+try{const saved=localStorage.getItem(key)||localStorage.getItem("emuera.scene-review.v1");if(saved)merge(JSON.parse(saved));$('notice').textContent='ローカル専用 ｜ 終了前に JSON 保存'}catch{$('notice').textContent='自動復元できません。保存済み JSON を読み込んでください'}
+merge(JSON.parse($('seed').textContent),true);reset(scenes[0]);
+</script></html>

@@ -19,6 +19,48 @@ mod reboot_sound_tests {
 #[cfg(test)]
 mod scene_text_tests {
     use super::*;
+    use emuera_console::{ConsoleConfig, DisplayButton, DisplayLine, DisplayPart, StringStyle, StyledStringPart};
+    use emuera_runtime::InputResponse;
+
+    fn parts(text: &str) -> Vec<DisplayPart> {
+        let cfg = ConsoleConfig::default();
+        vec![DisplayPart::Text(StyledStringPart::new(text, StringStyle::from_config(&cfg), &cfg))]
+    }
+
+    #[test]
+    fn light_turn_uses_selected_command_and_only_the_story_after_it() {
+        let mut lines = vec![
+            DisplayLine::new(vec![DisplayButton::new(parts("店の扉を開けた。"))], true, false),
+            DisplayLine::new(vec![
+                DisplayButton::new_int(parts("[300] 会話"), 300, 2),
+                DisplayButton::new_int(parts(" お茶を淹れる[301] "), 301, 2),
+            ], true, false),
+        ];
+        let turn = LightTurn::capture(&lines, 2, &InputResponse::Int(301), false).unwrap();
+        assert_eq!(turn.action, "お茶を淹れる");
+        assert!(turn.tail(&lines).is_empty());
+        assert!(LightTurn::capture(&lines, 3, &InputResponse::Int(301), false).unwrap().action.is_empty());
+        assert!(LightTurn::capture(&lines, 2, &InputResponse::AnyKey, false).is_none());
+        lines.push(DisplayLine::new(vec![
+            DisplayButton::new(parts("彼女は微笑んだ。")), DisplayButton::new_int(parts("泳ぐ"), 9, 3),
+        ], true, false));
+        assert_eq!(turn.tail(&lines), "彼女は微笑んだ。");
+        assert!(scene_text_from(&scene_lines(&lines, false)).contains("泳ぐ")); // Existing LLM context is unchanged.
+    }
+
+    #[test]
+    fn light_turn_does_not_use_free_text_and_bounds_redrawn_scenes() {
+        let menu = [DisplayLine::new(vec![DisplayButton::new_str(parts("散歩する"), "walk", 1)], true, false)];
+        let turn = LightTurn::capture(&menu, 1, &InputResponse::Str("walk".into()), false).unwrap();
+        assert_eq!(turn.action, "散歩する");
+        assert!(LightTurn::capture(&menu, 1, &InputResponse::Str("秘密".into()), false).unwrap().action.is_empty());
+        let redraw: Vec<_> = (0..10).map(|i|
+            DisplayLine::new(vec![DisplayButton::new(parts(&format!("道を歩いた。{i}")))], true, false)
+        ).collect();
+        let story = turn.tail(&redraw);
+        assert_eq!(story.lines().count(), 8);
+        assert!(story.starts_with("道を歩いた。2"));
+    }
 
     fn line(text: &str, button: Option<&str>) -> SceneLine {
         SceneLine {
@@ -42,9 +84,8 @@ mod scene_text_tests {
             line("「それでも聞きたいって、知りませんからね！」", None),
             line("　", None),
         ];
-        let (scene, outfit) = scene_text_from(&lines);
+        let scene = scene_text_from(&lines);
         assert_eq!(scene, "歌唱トレーニング\nあなたはタマモに歌の練習をさせた\n「それでも聞きたいって、知りませんからね！」");
-        assert_eq!(outfit, "[冠] [単] [袴] [肌小袖] [足袋]");
     }
 
     #[test]
@@ -83,7 +124,7 @@ mod scene_text_tests {
         lines.push(line("秋の月 14日目(土)9時49分 (巳の二つ-小昼-)― 大雪 ― 気温-1.3℃", None));
         lines.push(line("藍私室 清潔度:高", None));
         lines.push(line("====== Act_COM ==【★】", Some("[Ｖ]")));
-        let (scene, _) = scene_text_from(&lines);
+        let scene = scene_text_from(&lines);
         assert_eq!(scene, concat!(
             "お茶を淹れる\nあなたはお茶を淹れて藍に差し出した…\n",
             "「言うまでも無かろうが、茶葉によってそれぞれ適した温度というものがある」\n",
@@ -106,7 +147,7 @@ mod scene_text_tests {
             assert!(is_story_line(story, &line(story, None)), "{story}");
         }
         // A bare name stays when dialogue follows it; only table headings go.
-        let (scene, _) = scene_text_from(&[line("藍", None), line("「おはよう」", None)]);
+        let scene = scene_text_from(&[line("藍", None), line("「おはよう」", None)]);
         assert_eq!(scene, "藍\n「おはよう」");
     }
 
@@ -122,7 +163,7 @@ mod scene_text_tests {
         for story in ["素質：[照れ屋]、[猫好き]、[努力家]、[コーヒー通]", "――そして、朝が来た", "季節:春　TIME:7:00　現在地:私室", "[藍]と[紫]が来た"] {
             assert!(is_story_line(story, &line(story, None)), "{story}");
         }
-        let (scene, _) = scene_text_from(&[
+        let scene = scene_text_from(&[
             line("——▼[－]【春の月  1日目(月) 8時 0分 天気(晴れ)[食事可]】寝室　——————————", None),
             line("場所 <宮殿内><img src='x'>", None),
             line("┃          ┃あなたは勉強をした　　┃", None),
@@ -131,12 +172,19 @@ mod scene_text_tests {
     }
 
     #[test]
-    fn outfit_hint_is_the_newest_clothing_list() {
-        let outfit = |lines: &[&str]| scene_text_from(&lines.iter().map(|text| line(text, None)).collect::<Vec<_>>()).1;
-        assert_eq!(outfit(&["[青いメイド服][桃色のガーターベルト(下)][白いヘッドドレス]", "[ローション×5] [エーテル×3]", "[人外] [妖怪] [妖獣]"]),
-            "[青いメイド服][桃色のガーターベルト(下)][白いヘッドドレス]");
-        assert_eq!(outfit(&["┃       ┃【赤キャップ】【靴】【靴下】…"]), "【赤キャップ】【靴】【靴下】…");
-        assert_eq!(outfit(&["[人外] [妖怪] [妖獣]"]), "");
+    fn outfit_hint_belongs_to_the_target_even_when_master_panel_is_newer() {
+        let target: CharaBriefSnapshot = serde_json::from_value(serde_json::json!({
+            "name":"フェリシエル", "callname":"フェリ", "attributes":[], "role":"target"
+        })).unwrap();
+        let outfit = |lines: &[&str]| target_outfit(&lines.iter().map(|text| line(text, None)).collect::<Vec<_>>(), &target);
+        let dress = "[青いメイド服][桃色のガーターベルト(下)][白いヘッドドレス]";
+        let master = "┃       ┃【赤キャップ】【靴】【靴下】【赤ジャケット】…";
+        assert_eq!(outfit(&["[0]あなた", "[1]フェリシエル<img src='オンナ'>[好感度]", dress,
+            "┃【あなた】", "【 体力 】▅▅▅", "□ 服装 □", master]), dress);
+        assert_eq!(outfit(&["【フェリ】", "[冠] [単] [袴]"]), "[冠] [単] [袴]");
+        assert_eq!(outfit(&["【あなた】", master]), "");
+        assert_eq!(outfit(&[master]), "");
+        assert_eq!(outfit(&["フェリ", "[人外] [妖怪] [妖獣]"]), "");
     }
 
     #[test]
@@ -162,7 +210,7 @@ mod scene_text_tests {
     #[test]
     fn caps_line_count() {
         let lines: Vec<_> = (0..40).map(|i| line(&format!("行{i}"), None)).collect();
-        let (scene, _) = scene_text_from(&lines);
+        let scene = scene_text_from(&lines);
         assert_eq!(scene.lines().count(), SCENE_MAX_LINES);
         assert!(scene.ends_with("行39"));
     }

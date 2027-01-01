@@ -1304,6 +1304,54 @@ WAIT"#);
     }
 
     #[tokio::test]
+    async fn light_prompt_uses_selected_command_without_llm_and_preserves_image_confirmation() {
+        use emuera_llm::{ComfyGenerateRequest, ComfyUiConfig};
+        use emuera_tauri::commands::{generate_scene_prompt_with_config, generate_comfyui_image_with_config};
+        let game = fixture(concat!(
+            "ADDCHARA 0\nADDCHARA 1\nTARGET = 1\nPRINTL 昨日は散歩した。\n",
+            "PRINTBUTTON \"会話[300]\", 300\nPRINTBUTTON \"お茶を淹れる[301]\", 301\nINPUT\n",
+            "PRINTL 藍は台所で微笑んだ。\nPRINTL 「次は魚釣りに行こう」\nWAIT",
+        ));
+        game.write("csv/chara0.csv", "番号,0\n名前,あなた\n");
+        game.write("csv/chara1.csv", "番号,1\n名前,藍\n素質,女性\nCSTR,画像タグ,fox ears\n");
+        game.write("csv/CSTR.CSV", "10,画像タグ\n");
+        game.write("csv/TALENT.CSV", "1,女性\n");
+        let host = SessionHost::new(StartupArgs::default());
+        let dir = game.0.clone();
+        assert_loaded(&host.call(move |session| Ok(session.load_game(dir, None, false))).unwrap());
+        host.call(|session| Ok(session.submit_text_input("301".into(), false, false))).unwrap();
+        let log = emuera_tauri::commands::scene_log_snapshot(&host).await.unwrap();
+        assert_eq!(log["command"], "お茶を淹れる");
+        assert!(log["log"].as_str().unwrap().contains("会話[300]"));
+        assert!(log["characters"].as_array().unwrap().iter().any(|c|
+            c["role"] == "target" && c["name"] == "藍" && c["image_tags"] == "fox ears"));
+        assert!(log.get("game_dir").is_none());
+        let hub = AiHub::default();
+        let config = LlmConfig {
+            enabled: false, base_url: "https://llm.example.com".into(), remote_policy: RemotePolicy::LocalOnly,
+            comfyui: ComfyUiConfig {
+                enabled: true, light_prompt: true, light_dictionary: "微笑=happy smile\n星祭り=fireworks".into(),
+                base_url: "https://comfy.example.com".into(), remote_policy: RemotePolicy::ConfirmRemote,
+                ..Default::default()
+            }, ..Default::default()
+        };
+        let draft = generate_scene_prompt_with_config(&host, &hub, async { Ok(config.clone()) },
+            "light".into(), Some("星祭り".into()), RemoteApproval::default()).await.unwrap().data.unwrap();
+        assert!(draft.negative.contains("speech bubble"));
+        for tag in ["1girl", "solo", "fox ears", "holding cup", "tea", "happy smile", "kitchen", "fireworks"] {
+            assert!(draft.prompt.split(", ").any(|s| s == tag), "{tag}: {}", draft.prompt);
+        }
+        for excluded in ["talking", "fishing", "walking", "smile"] {
+            assert!(!draft.prompt.split(", ").any(|s| s == excluded), "{}", draft.prompt);
+        }
+        let result = generate_comfyui_image_with_config(&host, &hub, async { Ok(config) },
+            "light-auto".into(), ComfyGenerateRequest::default(), true, None, RemoteApproval::default(), |_| {}).await.unwrap();
+        let confirmation = result.needs_confirmation.unwrap();
+        assert!(confirmation.preview.contains("holding cup"));
+        assert!(!confirmation.preview.contains("llm.example.com"));
+    }
+
+    #[tokio::test]
     async fn scene_prompt_uses_scene_roles_appearance_book_and_model_prompt_style() {
         use emuera_llm::ComfyUiConfig;
         use emuera_tauri::commands::{
@@ -1312,7 +1360,8 @@ WAIT"#);
         let game = fixture(concat!(
             "ADDCHARA 0\nADDCHARA 1\nADDCHARA 2\nADDCHARA 3\n",
             "TARGET = 1\nTARGET:1 = 1\nTARGET:2 = 2\n",
-            "PRINTL [冠] [袴]\nPRINTL ------------------\nPRINTL 藍が台所で料理をしている\nWAIT",
+            "PRINTL 【藍】\nPRINTL [冠] [袴]\nPRINTL 【あなた】\nPRINTL [赤キャップ][赤ジャケット]\n",
+            "PRINTL あなたは赤いジャケットを着た。\nPRINTL ------------------\nPRINTL 藍が台所で料理をしている\nWAIT",
         ));
         game.write("erb/llm.erh", "#LLM_ENABLE\n");
         game.write("csv/CSTR.CSV", "10,画像タグ\n");
@@ -1348,7 +1397,7 @@ WAIT"#);
             let (socket, request) = receive(&listener).await;
             let system = request["messages"][0]["content"].as_str().unwrap().to_owned();
             let context = request["messages"][1]["content"].as_str().unwrap().to_owned();
-            let answer = json!({"prompt": "1girl, solo, cooking, kitchen", "negative": "", "summary_ja": "台所で料理"});
+            let answer = json!({"prompt": "1girl, 1boy, pov hands, cat ears, cooking, kitchen, speech bubble, the player watches Ran", "negative": "fog", "summary_ja": "台所で料理"});
             reply(socket, "application/json", &json!({"model": "mock",
                 "choices": [{"message": {"content": answer.to_string()}}]}).to_string()).await;
             (system, context)
@@ -1358,14 +1407,17 @@ WAIT"#);
         let (system, context) = server.await.unwrap();
         assert!(system.contains("Danbooru tags") && system.contains("`player` is the protagonist"), "{system}");
         assert!(context.contains(r#""prompt_style":"tags""#), "{context}");
-        assert!(context.contains(r#""role":"target""#) && context.contains(r#""role":"companion""#), "{context}");
-        assert!(context.contains("yakumo ran, fox ears, nine tails") && context.contains("cat ears"), "{context}");
+        assert!(context.contains(r#""role":"target""#) && !context.contains(r#""role":"companion""#), "{context}");
+        assert!(!context.contains(r#""role":"player""#) && system.contains("always off camera"));
+        assert!(context.contains("yakumo ran, fox ears, nine tails") && !context.contains("cat ears"), "{context}");
         assert!(context.contains(r#""traits":["狐"]"#), "{context}");
         assert!(context.contains(r#""outfit_hint":"[冠] [袴]""#), "{context}");
+        assert!(!context.contains("ジャケット") && !context.contains("赤キャップ"), "{context}");
         assert!(!context.contains("------"), "rule lines are not story text: {context}");
         assert!(!context.contains("博麗霊夢"), "filler characters must not reach the scene prompt: {context}");
         let data = result.data.expect("scene prompt");
-        assert_eq!(data.prompt, "1girl, solo, yakumo ran, fox ears, nine tails, cooking, kitchen");
+        assert_eq!(data.prompt, "solo, yakumo ran, fox ears, nine tails, hakama, cooking, kitchen");
+        assert!(data.negative.contains("fog") && data.negative.contains("subtitles"));
         assert_eq!(data.prompt_style, "tags");
     }
 
@@ -1498,9 +1550,9 @@ WAIT"#);
         let result = generate_scene_prompt_with_config(&host, &hub, async { Ok(config) }, "scene".into(), None,
             RemoteApproval::default()).await.unwrap();
         let context = llm.await.unwrap();
-        assert!(context.contains("yakumo ran, blonde hair, fox tail") && context.contains("chen, green hat"), "{context}");
+        assert!(context.contains("yakumo ran, blonde hair, fox tail") && !context.contains("chen, green hat"), "{context}");
         assert!(!context.contains("cat ears"), "{context}");
-        assert_eq!(result.data.expect("scene prompt").prompt, "2girls, yakumo ran, blonde hair, fox tail, porch");
+        assert_eq!(result.data.expect("scene prompt").prompt, "1girl, solo, yakumo ran, blonde hair, fox tail, porch");
         server.abort();
     }
 

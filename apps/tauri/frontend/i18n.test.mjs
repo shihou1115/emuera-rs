@@ -643,6 +643,8 @@ test("v0.2.4 Phase 2 scene Q&A, overlay, glossary and bookmark history strings a
 test("ComfyUI enhancement strings are translated across all 5 languages", () => {
   for (const ja of [
     "場面から一発生成",
+    "場面ログを保存",
+    "直近のログ最大200行・選択コマンド・登場人物をJSONで保存します",
     "生成サイズ",
     "設定の既定サイズ",
     "シード（空欄=ランダム）",
@@ -658,7 +660,13 @@ test("ComfyUI enhancement strings are translated across all 5 languages", () => 
     "選択中の画像の設定を入力欄へ復元しました",
     "一時保存フォルダを開きました: {0}",
     "自動挿絵 OFF",
-    "自動挿絵を使うには LLM と画像生成の両方を有効にしてください",
+    "画像生成を有効にし、軽量モードを選ぶか LLM を有効にしてください",
+    "プロンプト作成方法",
+    "標準（LLM）",
+    "軽量（辞書・LLM 不要）",
+    "選んだコマンド名・場面の文章・補足を辞書と照合して英語タグを作ります。",
+    "追加辞書（任意）",
+    "1 行に「日本語=英語タグ」を入力します。同じ語は上書きし、形式が違う行は無視します。",
     "自動挿絵はローカル接続または「常に許可」設定時のみ動作します",
     "自動挿絵 ON（次の場面変化で生成します）",
     "保存済み ComfyUI プリセット",
